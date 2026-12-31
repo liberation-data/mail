@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { signsOut } = require('./signed-out.cjs');
 
 const SCHEME = 'mail-app';
 const HOST = 'mail';
@@ -112,9 +113,10 @@ function patience(method, pathname, body) {
  * null while there is none: the page gets 503, as from a service that is starting); everything else is a file of root.
  * Reads are GET and HEAD. The writes are those [pageWrite] allows, which go on with this run's [secret] in
  * X-Mail-Secret: the service changes nothing without it, and only this handler has it, so only Mail's own page can.
+ * signingOut() is told as a sign-out is asked for, before the service has it (signed-out.cjs).
  * answered(method, path, ms, got) is told how long the service took to begin its answer, or to fail (got false; slow-window.cjs).
  */
-function appHandler({ root, service, secret = null, fetcher = fetch, readFile = fs.promises.readFile, exists = fs.existsSync, dev = false, answered = () => {} }) {
+function appHandler({ root, service, secret = null, fetcher = fetch, readFile = fs.promises.readFile, exists = fs.existsSync, dev = false, answered = () => {}, signingOut = () => {} }) {
   const csp = contentSecurityPolicy({ dev });
   return async request => {
     const url = new URL(request.url);
@@ -126,6 +128,7 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
       if (!read && !write) return json(405, { error: 'Mail makes no such change' });
       const base = service();
       if (!base) return json(503, { error: 'The Mail service is starting' });
+      if (signsOut(request.method, url.pathname)) signingOut();
       const from = performance.now();
       let got = false;
       try {

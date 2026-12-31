@@ -99,6 +99,8 @@ contextBridge.exposeInMainWorld('mailNative', {
   showLog: () => ipcRenderer.send('mail:show-log'),
   tryAgain: () => ipcRenderer.send('mail:try-again'),
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
+  // The names of files opened that way and changed all the same, which Mail kept in Downloads: given once.
+  keptFiles: () => ipcRenderer.invoke('mail:kept-files'),
   addToCalendar: event => ipcRenderer.invoke('mail:add-to-calendar', String(event)),
   updates: updates && {
     state: () => updates,

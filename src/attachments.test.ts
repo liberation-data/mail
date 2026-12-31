@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Attachment, Thread } from './data'
 import { THREADS } from './data'
 import {
@@ -10,6 +10,7 @@ import {
   pictureUrl,
   position,
   previewKind,
+  sayKeptFiles,
   quickLookKey,
   setDownloadChoice,
   step,
@@ -170,5 +171,22 @@ describe('asking again while the service is busy drawing', () => {
     const { f, asked } = answers(503)
     expect(await whenFree('/p', f, wait, () => false)).toBeNull()
     expect(asked).toHaveLength(0)
+  })
+})
+
+describe('files changed after they were opened from Mail (#819)', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const said = async (names: readonly string[] | null) => {
+    vi.stubGlobal('mailNative', names && { keptFiles: async () => names })
+    const words: string[] = []
+    await sayKeptFiles(w => words.push(w))
+    return words
+  }
+  it('are said to be in Downloads, by name when there is one, and nothing when there is none', async () => {
+    expect(await said(['Plan (1).odt'])).toEqual(['You changed “Plan (1).odt” after opening it from Mail, so Mail kept it in your Downloads folder.'])
+    expect(await said(['a.odt', 'b.odt'])).toEqual(['You changed 2 files after opening them from Mail, so Mail kept them in your Downloads folder.'])
+    expect(await said([])).toEqual([])
+    // A browser tab opens no files in other apps.
+    expect(await said(null)).toEqual([])
   })
 })

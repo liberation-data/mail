@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, existsSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import openFile from './open-file.cjs'
-const { createOpener, safeName, validId, PREFIX } = openFile
+const { createOpener, safeName, validId, keptNote, OPENING_MS, PREFIX } = openFile
 
 const scratch = []
 const tmp = () => {
@@ -69,7 +69,7 @@ describe('Open', () => {
     expect(opened[0].endsWith('Plan.pdf')).toBe(true)
     expect(opened[0].startsWith(join(dir, PREFIX))).toBe(true)
     expect(readFileSync(opened[0], 'utf8')).toBe('%PDF-1.7')
-    expect(statSync(opened[0]).mode & 0o777).toBe(0o600)
+    expect(statSync(opened[0]).mode & 0o777).toBe(0o400)
     expect(statSync(opener.folder()).mode & 0o777).toBe(0o700)
     // The same name again: a file of its own, not the first one overwritten.
     await opener.open('gmail:a:m:1:a:1', 'Plan.pdf')
@@ -136,12 +136,135 @@ describe('Open', () => {
     }
   })
 
+  /** An opener keeping changed files in [downloads], and the paths it handed over. */
+  const openerIn = (dir, downloads, more = {}) => {
+    const opened = []
+    return { opened, opener: createOpener({ service: () => 'http://x', openPath: async p => (opened.push(p), ''), fetcher: serving(Buffer.from('x')).fetcher, tmp: dir, keepIn: () => downloads, ...more }) }
+  }
+  /** As an app that doesn't mind a file's being read-only writes over it. */
+  const change = (file, words) => {
+    chmodSync(file, 0o600)
+    writeFileSync(file, words)
+  }
+
+  it('removes what it opened as an account is signed out of, but what an app is at work on (#819)', async () => {
+    const dir = tmp()
+    const { opened, opener } = openerIn(dir, tmp())
+    opener.forget()
+    for (const name of ['a.pdf', 'b.odt', 'c.txt']) await opener.open('id', name)
+    // An office app's lock beside the second.
+    const lock = join(dirname(opened[1]), '.~lock.b.odt#')
+    writeFileSync(lock, '')
+    change(opened[2], 'my own words')
+    opener.forget()
+    expect(opened.map(p => existsSync(p))).toEqual([false, true, true])
+    expect(existsSync(dirname(opened[0]))).toBe(false)
+    // The app has done with it: gone the next time.
+    rmSync(lock)
+    opener.forget()
+    expect(opened.map(p => existsSync(p))).toEqual([false, false, true])
+    rmSync(dirname(opened[2]), { recursive: true })
+    opener.forget()
+    expect(readdirSync(dir)).toEqual([])
+    // And Open still works after that.
+    expect(await opener.open('id', 'd.pdf')).toEqual({ ok: true })
+    expect(readFileSync(opened[3], 'utf8')).toBe('x')
+  })
+
+  it('keeps a file changed all the same in Downloads as Mail quits, once for each change, over nothing there', async () => {
+    const dir = tmp()
+    const downloads = join(tmp(), 'Downloads')
+    const { opened, opener } = openerIn(dir, downloads)
+    for (const name of ['Plan.odt', 'b.pdf']) await opener.open('id', name)
+    mkdirSync(downloads)
+    writeFileSync(join(downloads, 'Plan.odt'), 'theirs')
+    change(opened[0], 'my own words')
+    // Its app's lock is no one's work; what it saved beside the file is.
+    writeFileSync(join(dirname(opened[0]), '.~lock.Plan.odt#'), '')
+    writeFileSync(join(dirname(opened[0]), 'Plan 2.odt'), 'a second go')
+    opener.forget()
+    expect(opener.keepChanged().sort()).toEqual(['Plan (1).odt', 'Plan 2.odt'])
+    expect(readFileSync(join(downloads, 'Plan.odt'), 'utf8')).toBe('theirs')
+    expect(readFileSync(join(downloads, 'Plan (1).odt'), 'utf8')).toBe('my own words')
+    expect(statSync(join(downloads, 'Plan (1).odt')).mode & 0o777).toBe(0o600)
+    expect(opener.keepChanged()).toEqual([])
+    // Written again after that, with Mail closed: the next start keeps that too, then removes the folder.
+    writeFileSync(opened[0], 'more of my own words')
+    expect(openerIn(dir, downloads).opener.clean()).toEqual(['Plan (2).odt'])
+    expect(readFileSync(join(downloads, 'Plan (2).odt'), 'utf8')).toBe('more of my own words')
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('keeps one at the next start when Mail was stopped before it could, and never deletes one it can’t keep', async () => {
+    const dir = tmp()
+    const downloads = tmp()
+    const { opened, opener } = openerIn(dir, downloads)
+    for (const name of ['a.odt', 'b.odt', 'c.odt']) await opener.open('id', name)
+    change(opened[0], 'one')
+    change(opened[1], 'two')
+    // Downloads can't be had: a file is in its place.
+    const none = join(tmp(), 'none')
+    writeFileSync(none, '')
+    expect(openerIn(dir, none).opener.clean()).toEqual([])
+    expect(opened.map(p => existsSync(p))).toEqual([true, true, true])
+    expect(openerIn(dir, downloads).opener.clean().sort()).toEqual(['a.odt', 'b.odt'])
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('of an older Mail’s copies, which it didn’t note, removes what is the mail’s own still and keeps the rest', () => {
+    const dir = tmp()
+    const downloads = tmp()
+    const files = tmp()
+    mkdirSync(join(files, 'aa'))
+    writeFileSync(join(files, 'aa', '1'), 'as it was sent')
+    const older = (folder, name, words) => {
+      const into = join(dir, `${PREFIX}old`, folder)
+      mkdirSync(into, { recursive: true })
+      writeFileSync(join(into, name), words)
+    }
+    older('f-1', 'unedited.odt', 'as it was sent')
+    // Edited, one to the same length; and one the mail holds no more.
+    older('f-2', 'edited.odt', 'as it was sent, and more')
+    older('f-3', 'same length.odt', 'as it was SENT')
+    older('f-4', 'gone.pdf', 'from mail deleted since')
+    older('f-4', '.~lock.gone.pdf#', 'lock')
+    older('e-1', 'event.ics', 'BEGIN:VCALENDAR')
+    expect(openerIn(dir, downloads, { mailFiles: () => [files, join(files, 'none')] }).opener.clean().sort()).toEqual(['edited.odt', 'gone.pdf', 'same length.odt'])
+    expect(readdirSync(downloads).sort()).toEqual(['edited.odt', 'gone.pdf', 'same length.odt'])
+    expect(readFileSync(join(downloads, 'edited.odt'), 'utf8')).toBe('as it was sent, and more')
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('gives the names of the files kept once, through a restart', () => {
+    const file = join(tmp(), 'kept-files')
+    keptNote(file).add([])
+    expect(existsSync(file)).toBe(false)
+    keptNote(file).add(['a.odt'])
+    keptNote(file).add(['b.odt'])
+    expect(keptNote(file).take()).toEqual(['a.odt', 'b.odt'])
+    expect(keptNote(file).take()).toEqual([])
+  })
+
+  it('as Mail quits, leaves a file only just opened, which its app may not have read yet', async () => {
+    let at = 1_000_000
+    const opened = []
+    const opener = createOpener({ service: () => 'http://x', openPath: async p => (opened.push(p), ''), fetcher: serving(Buffer.from('x')).fetcher, tmp: tmp(), now: () => at })
+    await opener.open('id', 'a.pdf')
+    at += OPENING_MS
+    await opener.open('id', 'b.pdf')
+    opener.forget({ settled: OPENING_MS })
+    expect(opened.map(p => existsSync(p))).toEqual([false, true])
+  })
+
   it('clears what earlier runs left at start, never this run’s, a link or another name', async () => {
     const dir = tmp()
-    const opener = createOpener({ service: () => 'http://x', openPath: async () => '', fetcher: serving(Buffer.from('x')).fetcher, tmp: dir })
+    const files = tmp()
+    writeFileSync(join(files, '1'), 'x')
+    const opener = createOpener({ service: () => 'http://x', openPath: async () => '', fetcher: serving(Buffer.from('x')).fetcher, tmp: dir, mailFiles: () => [files] })
     await opener.open('id', 'a.pdf')
     const earlier = join(dir, `${PREFIX}old`)
     mkdirSync(join(earlier, 'f-1'), { recursive: true })
+    writeFileSync(join(earlier, 'f-1', 'a.pdf'), 'x', { mode: 0o400 })
     const other = join(dir, 'keep-me')
     mkdirSync(other)
     symlinkSync(other, join(dir, `${PREFIX}link`))
@@ -167,7 +290,7 @@ describe('Add to calendar (#238)', () => {
     expect(opened[0].endsWith('/event.ics')).toBe(true)
     expect(opened[0].startsWith(dir)).toBe(true)
     expect(readFileSync(opened[0])).toEqual(ics)
-    expect(statSync(opened[0]).mode & 0o777).toBe(0o600)
+    expect(statSync(opened[0]).mode & 0o777).toBe(0o400)
   })
   it('an invitation answered yes or maybe (#289): its own copy, by its event, from the service the same way', async () => {
     const { asked, fetcher } = serving(ics)

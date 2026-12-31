@@ -12,6 +12,122 @@ const path = require('path');
 
 const PREFIX = 'liberation-mail-open-';
 
+/** How long an app may take to have read a file handed to it: one opened just before Mail quits stays till the next start. */
+const OPENING_MS = 60 * 1000;
+
+/** Beside a run's opened files: each folder's, as Mail left them, for the next start to tell what was changed since. */
+const OPENED = 'opened.json';
+
+/** What a file is as it stands, to tell whether it was written since. */
+const stamp = file => {
+  const st = fs.lstatSync(file);
+  return `${st.size} ${st.mtimeMs}`;
+};
+/** An app's own files beside the one it has open: its lock, its swap file. */
+const ofAnApp = name => /^(\.|~\$)/.test(name);
+
+/**
+ * The files in [folder] that aren't as in [known] (name to [stamp]): the one opened, changed although it is read-only, or
+ * one an app saved beside it. Somebody's work, not Mail's to delete.
+ */
+const changedIn = (folder, known) =>
+  fs
+    .readdirSync(folder, { withFileTypes: true })
+    .filter(entry => entry.isFile() && !ofAnApp(entry.name) && stamp(path.join(folder, entry.name)) !== known[entry.name])
+    .map(entry => entry.name);
+
+/** Whether the files [a] and [b], of one size, hold the same. */
+function sameBytes(a, b) {
+  const fds = [];
+  try {
+    for (const file of [a, b]) fds.push(fs.openSync(file, 'r'));
+    const [ofA, ofB] = [Buffer.alloc(1024 * 1024), Buffer.alloc(1024 * 1024)];
+    for (let at = 0; ; ) {
+      const read = fs.readSync(fds[0], ofA, 0, ofA.length, at);
+      if (fs.readSync(fds[1], ofB, 0, ofB.length, at) !== read || !ofA.subarray(0, read).equals(ofB.subarray(0, read))) return false;
+      if (!read) return true;
+      at += read;
+    }
+  } finally {
+    fds.forEach(fd => fs.closeSync(fd));
+  }
+}
+
+/** Tells whether a file is, byte for byte, one of those in [folders] (the mail's own files), which are looked through once. */
+function heldIn(folders) {
+  let bySize = null;
+  return file => {
+    if (!bySize) {
+      bySize = new Map();
+      for (const folder of folders) {
+        if (!fs.existsSync(folder)) continue;
+        for (const entry of fs.readdirSync(folder, { withFileTypes: true, recursive: true })) {
+          if (!entry.isFile()) continue;
+          const p = path.join(entry.parentPath, entry.name);
+          const { size } = fs.statSync(p);
+          bySize.set(size, [...(bySize.get(size) ?? []), p]);
+        }
+      }
+    }
+    return (bySize.get(fs.statSync(file).size) ?? []).some(p => sameBytes(file, p));
+  };
+}
+
+/** Copies [file] into the folder [to] under its name, or "name (1)" and so on where that is taken; gives the name. */
+function copyInto(to, file) {
+  fs.mkdirSync(to, { recursive: true });
+  const { name, ext, base } = path.parse(file);
+  for (let i = 0; ; i++) {
+    const free = i ? `${name} (${i})${ext}` : base;
+    try {
+      fs.copyFileSync(file, path.join(to, free), fs.constants.COPYFILE_EXCL);
+    } catch (error) {
+      if (error.code === 'EEXIST' && i < 1000) continue;
+      throw error;
+    }
+    // The copy is the person's own now, to be written in; the one opened was read-only.
+    fs.chmodSync(path.join(to, free), 0o600);
+    return free;
+  }
+}
+
+/** The names of changed files kept, noted in a file until the page has said so, once ([take]): they are found as Mail quits. */
+function keptNote(file, { logError = () => {} } = {}) {
+  const read = () => {
+    try {
+      const names = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return Array.isArray(names) ? names.filter(n => typeof n === 'string') : [];
+    } catch {
+      return []; // None.
+    }
+  };
+  return {
+    add(names) {
+      if (!names.length) return;
+      try {
+        fs.writeFileSync(file, JSON.stringify([...read(), ...names]), { mode: 0o600 });
+      } catch (error) {
+        logError('Which changed files were kept could not be noted:', error);
+      }
+    },
+    take() {
+      const names = read();
+      fs.rmSync(file, { force: true });
+      return names;
+    },
+  };
+}
+
+/** Removes [folder] and what is in it: files of ours are read-only, which Windows doesn't delete. */
+function remove(folder) {
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    const p = path.join(folder, entry.name);
+    if (entry.isDirectory()) remove(p);
+    else if (entry.isFile()) fs.chmodSync(p, 0o600);
+  }
+  fs.rmSync(folder, { recursive: true, force: true });
+}
+
 /** Kinds a viewer or an editor opens: pictures, PDFs, documents, text, sound and video, archives. Never a program. */
 const OPENS = new Set([
   'pdf', 'jpg', 'jpeg', 'jfif', 'png', 'gif', 'webp', 'avif', 'ico', 'heic', 'heif', 'bmp', 'tif', 'tiff',
@@ -96,10 +212,43 @@ const calendarPath = id => {
 
 /**
  * Makes `open(id, name)`: fetches the file from `service()` (the service's URL), writes it under a folder made for
- * this run (0700, by mkdtemp), the file 0600, and opens it with `openPath`. Gives { ok: true } or { error } in words.
+ * this run (0700, by mkdtemp), the file read-only (0400), and opens it with `openPath`. Gives { ok: true } or { error } in
+ * words. Read-only, as a browser's "Open with" makes its own: an app that changes it has to save it elsewhere, so no one's
+ * work is in a copy Mail deletes ([forget], [clean]). Changed all the same, it is kept in the folder [keepIn] gives.
  */
-function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), log = () => {} }) {
+function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), log = () => {}, now = Date.now, keepIn = () => null, mailFiles = () => [] }) {
   let dir = null;
+  /** The files handed over in this run, each in a folder of its own: [at] when, and what is in it, as Mail left it ([changedIn]). */
+  let handed = [];
+  /** Writes [bytes] as [name] in a folder of its own, so two files of one name don't meet, and hands it to its app. */
+  const hand = (kind, name, bytes) => {
+    const into = fs.mkdtempSync(path.join(folder(), kind));
+    const target = path.join(into, name);
+    fs.writeFileSync(target, bytes, { mode: 0o400, flag: 'wx' });
+    handed.push({ into, target, at: now(), known: { [name]: stamp(target) } });
+    note();
+    return openPath(target);
+  };
+  /** Written each time that changes, as Mail may be stopped at any time. Without it, the file still opens. */
+  const note = () => {
+    try {
+      fs.writeFileSync(path.join(dir, OPENED), JSON.stringify(Object.fromEntries(handed.map(({ into, known }) => [path.basename(into), known]))), { mode: 0o600 });
+    } catch (error) {
+      log('Open: what was opened could not be noted', error.code);
+    }
+  };
+  /**
+   * Keeps what was changed in the folder [into] since it was as in [known], which is brought up to date: copied to where
+   * the person's downloads go, their names there added to [kept]. Throws when one can't be: its folder must stay then.
+   */
+  const keep = (into, known, kept) => {
+    for (const name of changedIn(into, known)) {
+      const file = path.join(into, name);
+      const as = stamp(file);
+      kept.push(copyInto(keepIn(), file));
+      known[name] = as;
+    }
+  };
   const folder = () => {
     if (!dir) dir = fs.mkdtempSync(path.join(tmp, PREFIX));
     return dir;
@@ -123,11 +272,7 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     const bytes = Buffer.from(await res.arrayBuffer());
     if (bytes.length > MAX_BYTES) return { error: 'This file is too big to open from Mail. Save it, then open it from your files.' };
     if (runnable(bytes)) return { error: REFUSED };
-    // A folder each, so two files of one name don't meet.
-    const into = fs.mkdtempSync(path.join(folder(), 'f-'));
-    const target = path.join(into, file);
-    fs.writeFileSync(target, bytes, { mode: 0o600, flag: 'wx' });
-    const failed = await openPath(target);
+    const failed = await hand('f-', file, bytes);
     if (failed) {
       log('Open: the system could not open it:', failed);
       return { error: 'No app on this computer opens this kind of file. Save it instead.' };
@@ -157,34 +302,110 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     if (bytes.length > CALENDAR_BYTES || !bytes.subarray(0, 15).toString('latin1').startsWith('BEGIN:VCALENDAR')) {
       return { error: 'Mail couldn’t make the event for your calendar.' };
     }
-    const into = fs.mkdtempSync(path.join(folder(), 'e-'));
-    const target = path.join(into, 'event.ics');
-    fs.writeFileSync(target, bytes, { mode: 0o600, flag: 'wx' });
-    const failed = await openPath(target);
+    const failed = await hand('e-', 'event.ics', bytes);
     if (failed) {
       log('Add to calendar: the system could not open it:', failed);
       return { error: 'No calendar app on this computer opens events. Install one, such as GNOME Calendar, then try again.' };
     }
     return { ok: true };
   }
+  /** Whether only the file is there, as it was written: an app's lock or swap file beside it says it is at work on it. */
+  const untouched = ({ into, target, known }) => fs.readdirSync(into).length === 1 && stamp(target) === known[path.basename(target)];
   /**
-   * Removes the folders earlier runs left (at start): only folders, owned by this user. This run's stays after it quits,
-   * since an app may still have a file of it open.
+   * Removes the files handed over (#819), as an account is signed out of and as Mail quits: those handed over [settled] ms
+   * ago or more, and not changed or being worked on. An app that shows one goes on showing it. What stays goes at the next
+   * start ([clean]), what was changed kept first ([keepChanged]). Never throws.
+   */
+  function forget({ settled = 0 } = {}) {
+    handed = handed.filter(file => {
+      if (now() - file.at < settled) return true;
+      try {
+        if (!untouched(file)) return true;
+        remove(file.into);
+        return false;
+      } catch (error) {
+        // Gone already, or held open, as Windows does.
+        return error.code !== 'ENOENT';
+      }
+    });
+    if (!dir) return;
+    note();
+    if (handed.length) return;
+    try {
+      fs.rmSync(path.join(dir, OPENED), { force: true });
+      fs.rmdirSync(dir);
+    } catch {
+      // Gone, or something is in it: for the next start.
+    }
+    if (!fs.existsSync(dir)) dir = null;
+  }
+  /**
+   * As Mail quits: keeps the files of this run that were changed, as the temp folder may be emptied before Mail starts
+   * again. Gives the names they are kept under. Never throws.
+   */
+  function keepChanged() {
+    const kept = [];
+    for (const { into, known } of handed) {
+      try {
+        keep(into, known, kept);
+      } catch (error) {
+        if (error.code !== 'ENOENT') log('Open: a changed file could not be kept yet', error.code);
+      }
+    }
+    if (kept.length) note();
+    return kept;
+  }
+  /**
+   * Removes the folders earlier runs left (at start): only folders, owned by this user. What was changed in one is kept
+   * first; gives the names. One whose changed files couldn't be kept stays. A folder with no note of what was opened is
+   * of a Mail from before it made one, whose copies could be edited: a file there that isn't the same as one of the mail's
+   * own ([mailFiles]: their folders) counts as changed. An event's copy, which Mail makes anew each time, doesn't.
    */
   function clean() {
+    const kept = [];
+    const held = heldIn(mailFiles());
+    const unnoted = p => {
+      const of = {};
+      for (const folder of fs.readdirSync(p, { withFileTypes: true })) {
+        if (!folder.isDirectory() || !folder.name.startsWith('f-')) continue;
+        const into = path.join(p, folder.name);
+        of[folder.name] = Object.fromEntries(changedIn(into, {}).filter(name => held(path.join(into, name))).map(name => [name, stamp(path.join(into, name))]));
+      }
+      return of;
+    };
     for (const entry of fs.readdirSync(tmp, { withFileTypes: true })) {
       if (!entry.name.startsWith(PREFIX) || !entry.isDirectory()) continue;
       const p = path.join(tmp, entry.name);
       if (p === dir) continue;
       try {
         const st = fs.lstatSync(p);
-        if (st.isDirectory() && !st.isSymbolicLink() && (typeof process.getuid !== 'function' || st.uid === process.getuid())) fs.rmSync(p, { recursive: true, force: true });
-      } catch {
-        // Gone meanwhile.
+        if (!st.isDirectory() || st.isSymbolicLink() || (typeof process.getuid === 'function' && st.uid !== process.getuid())) continue;
+        let opened = null;
+        try {
+          opened = JSON.parse(fs.readFileSync(path.join(p, OPENED), 'utf8'));
+        } catch {
+          // None, or not whole.
+        }
+        opened ??= unnoted(p);
+        try {
+          for (const [name, known] of Object.entries(opened)) {
+            const into = path.join(p, path.basename(name));
+            if (fs.existsSync(into)) keep(into, known, kept);
+          }
+        } catch (error) {
+          // Those kept so far aren't kept again.
+          fs.writeFileSync(path.join(p, OPENED), JSON.stringify(opened), { mode: 0o600 });
+          throw error;
+        }
+        remove(p);
+      } catch (error) {
+        // Gone meanwhile, or a changed file that couldn't be kept.
+        if (error.code !== 'ENOENT') log('Open: an earlier run’s files stay for now', error.code);
       }
     }
+    return kept;
   }
-  return { open, openCalendar, clean, folder: () => dir };
+  return { open, openCalendar, clean, forget, keepChanged, folder: () => dir };
 }
 
-module.exports = { OPENS, MAX_BYTES, PREFIX, createOpener, runnable, safeName, validId };
+module.exports = { OPENING_MS, OPENS, MAX_BYTES, PREFIX, createOpener, keptNote, runnable, safeName, validId };
