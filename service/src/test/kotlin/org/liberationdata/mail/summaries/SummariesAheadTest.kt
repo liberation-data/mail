@@ -30,7 +30,7 @@ import kotlin.test.assertTrue
 class SummariesAheadTest {
     private val dir = Files.createTempDirectory("summaries-ahead")
     private val store = MailStore(dir.resolve("mail.db"))
-    private val models = StandIn { "n" to "s" }
+    private val models = StandIn { "s" }
     private val logs = ConcurrentLinkedQueue<String>()
     private val work = ModelWork(models, { logs += it }, retryMillis = 60_000, maxRetryMillis = 60_000).start()
     private val preferences = Preferences(null).apply { update { it.copy(summaries = true) } }
@@ -67,7 +67,7 @@ class SummariesAheadTest {
     private fun node(t: String) = store.thread(Ids.thread(ada, t))!!
     private fun read(t: String) = summaries.read(node(t), setOf(ada), emptySet())
     private fun open(t: String) = summaries.ask(node(t), setOf(ada), setOf("ada@example.org"))
-    /** Which conversation each call was about; "" for one from notes alone. */
+    /** Which conversation each call was about. */
     private fun JsonNode.about() = path("messages").firstOrNull()?.path("text")?.asText()?.takeWhile { it.isLetter() }.orEmpty()
     private fun about() = models.asked.toList().map { it.about() }
 
@@ -117,7 +117,7 @@ class SummariesAheadTest {
     fun `one opened goes before the rest of one being prepared, which then goes on from where it was`() {
         put("long", 1, n = 4, words = 3_000); put("b", 2)
         val gate = CountDownLatch(1)
-        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "s" }
         assertTrue(ahead.next())
         await("begun") { models.asked.size == 1 }
         assertTrue(open("b").writing)
@@ -139,7 +139,7 @@ class SummariesAheadTest {
         put("long", 1, n = 4, words = 3_000); put("b", 2)
         val first = CountDownLatch(1)
         val second = CountDownLatch(1)
-        models.answer = { a -> (if (a.about() == "b") second else first).await(10, TimeUnit.SECONDS); "n" to "s" }
+        models.answer = { a -> (if (a.about() == "b") second else first).await(10, TimeUnit.SECONDS); "s" }
         assertTrue(ahead.next())
         await("begun") { models.asked.size == 1 }
         open("b")
@@ -157,7 +157,7 @@ class SummariesAheadTest {
     fun `one prepared that finds the server busy is left at once, so one opened isn't kept waiting, and is prepared later`() {
         put("a", 1); put("b", 2)
         var busy = true
-        models.answer = { if (busy) throw ModelsException.Busy("now") else "n" to "s" }
+        models.answer = { if (busy) throw ModelsException.Busy("now") else "s" }
         assertTrue(ahead.next())
         await("refused") { summaries.refused && summaries.idle() }
         busy = false
@@ -172,12 +172,12 @@ class SummariesAheadTest {
     @Test
     fun `one that fails isn't prepared again until it says something else`() {
         put("a", 1); put("b", 2)
-        models.answer = { a -> if (a.about() == "a") throw ModelsException.Failed("no") else "n" to "s" }
+        models.answer = { a -> if (a.about() == "a") throw ModelsException.Failed("no") else "s" }
         all()
         assertEquals(listOf("a", "b"), about())
         // Opened, it has a try of its own.
         assertTrue(read("a").due)
-        models.answer = { "n" to "s" }
+        models.answer = { "s" }
         open("a")
         await("a written") { read("a").summary != null }
     }
@@ -186,7 +186,7 @@ class SummariesAheadTest {
     fun `turned off while one is prepared, it isn't kept, nor any begun after`() {
         put("a", 1); put("b", 2)
         val gate = CountDownLatch(1)
-        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "s" }
         assertTrue(ahead.next())
         await("begun") { models.asked.size == 1 }
         summaries.set(false)
@@ -201,7 +201,7 @@ class SummariesAheadTest {
     fun `one opened while it is prepared goes on as one asked for`() {
         put("long", 1, n = 4, words = 3_000)
         val gate = CountDownLatch(1)
-        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "s" }
         assertTrue(ahead.next())
         await("begun") { models.asked.size == 1 }
         assertTrue(read("long").due, "so the window asks for it")
@@ -219,7 +219,7 @@ class SummariesAheadTest {
         put("long", 1, n = 5, words = 3_000)
         val before = models.asked.size
         val gate = CountDownLatch(1)
-        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "s" }
         assertTrue(ahead.next())
         await("begun") { models.asked.size == before + 1 }
         then(gate)
@@ -241,7 +241,7 @@ class SummariesAheadTest {
     fun `Summarise again on one that made way as it was added to reads the whole conversation`() = whileAddedTo { gate ->
         put("b", 2)
         val b = CountDownLatch(1)
-        models.answer = { a -> if (a.about() == "b") b.await(10, TimeUnit.SECONDS); "n" to "s" }
+        models.answer = { a -> if (a.about() == "b") b.await(10, TimeUnit.SECONDS); "s" }
         open("b")
         gate.countDown()
         await("b begun") { "b" in about() }
@@ -253,7 +253,7 @@ class SummariesAheadTest {
     fun `one that begins to be prepared just as it is opened is written once`() {
         put("a", 1)
         val gate = CountDownLatch(1)
-        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "s" }
         var begins = true
         val own = object : AbstractSet<String>() {
             override val size = 1
@@ -276,10 +276,12 @@ class SummariesAheadTest {
     }
 
     @Test
-    fun `one opened doesn't wait for one prepared to be asked again for its notes`() {
+    fun `one opened doesn't wait for one prepared to have a sentence written again`() {
         put("a", 1); put("b", 2)
         val gate = CountDownLatch(1)
-        models.answer = { gate.await(10, TimeUnit.SECONDS); (if (models.asked.size == 1) "" else "n") to "s" }
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "s" }
+        val cite = models.cite
+        models.cite = { s, data -> if (models.asked.size == 1) listOf(1 to "nowhere in it") else cite(s, data) }
         assertTrue(ahead.next())
         await("begun") { models.asked.size == 1 }
         open("b")
@@ -295,7 +297,7 @@ class SummariesAheadTest {
         assertTrue(ahead.next())
         await("refused") { summaries.refused && summaries.idle() }
         assertFalse(ahead.next())
-        models.answer = { "n" to "s" }
+        models.answer = { "s" }
         assertTrue(open("a").writing)
         await("written") { read("a").summary != null }
     }

@@ -37,7 +37,9 @@ import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.SummaryNode
 import org.liberationdata.mail.store.WebPictureNode
 import org.liberationdata.mail.store.conversationOf
+import org.liberationdata.mail.summaries.Cite
 import org.liberationdata.mail.summaries.OwnMessage
+import org.liberationdata.mail.summaries.Sentence
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
@@ -76,26 +78,26 @@ class SignOutErasesTest {
      */
     private class Words(
         val owner: String, val sender: String, val senderName: String, val written: String, val subject: String, val body: String,
-        val fileName: String, val fileText: String, val bigFile: String, val summary: String, val notes: String, val draft: String, val passage: String,
+        val fileName: String, val fileText: String, val bigFile: String, val summary: String, val quoted: String, val notes: String, val draft: String, val passage: String,
         /** What its mail calls the person both accounts have mail from. */
         val sharedName: String,
         /** Kept of it only where the other account's data meets it ([cross]): a summary of a conversation of both, an invitation, a contact, a file to send. */
         val spanning: String, val invite: String, val contact: String, val outgoing: String,
     ) {
-        val all get() = listOf(owner, sender, senderName, written, subject, body, fileName, fileText, bigFile, summary, notes, draft, passage, sharedName)
+        val all get() = listOf(owner, sender, senderName, written, subject, body, fileName, fileText, bigFile, summary, quoted, notes, draft, passage, sharedName)
         val cross get() = listOf(spanning, invite, contact, outgoing)
         val email get() = "$owner@example.com"
     }
 
     private val ada = Words(
         owner = "qajvorlund", sender = "zibwettlan", senderName = "xuplomarck", written = "vekdrossin", subject = "jormquastel", body = "wyxtrombal",
-        fileName = "fizquandrel", fileText = "ghulvetrask", bigFile = "kribblonzet", summary = "yalmistrok", notes = "plorvanduk", draft = "drumquivel", passage = "nebzorlath",
+        fileName = "fizquandrel", fileText = "ghulvetrask", bigFile = "kribblonzet", summary = "yalmistrok", quoted = "gwezmontrul", notes = "plorvanduk", draft = "drumquivel", passage = "nebzorlath",
         sharedName = "osquabelt", spanning = "brimtolsek", invite = "glanvoshet", contact = "hepwintrol", outgoing = "kostrumvel",
     )
     private val bea = Words(
         // After the first's in the alphabet, so a conversation of both is named by the first's thread.
         owner = "tobstrevlin", sender = "huntzibrol", senderName = "ixmortlung", written = "unkvelostra", subject = "ezquarnith", body = "ryvoltashp",
-        fileName = "taflunorki", fileText = "smivergolt", bigFile = "lepzondrik", summary = "corvathnil", notes = "mipstrolve", draft = "bevunkrast", passage = "aklewtrozy",
+        fileName = "taflunorki", fileText = "smivergolt", bigFile = "lepzondrik", summary = "corvathnil", quoted = "pnolgravisk", notes = "mipstrolve", draft = "bevunkrast", passage = "aklewtrozy",
         sharedName = "duvrelpisk", spanning = "ewtrimbol", invite = "fopselgurn", contact = "yuntrapelk", outgoing = "zovkleptar",
     )
     /** Someone both accounts have mail from, each calling them by a name of its own; one message of theirs came to both. */
@@ -189,7 +191,7 @@ class SignOutErasesTest {
             // Of its second conversation: its first may be one of both accounts.
             val thread = Ids.thread(id, "t1")
             val conversation = store.thread(thread)!!.conversationOf
-            assertTrue(store.saveSummary(SummaryNode(conversation, conversation, id, thread, listOf(id), listOf("m0"), now, "They talk of ${w.summary}.", "Notes: ${w.notes}", "made-up", writtenAt = now)))
+            assertTrue(store.saveSummary(SummaryNode(conversation, conversation, id, thread, listOf(id), listOf("m0"), now, "They talk of ${w.summary}.", quoting(w.quoted), "Notes: ${w.notes}", "made-up", writtenAt = now)))
             store.saveDraftIfNewer(DraftNode(id = "kept-${w.owner}", rev = 1, account = id, kind = "new", route = "new", to = "${w.draft}@example.net", subject = "Re ${w.draft}", html = "<p>${w.draft}</p>", modifiedAt = 1))
             store.saveDraftIfNewer(DraftNode(id = "gone-${w.owner}", rev = 1, account = id, kind = "new", route = "new", html = "<p>${w.draft} again</p>", modifiedAt = 1))
             store.removeDraft("gone-${w.owner}", DraftTombstoneNode.DISCARDED, rev = 1)
@@ -213,6 +215,9 @@ class SignOutErasesTest {
             Thread.sleep(5)
         }
     }
+
+    /** What a summary keeps of the words its one sentence rests on, [words] among them. */
+    private fun quoting(words: String) = json.writeValueAsString(listOf(Sentence("They talk.", listOf(Cite("m0", "We talk of $words")))))
 
     /** Each of [w]'s words found in a file under [data], whole or its end, with the file: as `word in file`. */
     private fun found(w: Words): List<String> = found(w.all)
@@ -362,8 +367,8 @@ class SignOutErasesTest {
         val both = store.thread(tA0)!!.conversationOf
         val tB0 = Ids.thread(b, "t0")
         assertEquals(both, store.thread(tB0)!!.conversationOf, "one conversation of both")
-        assertTrue(store.saveSummary(SummaryNode(both, both, b, tB0, listOf(a, b), listOf("m0"), now, "Both of ${ada.spanning}.", "Notes", "made-up", writtenAt = now)))
-        assertTrue(store.saveSummary(SummaryNode("$b|$both", both, b, tB0, listOf(b), listOf("m0"), now, "Its part.", "Notes", "made-up", writtenAt = now)))
+        assertTrue(store.saveSummary(SummaryNode(both, both, b, tB0, listOf(a, b), listOf("m0"), now, "Both of ${ada.spanning}.", quoting(ada.spanning), "Notes of ${ada.spanning}", "made-up", writtenAt = now)))
+        assertTrue(store.saveSummary(SummaryNode("$b|$both", both, b, tB0, listOf(b), listOf("m0"), now, "Its part.", quoting("Its words"), "Notes", "made-up", writtenAt = now)))
         // Invitations between the two: each organised one, each answered the other's; and a try of the first's.
         val eventA = OrganisedEventNode.idOf(a, "uid-a@example.org")
         store.saveOrganisedEvent(OrganisedEventNode(eventA, a, "uid-a@example.org", 0, "BEGIN:VCALENDAR\r\nSUMMARY:${ada.invite}\r\nATTENDEE:mailto:${bea.email}\r\nEND:VCALENDAR", """[{"email":"${bea.email}"}]""", "send-a", now))
