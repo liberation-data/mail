@@ -39,8 +39,8 @@ Center); older guides call it the OAuth consent screen.
 4. **Clients**: one OAuth client, type **Desktop app**, named `Liberation Mail desktop`. It is the client in the
    `MAIL_OAUTH_CLIENT_JSON` repository secret that release builds bundle. Delete any leftover web or test clients.
 5. **Data Access**: add exactly these two scopes, and no other:
-   - `https://www.googleapis.com/auth/gmail.modify`: paste [section 2](#2-scope-justification-gmailmodify)
-   - `https://www.googleapis.com/auth/contacts.readonly`: paste [section 3](#3-scope-justification-contactsreadonly)
+   - `https://www.googleapis.com/auth/gmail.modify`: paste the console text in [section 2](#2-scope-justification-gmailmodify)
+   - `https://www.googleapis.com/auth/contacts.readonly`: paste the console text in [section 3](#3-scope-justification-contactsreadonly)
 
    Check the category the console shows for `contacts.readonly` (expected: sensitive) and note it in the table below.
 6. **Audience**: user type **External**, status **In production** (step 0): verification is for apps in production.
@@ -48,8 +48,8 @@ Center); older guides call it the OAuth consent screen.
    upload it to YouTube as **Unlisted**.
 7. **Pages**: check that both pages load without signing in, name the app exactly as the consent screen does, and that
    the privacy policy has the Limited Use statement and says what [section 7](#7-privacy-policy-what-it-says) lists.
-8. **Verification Center**: submit, with [section 1](#1-app-description) as the description, sections 2 and 3 as the
-   justifications, the video link, and [section 4](#4-data-handling-and-the-security-assessment) where the form asks
+8. **Verification Center**: submit, with [section 1](#1-app-description) as the description, the console texts of sections 2 and 3
+   as the justifications, the video link, and [section 4](#4-data-handling-and-the-security-assessment) where the form asks
    about data handling and the security assessment. Answer Google's emails from the developer contact address; they
    often ask for a changed video or wording. Expect about six weeks for the restricted scope
    ([Google's FAQ](https://support.google.com/cloud/answer/13463817)), and reverification every 12 months.
@@ -130,7 +130,7 @@ Paste into the verification form's "What does your app do?":
 
 ## 2. Scope justification: gmail.modify
 
-Paste into the justification box for `gmail.modify`:
+The full reasoning for `gmail.modify` (the box takes the console text at the end of this section):
 
 > Liberation Mail is a full mail client: the user reads, writes, sends and organises their Gmail in it, and every change
 > they make in the app is made in Gmail too, so Gmail on the web and on their phone shows the same thing. That needs
@@ -210,9 +210,16 @@ Paste into the justification box for `gmail.modify`:
 > (`GmailClient.WRITES`), and a test holds it to that list. The list is: `messages.send`; `drafts.create`,
 > `drafts.update`, `drafts.delete` and `drafts.send`; and `modify`, `trash` and `untrash` on threads and messages.
 
+**Console text (at most 1,000 characters):**
+
+> Liberation Mail is an open-source desktop mail client: users read, search, write, send and organise their Gmail in it, and their changes show in Gmail. It needs this scope to read messages and attachments, send mail and invitations, keep the draft being written in Gmail Drafts, and mark read, star, archive, move between tabs, trash and untrash. Mail is kept on the user's computer; we run no server. If turned on (off by default), a model on that computer summarises long conversations. Senders' domains are looked up in DNS for logos (can be turned off); Gravatar and DuckDuckGo are asked for pictures only if turned on. Narrower scopes don't work: gmail.readonly can't send or change mail; gmail.send can't read; gmail.compose can't read the mailbox; gmail.labels can't label messages; gmail.metadata has no bodies. Even combined, they can't change a message's labels or trash it. We don't ask for mail.google.com: Mail permanently deletes only its own copies of drafts.
+
+974 characters. Paste this into the console's box. The long text above is the full reasoning, for the reviewer's follow-up
+questions.
+
 ## 3. Scope justification: contacts.readonly
 
-Paste into the justification box for `contacts.readonly`:
+The full reasoning for `contacts.readonly` (the box takes the console text at the end of this section):
 
 > When the user addresses a message, Liberation Mail suggests people as they type. For a Gmail account it can also suggest
 > the people in that account's Google contacts, which the user turns on per account (Settings › Accounts › Suggest people
@@ -235,6 +242,13 @@ Paste into the justification box for `contacts.readonly`:
 >
 > The contacts are kept on the user's computer, with their mail, and nowhere else. Turning the switch off deletes that
 > copy; signing out deletes it and revokes the app's access.
+
+**Console text (at most 1,000 characters):**
+
+> Liberation Mail is an open-source desktop mail client. If the user turns on "Suggest people from this account's contacts" (Settings > Accounts, off by default), Mail asks for this scope and reads the contacts they saved. It uses them to suggest people as the user addresses a message, to find people in search, to show their photo beside their mail, and to show on their card the name the user gave them. Mail works fully without it. It calls one method, people.connections.list, for names, organisations, email addresses and photos only: no phone numbers, addresses or notes. It never changes a contact. Contacts are kept only on the user's own computer; we run no server. Turning the setting off deletes the copy; signing out also revokes access. Narrower scopes don't work: contacts.other.readonly covers only people Google adds automatically, and directory.readonly only an organisation's directory, not the contacts the user saved.
+
+936 characters. Paste this into the console's box. The long text above is the full reasoning, for the reviewer's follow-up
+questions.
 
 ## 4. Data handling and the security assessment
 
