@@ -216,10 +216,10 @@ class SignOutErasesTest {
         }
     }
 
-    /** Each of [w]'s words found in a file under [data], whole or its end, with the file: as `word in file`. */
     /** What a summary keeps of the words its one sentence rests on, [words] among them. */
     private fun quoting(words: String) = json.writeValueAsString(listOf(Sentence("They talk.", listOf(Cite("m0", "We talk of $words")))))
 
+    /** Each of [w]'s words found in a file under [data], whole or its end, with the file: as `word in file`. */
     private fun found(w: Words): List<String> = found(w.all)
 
     private fun found(words: List<String>): List<String> {
