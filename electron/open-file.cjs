@@ -285,12 +285,19 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
    * the person's downloads go, their names there added to [kept]. Throws when one can't be: its folder must stay then.
    */
   const keep = (into, known, kept) => {
+    let failed = null;
     for (const name of changedIn(into, known)) {
-      const file = path.join(into, name);
-      const as = stamp(file);
-      kept.push(copyInto(keepIn(), file));
-      known[name] = as;
+      try {
+        const file = path.join(into, name);
+        const as = stamp(file);
+        kept.push(copyInto(keepIn(), file));
+        known[name] = as;
+      } catch (error) {
+        // The others are kept all the same.
+        failed ??= error;
+      }
     }
+    if (failed) throw failed;
   };
   const folder = () => {
     if (!dir) dir = fs.mkdtempSync(path.join(tmp, PREFIX));

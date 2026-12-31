@@ -350,6 +350,27 @@ describe('Open', () => {
     expect(readFileSync(join(downloads, 'a.odt'), 'utf8')).toBe('my own words')
   })
 
+  it('keeps the other changed files of a folder when one can’t be copied', async () => {
+    const dir = tmp()
+    const downloads = tmp()
+    const { opened, opener } = openerIn(dir, downloads)
+    await opener.open('id', 'b.odt')
+    change(opened[0], 'my own words')
+    // Before it by name, and too big to copy.
+    const big = join(dirname(opened[0]), 'a.mov')
+    writeFileSync(big, 'big')
+    const read = fs.readFileSync
+    vi.spyOn(fs, 'readFileSync').mockImplementation((p, options) => {
+      if (p === big) throw Object.assign(new Error('too big'), { code: 'ERR_FS_FILE_TOO_LARGE' })
+      return read(p, options)
+    })
+    expect(opener.keepChanged()).toEqual(['b.odt'])
+    // Not again, and the one that couldn't be is still there.
+    expect(openerIn(dir, downloads).opener.clean()).toEqual([])
+    expect(readdirSync(downloads)).toEqual(['b.odt'])
+    expect(existsSync(big)).toBe(true)
+  })
+
   it('leaves nothing of a file it couldn’t write whole, which would be taken for a changed one', async () => {
     const dir = tmp()
     const downloads = tmp()
