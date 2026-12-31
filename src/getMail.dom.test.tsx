@@ -185,6 +185,30 @@ describe('Get new mail', () => {
     expect(spinner()).toHaveLength(0)
   })
 
+  it('is one check for every window, over though the window pulled is closed, and what went wrong still said', async () => {
+    await withMail()
+    const { desk } = await import('./app')
+    let second = ''
+    await act(async () => void (second = desk.openInstance('mail', { route: 'search:Tess' })))
+    const listIn = (id: string) => document.querySelector(`[data-desk-window="${id}"] [role="listbox"]`)
+    await waitFor(() => expect(listIn(second)).toBeTruthy())
+    const pullIn = (id: string) => {
+      for (let i = 0; i < 15; i++) fireEvent.wheel(listIn(id)!, { deltaY: -10 })
+    }
+    pullIn(second)
+    pullIn('mail')
+    expect(asked).toHaveLength(1)
+    await act(async () => desk.close(second))
+    expect(listIn(second)).toBeNull()
+    expect(dimmed()).toBe(true)
+    asked[0]!('down')
+    await waitFor(() => expect(screen.getByText(/^Mail couldn’t check for new mail\./)).toBeTruthy())
+    // The other list’s pull, turned away, is over.
+    await act(() => new Promise(done => setTimeout(done, 300)))
+    pullIn('mail')
+    expect(asked).toHaveLength(2)
+  })
+
   it('with the made-up mail a list can’t be pulled', async () => {
     await open('fake')
     const list = pull(150)
