@@ -2,6 +2,7 @@ package org.liberationdata.mail.gmail
 
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
@@ -95,14 +96,20 @@ object Headers {
         Regex("""\s*(?:($address)\s*<($address)>|$name<($address)>|($address)\s*(?:$comment)?)\s*""")
     }
 
-    /** Splits at top-level commas (and a group's `:` and `;`), outside quotes, angle brackets and comments. */
-    internal fun splitList(value: String): List<String> {
+    /**
+     * Splits at top-level commas (and a group's `:` and `;`), outside quotes, angle brackets and comments. [copied]: a
+     * field typed or pasted into ([Addresses]), whose entries are read as copied (#776); never a header received, whose
+     * address is read as it was written, so it can't be made to look like another's.
+     */
+    internal fun splitList(value: String, copied: Boolean = false): List<String> {
         val out = mutableListOf<String>()
         val cur = StringBuilder()
         var quoted = false
         var angle = 0
         var comment = 0
         var at = false
+        // Whether cur is a mail link: its scheme looked for once, so a long paste of colons after it isn't quadratic.
+        var link = false
         var i = 0
         while (i < value.length) {
             val c = value[i]
@@ -117,19 +124,81 @@ object Headers {
                 c == '>' && angle > 0 -> { angle--; cur.append(c) }
                 angle > 0 -> cur.append(c)
                 // A group's display name ends at ':' (when no '@' came yet), and the group at ';'.
-                c == ':' && !at -> cur.clear()
-                c == ',' || c == ';' -> { out += cur.toString(); cur.clear(); at = false }
+                // A mail link's `mailto:` is no group: its entry keeps it, so its `?…` and %-escapes are read as a link's (#776).
+                c == ':' && !at -> {
+                    link = link || copied && isMailto(bare(cur.toString()) + ":")
+                    if (link) cur.append(c) else cur.clear()
+                }
+                c == ',' || c == ';' -> { out += cur.toString(); cur.clear(); at = false; link = false }
                 else -> cur.append(c)
             }
             at = at || c == '@'
             i++
         }
         out += cur.toString()
-        return out.map { it.trim() }.filter { it.isNotEmpty() }
+        return out.map { if (copied) it.trim(::blank) else it.trim() }.filter { it.isNotEmpty() }
     }
 
-    /** One mailbox: `Name <addr>`, `<addr>`, `addr`, or `addr (Name)`. */
-    internal fun mailbox(text: String): Address? {
+    /**
+     * Marks that don't show, copied with an address (#776): the soft hyphen, the Arabic letter mark, the Mongolian vowel
+     * separator, the zero-width space, non-joiner and joiner, the left-to-right and right-to-left marks, the word joiner
+     * and the invisible operators, and the byte order mark. At an entry's or an address's ends they are space.
+     */
+    private const val UNSEEN = "\u00ad\u061c\u180e\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff"
+
+    /** Quote marks an address is copied in (#776): straight, curly, low, angle, corner and full-width. */
+    private const val QUOTES = "'\"\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u00ab\u00bb\u2039\u203a\u300c\u300d\u300e\u300f\u301d\u301e\u301f\uff02\uff07"
+
+    private fun blank(c: Char): Boolean = c.isWhitespace() || c in UNSEEN
+
+    /** [s] without its space, then without the quote marks and marks that don't show at its ends (#776): a space inside the quotes stays. */
+    private fun bare(s: String): String = s.trim(::blank).trim { it in UNSEEN || it in QUOTES }
+
+    /** Whether [s] begins with a mail link's scheme, in any case: `mailto:` (RFC 6068). */
+    private fun isMailto(s: String): Boolean = s.take(7).lowercase(Locale.ROOT) == "mailto:"
+
+    /**
+     * The address of a mail link, [link] after its `mailto:` (#776): up to its `?`, whose subject, cc, bcc and body are
+     * never read (no one is added that the field doesn't show), with its %-escapes read as UTF-8. Null for an escape that
+     * isn't one, or for one that makes a control character (a line break, NUL): no address has one, and none goes into
+     * a header. A comma escaped in it is read as one, so it isn't an address.
+     */
+    private fun mailtoAddress(link: String): String? = percentDecoded(link.substringBefore('?'))?.takeUnless { it.any(Char::isISOControl) }
+
+    /** [text] with each run of %-escapes read as UTF-8, as JavaScript's decodeURIComponent reads it (`+` stays); null for a bad one. */
+    private fun percentDecoded(text: String): String? {
+        if ('%' !in text) return text
+        val out = StringBuilder()
+        val utf8 = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+        var i = 0
+        while (i < text.length) {
+            if (text[i] != '%') {
+                out.append(text[i++])
+                continue
+            }
+            val bytes = java.io.ByteArrayOutputStream()
+            while (i < text.length && text[i] == '%') {
+                if (i + 2 >= text.length) return null
+                val hi = hex(text[i + 1]) ?: return null
+                val lo = hex(text[i + 2]) ?: return null
+                bytes.write(hi * 16 + lo)
+                i += 3
+            }
+            out.append(runCatching { utf8.decode(ByteBuffer.wrap(bytes.toByteArray())) }.getOrNull() ?: return null)
+        }
+        return out.toString()
+    }
+
+    /** An ASCII hex digit's value, as a %-escape has it: not the other digits and letters Char.digitToIntOrNull takes. */
+    private fun hex(c: Char): Int? = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> null
+    }
+
+    /** One mailbox: `Name <addr>`, `<addr>`, `addr`, or `addr (Name)`. [copied]: as [splitList]'s. */
+    internal fun mailbox(text: String, copied: Boolean = false): Address? {
         val lt = lastOutsideQuotes(text, '<')
         val (rawName, rawAddr) = if (lt >= 0) {
             val gt = text.indexOf('>', lt)
@@ -138,7 +207,15 @@ object Headers {
             val comment = comments.find(text.substring(0, commentsEnd(text)))?.value?.drop(1)?.dropLast(1)
             (comment ?: "") to replaceComments(text, "")
         }
-        val email = rawAddr.trim().removePrefix("mailto:").trim().trim('\'', '"').lowercase(Locale.ROOT)
+        val email = if (copied) {
+            // As copied (#776): in quote marks of any kind, with marks that don't show at its ends, or as a mail link.
+            var e = bare(rawAddr)
+            if (isMailto(e)) e = bare(mailtoAddress(e.substring(7)) ?: return null)
+            // A letter at a time, as Compose lowercases it: a whole string's final sigma is read by context, which JavaScript reads otherwise.
+            buildString { e.codePoints().forEach { append(String(Character.toChars(it)).lowercase(Locale.ROOT)) } }
+        } else {
+            rawAddr.trim().removePrefix("mailto:").trim().trim('\'', '"').lowercase(Locale.ROOT)
+        }
         if (!email.contains('@') || email.startsWith('@') || email.endsWith('@') || email.any { it.isWhitespace() }) return null
         val name = cleanName(rawName)
         return Address(email, name?.takeUnless { it.equals(email, ignoreCase = true) })

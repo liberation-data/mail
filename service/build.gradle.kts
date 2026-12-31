@@ -377,6 +377,15 @@ application {
     applicationDefaultJvmArgs = memoryFlags + listOf("--enable-native-access=ALL-UNNAMED", "-Djava.awt.headless=true")
 }
 
+// The expectations of the standing check of how an address field is read (#776, AddressFuzz.kt): rewritten from what the
+// service reads now, after a change to the rule on both sides or to address-fuzz.json. docs/ARCHITECTURE.md, #776.
+tasks.register<JavaExec>("regenerateAddressFuzz") {
+    description = "Writes src/test/resources/address-fuzz-expected.json from the service's reading of each field."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("org.liberationdata.mail.gmail.AddressFuzzKt")
+    args(file("src/test/resources/address-fuzz-expected.json").path)
+}
+
 tasks.named<JavaExec>("run") {
     // ./gradlew run --args="serve --port 5198"
     standardInput = System.`in`

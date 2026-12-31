@@ -33,6 +33,7 @@ import org.liberationdata.mail.contacts.AddressBooks
 import org.liberationdata.mail.contacts.ComputerContacts
 import org.liberationdata.mail.contacts.GnomeContacts
 import org.liberationdata.mail.models.FornaxModels
+import org.liberationdata.mail.models.FornaxRestart
 import org.liberationdata.mail.models.ModelWork
 import org.liberationdata.mail.models.Models
 import org.liberationdata.mail.models.ModelsStatus
@@ -58,6 +59,7 @@ import org.liberationdata.mail.store.QuietMoved
 import org.liberationdata.mail.store.QuietRules
 import org.liberationdata.mail.store.StoreInUseException
 import org.liberationdata.mail.store.StoreLock
+import org.liberationdata.mail.summaries.Readers
 import org.liberationdata.mail.summaries.Summaries
 import org.liberationdata.mail.summaries.SummariesAhead
 import org.liberationdata.mail.sync.ContentFetcher
@@ -159,7 +161,8 @@ fun main(args: Array<String>) {
             val preferences = Preferences(dataDir.resolve("preferences.json"))
             // The local models, on a Fornax4j server found on this computer (started by Mail only with the launcher Fornax4j's install names: ModelsWatch, Start Fornax4j and Check again), and the
             // background queue for model work nobody waits for.
-            val models = models(preferences)
+            val discovery = ServerDiscovery(log = ::say)
+            val models = models(preferences, discovery)
             val modelWork = ModelWork(models, log = ::say).start()
             // The window's first pages before the start's own work: each account's first sync round and content fetch,
             // and the passes below, wait until they are out (issue #37).
@@ -216,11 +219,13 @@ fun main(args: Array<String>) {
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
             // Written as a long conversation is opened (#12), or ahead of that (below), and only with a Fornax4j running.
-            val summaries = Summaries(store, files, models, modelWork, preferences, ::say)
+            // Who reads the mail, by the names it calls them (#783), for the summaries.
+            val readers = Readers(store, accountName = { accounts.nameOf(it) }, log = ::say)
+            val summaries = Summaries(store, files, models, modelWork, preferences, ::say, readers = readers::of)
             runCatching { summaries.keepOn() }.onFailure { say("Summaries may be off until the next start, as whether they were on couldn't be read or saved: ${it.javaClass.simpleName}") }
             runCatching { summaries.dropOld() }.onSuccess { if (it > 0) say("Removed $it summaries another model wrote, or an older Mail: they are written again") }
                 .onFailure { say("Summaries of another model stay until the next start: ${it.javaClass.simpleName}") }
-            val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, summaries = summaries, smartMailboxes = SmartMailboxes(dataDir.resolve(SmartMailboxes.FILE)), quietRules = quietRules, firstPages = firstPages, log = ::say,
+            val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, restart = FornaxRestart(models, discovery, log = ::say), summaries = summaries, smartMailboxes = SmartMailboxes(dataDir.resolve(SmartMailboxes.FILE)), quietRules = quietRules, firstPages = firstPages, log = ::say,
                 // The shutdown hook below runs, as on SIGTERM. On a thread of its own: exit waits for the hook.
                 stopService = { Thread.ofPlatform().name("stop").start { exitProcess(0) } })
             api.start()
@@ -340,12 +345,7 @@ fun main(args: Array<String>) {
         "models" -> {
             val models = models(Preferences(dataDir.resolve("preferences.json")))
             val status = models.status(check = true)
-            say(when (status.state) {
-                ModelsStatus.RUNNING -> "Fornax4j ${status.version ?: ""} is running on this computer"
-                ModelsStatus.NEEDS_UPDATE -> "Mail needs an update for this Fornax4j"
-                else -> if (status.version != null) "Fornax4j ${status.version} is running on this computer, and Mail needs ${status.needs} or newer"
-                    else "No Fornax4j running on this computer: Mail starts it as it opens, or run fornax server"
-            })
+            say(status.said())
             status.roles.forEach { r ->
                 say("  ${r.role}: ${r.title ?: r.model} (${r.model})${when (r.available) { true -> if (r.loaded) ", loaded" else ", on this computer"; false -> ", not downloaded: fornax pull ${r.model}"; null -> "" }}")
             }
@@ -377,8 +377,8 @@ private fun openStore(): MailStore {
 }
 
 /** The models on the Fornax4j server found on this computer, each role's model as preferences.json says, else the default. */
-private fun models(preferences: Preferences): FornaxModels =
-    FornaxModels(ServerDiscovery(log = ::say), roles = { RoleModels.withOverrides(preferences.get().models) }, log = ::say)
+private fun models(preferences: Preferences, discovery: ServerDiscovery = ServerDiscovery(log = ::say)): FornaxModels =
+    FornaxModels(discovery, roles = { RoleModels.withOverrides(preferences.get().models) }, log = ::say)
 
 private fun gmail() = GmailClient(OAuthToken(tokenFile), log = ::say)
 

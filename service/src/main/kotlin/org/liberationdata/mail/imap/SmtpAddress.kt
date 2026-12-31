@@ -28,7 +28,4 @@ internal object SmtpAddress {
 
     /** Whether [address] has a letter outside ASCII, so a server must offer SMTPUTF8 to be given it. */
     fun needsUtf8(address: String): Boolean = address.any { it.code > 127 }
-
-    /** Whether [email] can be given to a server at all: no control character in it, nor half of a letter. */
-    fun whole(email: String): Boolean = email.none(Char::isISOControl) && String(email.toByteArray()) == email
 }

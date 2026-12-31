@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import cases from '../service/src/test/resources/address-cases.json'
-import { enteredOf, entriesOf, entryParts, fieldOf, noOneWords, notAddress, notAddressWords, open, readField, recipients } from './addresses'
+import { enteredOf, entriesOf, entryParts, fieldOf, isAddress, noOneWords, notAddress, notAddressWords, open, readField, recipients } from './addresses'
 
 /* The table the service's own test reads too (AddressCasesTest.kt): Compose and the service read a field alike (#235). */
 describe('a To or Cc field, read as the service reads it to send', () => {
@@ -78,6 +78,53 @@ describe('a field as tokens (#671)', () => {
     expect(entryParts('ada')).toEqual({ name: null, email: null })
     expect(entryParts('tess@harbourside')).toEqual({ name: null, email: null })
     expect([notAddress('ada'), notAddress('Ada <ada@example.org>')]).toEqual([true, false])
+  })
+})
+
+describe('an address pasted as it was copied (#776)', () => {
+  it('is a token that is the address: quote marks, marks that don’t show and a mail link’s scheme and query aside', () => {
+    expect(entryParts('“Ada@Example.org”')).toEqual({ name: null, email: 'ada@example.org' })
+    expect(entryParts('\u200b«ada@example.org»\u200f')).toEqual({ name: null, email: 'ada@example.org' })
+    expect(entryParts('Ada Lindqvist <mailto:ada%40example.org?subject=Hi>')).toEqual({ name: 'Ada Lindqvist', email: 'ada@example.org' })
+    // The token keeps the link as pasted: its scheme is no group's name, so its query is read as a link's.
+    expect(enteredOf('mailto:ada@example.org?subject=Hi')).toEqual(['mailto:ada@example.org?subject=Hi'])
+    expect(entryParts('mailto:ada@example.org?subject=Hi')).toEqual({ name: null, email: 'ada@example.org' })
+  })
+  it('adds no one a link’s query names: they are not in the field’s tokens, so not sent to', () => {
+    const field = 'mailto:ada@example.org?cc=eve@example.net&bcc=mallory@example.net'
+    expect(enteredOf(field)).toEqual([field])
+    expect(recipients(field, '', 'mailto:bo@example.net?bcc=eve@example.net')).toEqual(['ada@example.org', 'bo@example.net'])
+    // A comma in the query parts the field there, as it does anywhere: the address after it is a token of its own, shown.
+    expect(enteredOf('mailto:ada@example.org?cc=eve@example.net,bo@example.net')).toEqual(['mailto:ada@example.org?cc=eve@example.net', 'bo@example.net'])
+  })
+  it('is read in time however long a paste is: a link’s scheme is looked for once an entry, not at each colon after it', () => {
+    const t = performance.now()
+    expect(readField(`${'\u200b'.repeat(20_000)}mailto:${':'.repeat(20_000)}`).emails).toEqual([])
+    expect(performance.now() - t).toBeLessThan(1000)
+  })
+  it('is no address when what is inside it doesn’t show or reorders it as shown, or a line break is escaped in it', () => {
+    for (const entry of ['ad\u200ba@example.org', 'ada@\u202egro.elpmaxe', 'Ada \u2067 <ada@example.org>', 'o’brien@example.org', 'mailto:ada@example.org%0D%0ABcc:eve@example.net']) {
+      expect([entry, notAddress(entry), entryParts(entry).email]).toEqual([entry, true, null])
+    }
+  })
+})
+
+describe('a sender’s address, as a Quiet rule has it (Addresses.written)', () => {
+  it('is read as written: a mark inside it that doesn’t show doesn’t make it none, as it does a pasted one (#776)', () => {
+    for (const from of ['ad\u200ba@example.org', 'o’brien@example.org']) expect([from, isAddress(from), notAddress(from)]).toEqual([from, true, true])
+    for (const from of ['ada@example.org?x', 'ada', 'ada@example.org>']) expect([from, isAddress(from)]).toEqual([from, false])
+  })
+})
+
+describe('each mark copied around an address, by the table the service reads too (#776)', () => {
+  const hex = (c: string) => `U+${c.codePointAt(0)!.toString(16).padStart(4, '0')}`
+  it('is taken off its ends; one that doesn’t show inside it makes it none', () => {
+    expect(cases.unseen.length > 10 && cases.quotes.length > 10).toBe(true)
+    for (const c of cases.unseen + cases.quotes) {
+      expect([hex(c), readField(`${c}ada@example.org${c}`).emails]).toEqual([hex(c), ['ada@example.org']])
+      expect([hex(c), readField(`Ada <${c}ada@example.org${c}>`).emails]).toEqual([hex(c), ['ada@example.org']])
+    }
+    for (const c of cases.unseen) expect([hex(c), notAddress(`ad${c}a@example.org`)]).toEqual([hex(c), true])
   })
 })
 

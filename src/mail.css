@@ -2444,6 +2444,10 @@ button.attached-open:focus-visible {
 .fornax-install ul { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
 .fornax-install-folder { overflow-wrap: anywhere; }
 .fornax-install-actions { display: flex; gap: var(--desk-space-2); }
+/* Restart Fornax4j's sheet (#752): its paragraphs, list and code on the scale, as the install's are (HIG §2). */
+.fornax-restart-sheet { display: flex; flex-direction: column; gap: var(--desk-space-3); max-inline-size: var(--desk-measure); }
+.fornax-restart-sheet :is(p, ul) { margin: 0; }
+.fornax-restart-activity { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
 .signin-status { margin: 0; color: var(--desk-muted); }
 .signin-status.bad { color: var(--desk-bad); }
 .account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }

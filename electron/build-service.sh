@@ -81,11 +81,15 @@ extra="$(node -p "(require(process.argv[1]).mailService.jre.runtimeModules || []
 chmod -R u+w "$out/jre"
 # The runtime must read mail in the charsets jdk.charsets brings, through the service's own decoding: checked here, as no
 # test on a full JDK can see the module missing (electron/RuntimeCharsets.java, not packed: #758). The class path is
-# given in the JDK's own form: Git Bash on Windows would not convert one of two entries.
+# given in the JDK's own form, built from Git Bash's own (/d/a/...) paths: here is D:/a/... on Windows, whose ":" the
+# class path's own separator would cut (#795).
+unix() { if command -v cygpath > /dev/null; then cygpath -u "$1"; else printf '%s' "$1"; fi; }
 classpath() { if command -v cygpath > /dev/null; then cygpath -wp "$1"; else printf '%s' "$1"; fi; }
-mkdir "$classes/check"
-"$jdk/bin/javac" --release 21 -cp "$(classpath "$out/lib/*")" -d "$classes/check" "$here/electron/RuntimeCharsets.java"
-"$out/jre/bin/java" -cp "$(classpath "$classes/check:$out/lib/*")" RuntimeCharsets | tr -d '\r'
+lib="$(unix "$out/lib")"
+check="$(unix "$classes/check")"
+mkdir "$check"
+"$jdk/bin/javac" --release 21 -cp "$(classpath "$lib/*")" -d "$check" "$here/electron/RuntimeCharsets.java"
+"$out/jre/bin/java" -cp "$(classpath "$check:$lib/*")" RuntimeCharsets | tr -d '\r'
 echo "The Mail service is in electron/service ($(du -sh "$out/lib" | cut -f1) of jars), with a Java runtime of $modules${extra:+,$extra} ($(du -sh "$out/jre" | cut -f1))"
 "$out/jre/bin/java" -version
 printf '%s\n' "$from" > "$staged"

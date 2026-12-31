@@ -365,6 +365,16 @@ class FornaxModelsTest {
         assertEquals(ModelsStatus.NEEDS_UPDATE, m.status(check = true).state)
     }
 
+    @Test
+    fun `a server gone between its health and its list is said as none running, with no version or restart (#752)`() {
+        writeServerJson()
+        // It answers its health, then no longer takes Mail's key: gone, another server started in its place.
+        answer = { _, a -> if (a.path == "/v1/models") 401 to """{"error": {"message": "key", "type": "x", "param": null, "code": null}}""" else null }
+        val gone = models().status(check = true)
+        assertEquals(listOf(ModelsStatus.NOT_RUNNING, null, null, false), listOf(gone.state, gone.version, gone.stuck, gone.restart))
+        assertTrue(gone.roles.all { it.available == null })
+    }
+
     private fun summary(s: ModelsStatus) = s.roles.single { it.role == "summary" }
     private fun refusal(code: String) = """{"error": {"message": "no", "type": "invalid_request_error", "param": "model", "code": "$code"}}"""
 

@@ -205,7 +205,9 @@ class GraphOutboxTest {
     fun `an address that can't be given to Outlook as typed is refused before anything goes, and the message goes once it is put right (#255)`() {
         sync()
         // Reading the message back drops the control character: it would go to another address than the one typed.
-        for (typed in listOf(hello().copy(bcc = "eve@example.org, \u0001boss@example.com"), hello().copy(to = "\u0001tess@example.com", bcc = "boss@example.com"))) {
+        for (typed in listOf(hello().copy(bcc = "eve@example.org, \u0001boss@example.com"), hello().copy(to = "\u0001tess@example.com", bcc = "boss@example.com"),
+            // With no Bcc, as MIME: the same (#776).
+            hello().copy(to = "te\u0085ss@example.com"), hello().copy(to = "t\u0000ess@example.com"), hello().copy(to = "te\uD83Dss@example.com"))) {
             val e = assertFailsWith<SendRefusedException> { outbox().deliver(acct, typed) }
             assertEquals(GraphOutbox.NOT_AS_TYPED, e.message)
             assertEquals(SendNode.BEGUN, state("send-id-0123456789"))

@@ -84,6 +84,21 @@ class HeadersTest {
     }
 
     @Test
+    fun `a received address is read as it was written - what Compose takes off one pasted is kept, so it never stands for another (#776)`() {
+        // Pasted, these are the address; received, they are another, which may have passed no one's DMARC as it.
+        for (from in listOf("ceo@example.com\u200B", "\u200Bceo@example.com", "<ceo@example.com\uFEFF>", "Ceo <\u201Cceo@example.com\u201D>", "ceo@example.com\u00AD")) {
+            val read = Headers.addresses(from).map { it.email }
+            assertTrue(read.none { it == "ceo@example.com" }, "$from: $read")
+            assertTrue(Addresses.parse(from).single().email == "ceo@example.com", from)
+        }
+        for (from in listOf("<mailto:ceo%40example.com>", "mailto:ceo%40example.com", "<mailto:%63eo@example.com>")) {
+            assertTrue(Headers.addresses(from).none { it.email == "ceo@example.com" }, from)
+        }
+        // Nor does a link's query, read as it always was, put anyone else in.
+        assertTrue(Headers.addresses("<mailto:ceo@example.com?cc=eve@example.net>").none { it.email == "eve@example.net" })
+    }
+
+    @Test
     fun `a sender that can be read one way only, or none`() {
         for (from in listOf(
             "j@example.org", "<J@Example.org>", " Jo\r\n <j@example.org> ", "\"Smith, Jo\" <j@example.org>", "\"cy@example.net\" <j@example.org>", "j@example.org (Jo)", "Jo (Work) <j@example.org>", "O'Neil & Co. <j@example.org>",

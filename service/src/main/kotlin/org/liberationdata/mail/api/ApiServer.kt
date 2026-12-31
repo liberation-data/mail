@@ -50,6 +50,8 @@ import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.search.SmartMailbox
 import org.liberationdata.mail.search.SmartMailboxes
 import org.liberationdata.mail.models.Models
+import org.liberationdata.mail.models.FornaxRestart
+import org.liberationdata.mail.models.RestartView
 import org.liberationdata.mail.models.install.FornaxInstall
 import org.liberationdata.mail.models.install.InstallView
 import org.liberationdata.mail.models.Role
@@ -198,6 +200,11 @@ import java.util.concurrent.TimeUnit
  *   POST /api/models/download/<role>    has Fornax4j download that role's model ({summary}, say); DELETE stops it. Both
  *                                       answer as GET /api/models: a role's download, how far it is, or problem, why it
  *                                       failed. Need the secret.
+ *   GET /api/models/restart[?offer=1]   whether Settings offers to restart Fornax4j to use the one installed (#752), what
+ *                                       it is doing (models loaded and downloading, requests under way), a restart as it
+ *                                       goes, and how the last ended (a while; offer=1 asks for the offer afresh)
+ *   POST /api/models/restart            restarts it: stopped politely, the installed one started; answers at once, as GET.
+ *                                       409: none offered. Needs the secret.
  *   GET /api/models/install             whether Fornax4j can be installed from here, and how far an install is ([InstallView]).
  *                                       Asks Fornax4j's site for the offer when none is known: only when the offer is looked at
  *   POST /api/models/install            installs the {version} offered, and with {model: true} then the model
@@ -447,6 +454,8 @@ class ApiServer(
     private val models: Models? = null,
     /** Installs Fornax4j, for /api/models/install; null: this service can't. */
     private val install: FornaxInstall? = null,
+    /** Restarts Fornax4j to use the one installed (#752), for /api/models/restart; null: this service can't. */
+    private val restart: FornaxRestart? = null,
     /** Writes summaries of long conversations with [models]; null: this service has none. */
     private val summaries: Summaries? = null,
     /** The searches kept as mailboxes; null: this service keeps none. */
@@ -586,6 +595,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath.startsWith("/api/threads/") && ex.requestURI.rawPath.endsWith("/summary")) return askSummary(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/summaries/again") return summariesAgain(ex)
         if (ex.requestURI.rawPath == "/api/models/install" && ex.requestMethod in setOf("POST", "DELETE")) return installFornax(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/models/restart") return restartFornax(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
         // The raw path, decoded once a segment: an id may hold '+' or '@' (an account's address).
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
@@ -604,6 +614,8 @@ class ApiServer(
             return send(ex, 200, models.status(check = q["check"] == "1"))
         }
         if (segments == listOf("api", "models", "install")) return send(ex, 200, install?.look() ?: InstallView(InstallView.NONE))
+        // ?offer=1: the offer asked for afresh, as the question before a restart is about to be asked.
+        if (segments == listOf("api", "models", "restart")) return send(ex, 200, restart?.look(offer = q["offer"] == "1") ?: RestartView(RestartView.NONE))
         if (segments == listOf("api", "preferences")) {
             return accounts?.let { send(ex, 200, it.preferences.get().shown()) } ?: send(ex, 404, mapOf("error" to "This Mail service has no settings."))
         }
@@ -848,7 +860,7 @@ class ApiServer(
                     if (!aliases.isArray || aliases.any { !it.isTextual }) return send(ex, 400, mapOf("error" to "aliases is a list of addresses."))
                     if (aliases.size() > MAX_ALIASES) return send(ex, 400, mapOf("error" to "Mail keeps $MAX_ALIASES other addresses at most for an account."))
                     val given = aliases.map { it.asText().trim() }
-                    given.firstOrNull { !Addresses.valid(it) }?.let { return send(ex, 400, mapOf("error" to "“${it.take(100)}” isn’t an email address.")) }
+                    given.firstOrNull { !Addresses.sendable(it) }?.let { return send(ex, 400, mapOf("error" to "“${it.take(100)}” isn’t an email address.")) }
                     val done = accounts.setAliases(rest, given) ?: return send(ex, 404, mapOf("error" to "This account’s other addresses can’t be set in Mail."))
                     return send(ex, 200, done)
                 }
@@ -1081,6 +1093,18 @@ class ApiServer(
             ?: return send(ex, 400, mapOf("error" to "Say which version."))
         if (!install.start(version, model = asked.path("model").asBoolean(false))) return send(ex, 409, mapOf("error" to "That version isn't on offer any more."))
         send(ex, 200, install.now())
+    }
+
+    /**
+     * POST /api/models/restart: Settings' Restart, once the person has said yes (#752). The server running is asked to
+     * stop and the one installed started, on a thread of its own; answers at once with how it stands, as GET does. 409:
+     * none is offered now. Needs the secret: stopping the server every app shares is a change no web page may ask for.
+     */
+    private fun restartFornax(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can restart Fornax4j."))
+        val restart = restart ?: return send(ex, 404, mapOf("error" to "This Mail service can't restart Fornax4j."))
+        if (!restart.start()) return send(ex, 409, mapOf("error" to "There's no restart to make now."))
+        send(ex, 200, restart.now())
     }
 
     /** POST /api/keyring/unlock: the person is asked to unlock it ([Accounts.unlock]); answers at once. Needs the secret; no body. */

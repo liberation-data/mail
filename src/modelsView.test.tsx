@@ -145,6 +145,17 @@ describe('Settings › On-device AI', () => {
     expect(runs.text).toContain('Fornax4j 0.4.10 is too old for Mail')
     expect(runs.text).toContain('Mail needs 0.4.11 or newer.')
     expect(runs.text).toContain('then restart it')
+    // A later one installed: a restart is all it needs, offered in place of Check again (#752).
+    const restart = at('too-old', { needs: '0.4.11', version: '0.4.10', installed: '0.4.11', restart: true })
+    expect(restart.text).toContain('Fornax4j 0.4.10 is too old for Mail')
+    expect(restart.text).toContain('Fornax4j 0.4.11 is installed, but the one running is 0.4.10. Restart it to use the new one.')
+    expect(restart.text).not.toMatch(/Update Fornax4j|not running|isn’t running/)
+    expect(restart.html).toContain('Restart Fornax4j…</button>')
+    expect(restart.html).not.toContain('Check again</button>')
+    // Running, Mail's, and just older than the one installed: offered too.
+    const older = render({ ...running, installed: '0.4.12', restart: true })
+    expect(older.text).toContain('Fornax4j 0.4.12 is installed, but the one running is 0.4.5.')
+    expect(render(running).html).not.toContain('Restart Fornax4j')
     const waiting = at('not-started')
     expect(waiting.text).toContain('Fornax4j hasn’t started')
     expect(waiting.html).toContain('Start Fornax4j</button>')

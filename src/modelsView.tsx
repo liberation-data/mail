@@ -8,6 +8,7 @@ import { useFornaxInstall } from './fornaxInstall'
 import type { Install } from './fornaxInstall'
 import { FornaxInstallView, offeredModel, showsInstall } from './fornaxInstallView'
 import { useServiceSummaries } from './settingsRows'
+import { RestartButton, RestartNote } from './fornaxRestart'
 
 /**
  * Settings › On-device AI with real mail: what the Mail service found of Fornax4j, each role's model, and Summarise long
@@ -58,6 +59,8 @@ export function ModelsStatusView({
   readonly fornaxActions?: ReactNode
 }) {
   if (!loaded) return <p className="desk-text-muted">Asking the Mail service…</p>
+  // The one running is older than the one installed: Restart Fornax4j… on the section's title line (#752).
+  const actions = fornaxActions ?? (status?.restart ? <RestartButton status={status} onChanged={onCheck} /> : null)
   const missing = status?.state === 'running' ? status.roles.filter(r => r.available === false && jobs.has(r.role)) : []
   const planned = status?.roles.filter(r => !jobs.has(r.role)) ?? []
   // Installed, and the service has looked since: how Fornax4j is, and Start Fornax4j, are the page's again.
@@ -69,10 +72,11 @@ export function ModelsStatusView({
   for (const r of missing) if (!downloadIn.has(r.model)) downloadIn.set(r.model, r.role)
   return (
     <div className="models-status">
-      <Section title="Fornax4j" {...(fornaxActions != null ? { actions: fornaxActions } : {})}>
+      <Section title="Fornax4j" {...(actions != null ? { actions } : {})}>
         <div className="settings-rows">
           {installing ? <FornaxInstallView install={install} model={offeredModel(status)} /> : <Summary status={status} />}
-          {!installing && status?.state !== 'running' && status?.state !== 'needs-update' && (
+          {!installing && status?.restart && <RestartNote status={status} />}
+          {!installing && !status?.restart && status?.state !== 'running' && status?.state !== 'needs-update' && (
             <div className="models-check">
               <Button onClick={onCheck} disabled={checking}>
                 {startable(status) ? (checking ? 'Starting…' : 'Start Fornax4j') : checking ? 'Checking…' : 'Check again'}
@@ -110,7 +114,7 @@ export function ModelsStatusView({
 const startable = (s: ModelsStatus | null): boolean => s?.state === 'not-running' && (!s.stuck || s.stuck === 'not-started')
 
 /** Why Fornax4j isn't running, and what to do: a title and a sentence or two. */
-function absent({ stuck, version, needs }: ModelsStatus): readonly [string, ReactNode] {
+function absent({ stuck, version, needs, restart }: ModelsStatus): readonly [string, ReactNode] {
   switch (stuck) {
     case 'not-installed':
       return [
@@ -121,6 +125,8 @@ function absent({ stuck, version, needs }: ModelsStatus): readonly [string, Reac
         </>,
       ]
     case 'too-old':
+      // A later one installed: restarting is all it needs, which RestartNote, below, says (#752).
+      if (version && restart) return [`Fornax4j ${version} is too old for Mail`, `Mail needs ${needs ?? 'a newer one'}${needs ? ' or newer' : ''}.`]
       return version
         ? [`Fornax4j ${version} is too old for Mail`, `Mail needs ${needs ?? 'a newer one'}${needs ? ' or newer' : ''}. Update Fornax4j the way you installed it, then restart it. Mail joins it by itself.`]
         : ['The Fornax4j installed is too old for Mail to start', `Mail needs ${needs ?? 'a newer one'}${needs ? ' or newer' : ''}. Update Fornax4j the way you installed it. Mail starts it by itself once it is updated.`]

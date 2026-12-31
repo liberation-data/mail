@@ -3,6 +3,8 @@ package org.liberationdata.mail.api
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.liberationdata.mail.models.Done
+import org.liberationdata.mail.models.FornaxRestart
+import org.liberationdata.mail.models.ServerDiscovery
 import org.liberationdata.mail.models.DownloadProblem
 import org.liberationdata.mail.models.Downloading
 import org.liberationdata.mail.models.Message
@@ -101,7 +103,7 @@ class ApiModelsTest {
         // A GET, which any web page can make, looks again but never starts Fornax4j.
         assertEquals(listOf(false to Start.NEVER, true to Start.NEVER), checks)
         // Only what the app shows: no token, no URL.
-        assertEquals(setOf("state", "version", "roles", "checked", "startedByMail", "stuck", "needs"), checked.fieldNames().asSequence().toSet())
+        assertEquals(setOf("state", "version", "roles", "checked", "startedByMail", "stuck", "needs", "installed", "restart"), checked.fieldNames().asSequence().toSet())
     }
 
     @Test
@@ -137,6 +139,22 @@ class ApiModelsTest {
         // A problem in the page's words for it.
         assertEquals("no-space", json.readTree(ask("DELETE", "summary", SECRET).body()).path("roles")[0].path("problem").asText())
         assertEquals(listOf(Role.SUMMARY to false, Role.SUMMARY to true), downloads)
+    }
+
+    @Test
+    fun `Restart, with the app's secret only, is refused when none is offered, and a look says none (#752)`() {
+        val port = ServerSocket(0).use { it.localPort }
+        // A data directory of the test's own, with no server: nothing real is looked at or stopped.
+        val restart = FornaxRestart(models, ServerDiscovery(dataDir = dir.resolve("fornax"), mayStart = false))
+        servers += ApiServer(store, null, port, models = models, restart = restart, secret = SECRET).also { it.start() }
+        assertEquals(403, post(port, "/api/models/restart", null).statusCode())
+        assertEquals(403, post(port, "/api/models/restart", "not-it").statusCode())
+        assertEquals(emptyList(), checks)
+        assertEquals(409, post(port, "/api/models/restart", SECRET).statusCode())
+        val look = json.readTree(get(port, "/api/models/restart?offer=1").body())
+        assertEquals("none", look.path("state").asText())
+        assertEquals("none", json.readTree(get(serve(models), "/api/models/restart").body()).path("state").asText())
+        assertEquals(404, post(serve(models), "/api/models/restart", SECRET).statusCode())
     }
 
     @Test
