@@ -155,23 +155,26 @@ class Summariser(
         if (reader.isEmpty()) return written
         val sentences = ThirdPerson.sentences(written.text)
         if (sentences.none { thirdPerson.named(it) != null }) return written
+        // Asking again found the server busy, gone or without the model: thrown if no sentence is left, so it isn't a summary that failed.
+        var away: ModelsException? = null
         val kept = sentences.mapIndexed { i, s ->
             val name = thirdPerson.named(s) ?: return@mapIndexed s
             if (!goOn()) return null
-            val again = askAgain(models, notes, part, s, name, sentences.filterIndexed { j, _ -> j != i })
+            val again = askAgain(models, notes, part, s, name, sentences.filterIndexed { j, _ -> j != i }) { away = it }
             again?.takeIf { thirdPerson.named(it) == null } ?: thirdPerson.asYou(s, language)
         }.filterNotNull()
         val text = kept.joinToString(" ").trim()
-        if (text.isEmpty()) throw ModelsException.Failed("The summary from ${written.model.shown} named the reader as someone else.")
+        if (text.isEmpty()) throw away ?: ModelsException.Failed("The summary from ${written.model.shown} named the reader as someone else.")
         return written.copy(text = text)
     }
 
     /**
      * [sentence], which calls the reader [name], written again: null when the answer is empty, or in another language, or
      * the call fails in any way but being interrupted (a sentence too long, Fornax4j busy or gone: the summary itself was
-     * written, and isn't lost, nor asked for again in halves, for one sentence).
+     * written, and isn't lost, nor asked for again in halves, for one sentence). A server busy, gone or without the model
+     * is told to [away] as well.
      */
-    private fun askAgain(models: Models, notes: List<String>, part: List<OwnMessage>, sentence: String, name: String, others: List<String>): String? {
+    private fun askAgain(models: Models, notes: List<String>, part: List<OwnMessage>, sentence: String, name: String, others: List<String>, away: (ModelsException) -> Unit): String? {
         calls++
         val data = buildMap {
             if (notes.isNotEmpty()) put("notes", notes)
@@ -184,6 +187,7 @@ class Summariser(
             models.chat(Role.SUMMARY, listOf(Message.system(told() + "\n" + AGAIN), Message.user(sent(data))), SENTENCE, "sentence", maxTokens = ANSWER / 3)
         } catch (e: Exception) {
             if (e is InterruptedException) throw e
+            if (e is ModelsException.Busy || e is ModelsException.NoServer || e is ModelsException.NeedsUpdate || e is ModelsException.NotAvailable) away(e as ModelsException)
             return null
         }
         val again = line(answer.value.path("sentence").takeIf { it.isTextual }?.asText().orEmpty(), MOST_SHOWN)

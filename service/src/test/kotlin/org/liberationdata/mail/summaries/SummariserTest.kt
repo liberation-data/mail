@@ -468,6 +468,15 @@ class SummariserTest {
         assertEquals("Sam offered Tuesday. You have the keys.", Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!.text)
     }
     @Test
+    fun `a busy or gone server asking again for the only sentence is that, not a summary that failed`() {
+        val models = StandIn { "notes" to "Alex will let the plumber in while you are away." }
+        models.again = { throw ModelsException.Busy("made-up") }
+        assertFailsWith<ModelsException.Busy> { Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models) }
+        models.again = { throw ModelsException.NoServer("made-up") }
+        assertFailsWith<ModelsException.NoServer> { Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models) }
+    }
+
+    @Test
     fun `a sentence isn't cut where an abbreviation's full stop comes before a word in lower case`() {
         assertEquals(listOf("Sam meets Alex at 10 a.m. on Monday.", "It is booked."), ThirdPerson.sentences("Sam meets Alex at 10 a.m. on Monday. It is booked."))
         assertEquals(listOf("Bring the papers, e.g. the lease.", "Done."), ThirdPerson.sentences("Bring the papers, e.g. the lease. Done."))
