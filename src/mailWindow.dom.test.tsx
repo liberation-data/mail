@@ -350,14 +350,14 @@ describe('the Mail window', () => {
     })
 
     it('every command is one a draft answers for the conversation, or one that is the same wherever the keyboard is', () => {
-      const anywhere = [Commands.compose, Commands.newInvitation, Commands.attachFiles, Commands.bccField, Commands.send, Commands.getMail, Commands.unreadOnly, Commands.findInMail, Commands.undo, Commands.showMedia]
+      const anywhere = [Commands.compose, Commands.newInvitation, Commands.attachFiles, Commands.bccField, Commands.send, Commands.getMail, Commands.unreadOnly, Commands.findInMail, Commands.undo, Commands.showMedia, Commands.newSmartMailbox, Commands.editSmartMailbox, Commands.moveSmartMailboxUp, Commands.moveSmartMailboxDown, Commands.deleteSmartMailbox]
       expect([...CONVERSATION_COMMANDS, Commands.trash, ...anywhere].toSorted()).toEqual(Object.values(Commands).toSorted())
     })
 
     it('with the keyboard in the list below, they act on the conversation selected there', () => {
       act(() => screen.getByRole('listbox').focus())
       const at = selected()!.replace(/^row-/, '')
-      expect(offered()).toEqual(expect.arrayContaining([expect.stringMatching(/^Archive/), expect.stringMatching(/^Reply/)]))
+      expect(offered()).toEqual(expect.arrayContaining([expect.stringMatching(/^Move to Trash/), expect.stringMatching(/^Reply/)]))
       key(TRASH)
       expect(allThreads().find(t => t.id === at)!.mailbox).toBe('trash')
       expect(written()).toHaveLength(2)

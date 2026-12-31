@@ -194,7 +194,8 @@ describe('installing Fornax4j', () => {
     const status: ModelsStatus = { ...none, stuck: 'not-installed' }
     const page = (install?: Install) => {
       const { container } = render(<ModelsStatusView status={status} loaded checking={false} onCheck={() => {}} install={install} />)
-      const html = container.innerHTML
+      // The ids React makes for the sections' headings differ from one render to the next.
+      const html = container.innerHTML.replace(/_r_\w+_/g, 'id')
       cleanup()
       return html
     }

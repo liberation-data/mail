@@ -10,6 +10,7 @@ const LIB = 'service/build/install/mail-service/lib'
 const FILES = {
   'electron/build-service.sh': 'script',
   'electron/MailParentWatch.java': 'watch',
+  'electron/RuntimeCharsets.java': 'charsets',
   'jdk/release': 'JAVA_VERSION="25"',
   'package.json': JSON.stringify({ version: '1.0.0', mailService: { jre: { modules: ['java.base'] } } }),
   'service/build/install/mail-service/bin/mail-service': 'CLASSPATH=a.jar:b.jar',

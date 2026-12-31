@@ -546,7 +546,10 @@ describe('Mail opens where it was left', () => {
     await searchFor('flagged since may')
     await waitFor(() => expect(searches()).toHaveLength(2))
     expect(searches()[0]).toBe('/api/search?q=&limit=200&unread=1')
-    expect(searches()[1]).toMatch(/^\/api\/search\?q=&limit=200&since=\d{4}-05-01T00:00:00.000Z&flagged=1$/)
+    // The latest May begun, from midnight where this runs.
+    const now = new Date()
+    const may = new Date(now.getFullYear() - (now.getMonth() < 4 ? 1 : 0), 4, 1)
+    expect(searches()[1]).toBe(`/api/search?q=&limit=200&since=${may.toISOString()}&flagged=1`)
   })
 
   it('nothing found yet says it is searching, after a moment, never "Nothing matches"; then what the service says (issue #135)', async () => {

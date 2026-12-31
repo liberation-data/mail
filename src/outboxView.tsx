@@ -7,7 +7,7 @@ import { Button, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
 import { unlockKeyring } from './accounts'
 import { drafts } from './drafts'
-import { editable, openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox, watchCameBack } from './outbox'
+import { editable, needsFrom, openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox, watchCameBack } from './outbox'
 import { SOURCE } from './source'
 import { HasFiles } from './ui'
 import { ADD_TO_CALENDAR_HELP, addToCalendar, canAddToCalendar, handOverAnswer, handOverFailedWords } from './invites'
@@ -87,7 +87,8 @@ export function OutboxToasts() {
             tone: 'bad',
             // An invitation's answer, or an event's cancellation, has nothing to edit: it is tried again. So is one
             // Mail stopping kept from going, with nothing wrong in it; the Outbox's list has Edit.
-            action: restored === 'stopped' || !editable(item)
+            // One naming no account to go from waits for Edit, where From is chosen.
+            action: (restored === 'stopped' || !editable(item)) && !needsFrom(item)
               ? { label: 'Send again', onSelect: () => outbox.retry(item.message.sendId) }
               : { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
             // One Mail can't be sure about stays until it is read; so does one from before, as nobody may have been there.
@@ -247,7 +248,7 @@ export function OutboxList() {
                   <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
                     {editLabel(item)}
                   </Button>
-                  <SendAgain item={item} about={about} />
+                  {!needsFrom(item) && <SendAgain item={item} about={about} />}
                 </>
               )}
             </div>

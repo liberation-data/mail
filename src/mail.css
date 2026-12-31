@@ -102,7 +102,12 @@ textarea {
   flex-direction: column;
 }
 
-.mail-side > .desk-sidebar {
+/* Holds the sidebar for its menu's sake alone. */
+.mail-places {
+  display: contents;
+}
+
+.mail-places > .desk-sidebar {
   flex: 1;
   min-block-size: 0;
 }
@@ -327,11 +332,64 @@ textarea {
   font-size: var(--desk-text-small);
   background: color-mix(in srgb, var(--desk-accent) 14%, transparent);
   color: var(--desk-ink);
+  overflow-wrap: anywhere;
 }
 
-/* A photo in a chip sits at its start, inside the chip's own curve. */
-.chip:has(> .avatar) {
-  padding-inline-start: var(--desk-space-1);
+/* Together at the end of the row, or under the chips where both don't fit beside them. */
+.understood-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--desk-space-1);
+  margin-inline-start: auto;
+}
+
+/* A smart mailbox's name is the person's, a long word and all: it wraps rather than run under the message. */
+.understood h2 {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* What the words mean sits with the words, closer than the name's field does. */
+.smart-search {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+}
+
+/* What a smart mailbox's words were understood as, and below it how many conversations they find: its line is kept while they are counted, so the sheet doesn't jump. */
+.smart-understood {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+}
+
+.smart-found {
+  min-height: 1lh;
+}
+
+/* The parts of a rule (#766): Desk's chips, a pop-up button in one that can be changed without an edge of its own. */
+.rule {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-1);
+  min-width: 0;
+}
+
+.rule .chips {
+  align-items: center;
+}
+
+.rule-chip .desk-popup-button {
+  min-height: calc(var(--desk-control-height-small) - 2px);
+  padding: 0;
+  gap: var(--desk-space-1);
+  border: 0;
+  background: none;
+}
+
+.rule-from {
+  width: min(320px, 70vw);
 }
 
 .understood-foot {
@@ -830,6 +888,7 @@ textarea {
 /* Why a conversation is in Quiet, and Move to Inbox (#427): the top of the reader's head band, a rule under it. */
 .quiet-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--desk-space-2);
   padding: var(--desk-space-2) var(--desk-space-4);
@@ -843,14 +902,16 @@ textarea {
   color: var(--desk-muted);
 }
 
+/* On a line with its icon, however narrow; the buttons go under them. */
 .quiet-bar p {
-  flex: 1;
+  flex: 1 1 min(12rem, 100% - 2.5rem);
   margin: 0;
 }
 
 .quiet-bar-actions {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
+  flex: 0 1 auto;
   gap: var(--desk-space-2);
 }
 
@@ -889,6 +950,34 @@ textarea {
   border-radius: var(--desk-radius);
   background: color-mix(in srgb, var(--desk-accent) 9%, transparent);
   border-inline-start: 3px solid var(--desk-accent-mark);
+}
+
+/* A sentence leads to its words in the messages below: a paragraph of links in the link colour would be hard to read. */
+.summary-cited {
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--desk-link);
+  text-underline-offset: 0.25em;
+}
+
+.summary-cited:hover {
+  color: var(--desk-link);
+  text-decoration-style: solid;
+}
+
+/* Those words (citedWords.ts), in plain text; an HTML message's page has its own (mailHtml.ts). */
+::highlight(mail-cited) {
+  background-color: color-mix(in srgb, var(--desk-accent) 42%, var(--desk-surface));
+  color: var(--desk-ink);
+}
+
+@media (forced-colors: active) {
+  ::highlight(mail-cited) {
+    background-color: Highlight;
+    color: HighlightText;
+  }
 }
 
 /* About the room a summary takes, kept while it is written so the messages below hardly move. */
@@ -2092,6 +2181,35 @@ button.attached-open:focus-visible {
 /* A line that is this setting's: nearer to it than to the next (HIG §2). */
 .setting-with-note { position: relative; display: flex; flex-direction: column; }
 
+/* Settings › Quiet: each rule, with its buttons at the end. */
+.quiet-rules {
+  display: grid;
+  gap: var(--desk-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quiet-rules li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--desk-space-2);
+}
+
+.quiet-rule-actions {
+  display: flex;
+  gap: var(--desk-space-2);
+}
+
+.quiet-rule {
+  display: grid;
+  flex: 1 1 16rem;
+  gap: var(--desk-space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .models {
   margin: 0;
   display: grid;
@@ -2115,7 +2233,26 @@ button.attached-open:focus-visible {
   font-weight: 600;
 }
 
-/* Settings › On-device AI with real mail: each role's model and its state, and what to do when Fornax4j isn't running. */
+/*
+ * Settings › On-device AI: sections (Fornax4j, each job, Planned) set apart by space, not lines (HIG §2), more than the
+ * rows inside one; its running text kept to the measure.
+ */
+.models-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-6);
+}
+
+.models-status p {
+  margin: 0;
+}
+
+.models-status p,
+.models-status .desk-help {
+  max-inline-size: var(--desk-measure);
+}
+
+/* Each role's model and its state, and what to do when Fornax4j isn't running. */
 .models-status .models dd {
   display: flex;
   align-items: baseline;
@@ -2338,6 +2475,10 @@ button.attached-open:focus-visible {
 .fornax-install ul { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
 .fornax-install-folder { overflow-wrap: anywhere; }
 .fornax-install-actions { display: flex; gap: var(--desk-space-2); }
+/* Restart Fornax4j's sheet (#752): its paragraphs, list and code on the scale, as the install's are (HIG §2). */
+.fornax-restart-sheet { display: flex; flex-direction: column; gap: var(--desk-space-3); max-inline-size: var(--desk-measure); }
+.fornax-restart-sheet :is(p, ul) { margin: 0; }
+.fornax-restart-activity { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
 .signin-status { margin: 0; color: var(--desk-muted); }
 .signin-status.bad { color: var(--desk-bad); }
 .account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }

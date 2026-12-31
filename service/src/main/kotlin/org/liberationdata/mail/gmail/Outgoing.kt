@@ -70,12 +70,67 @@ data class OutgoingFile(val name: String, val type: String, val charset: String?
 /**
  * The To and Cc fields as typed, read with [Headers]' parser, each address checked before anything is sent. Compose
  * mirrors this rule (src/addresses.ts) to say which entry isn't an address before its window closes: a change here
- * goes there too, and into the table both tests read (address-cases.json, AddressCasesTest).
+ * goes there too, and into the table both tests read (address-cases.json, AddressCasesTest); the fields both sides make
+ * from address-fuzz.json are held to this side's reading of each (AddressFuzzTest, `./gradlew regenerateAddressFuzz`).
  */
 object Addresses {
-    private val EMAIL = Regex("""^[^\s@<>(),;:"\[\]\\]+@[^\s@<>(),;:"\[\]\\]+\.[^\s@<>(),;:"\[\]\\]+$""")
+    /** A domain has no `?` or `#`: a mail link's subject or part left on it (#776). */
+    private val EMAIL = Regex("""^[^\s@<>(),;:"\[\]\\]+@[^\s@<>(),;:"\[\]\\?#]+\.[^\s@<>(),;:"\[\]\\?#]+$""")
 
-    fun valid(email: String): Boolean = email.length <= 254 && EMAIL.matches(email)
+    /**
+     * In an address, what doesn't show (format characters, and Unicode's other default-ignorable ones: the combining
+     * grapheme joiner, Hangul fillers, Khmer inherent vowels, variation selectors), quote marks other than ASCII's, and
+     * what is no letter this JVM knows (#776): a code point not assigned in its Unicode, which a newer Unicode may
+     * lowercase where an older one doesn't, so Compose and the service would read it as two addresses (refused by
+     * whichever is older, so never sent as another), and one for private use, which each font draws its own way. Control
+     * characters are named as it is sent, more nearly ([whole]): a misread address (Sending), a character Mail can't send
+     * ([unsendable]), or one Outlook can't take (GraphOutbox).
+     */
+    private val HIDDEN = Regex("""[\p{Cn}\p{Co}\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\x{E0000}-\x{E0FFF}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]""")
+
+    /** Of [HIDDEN], a letter this JVM's Unicode may only be too old for, and one for private use: said, as nothing of it shows (#797). */
+    private val UNKNOWN = Regex("""[\p{Cn}\p{Co}]""")
+
+    /**
+     * Bidi embeddings, overrides and isolates: they reorder text as it is shown, so an address could be shown as another
+     * (#776). An entry with one anywhere, name or address, isn't an address.
+     */
+    private val REORDERS = Regex("""[\u202a-\u202e\u2066-\u2069]""")
+
+    /**
+     * An address as a header has it, read as written: [valid]'s rule but for what doesn't show, which a sender's may hold.
+     * A Quiet rule's (#778) is a sender's, matched as written, so a rule for one with such a mark is kept (#776).
+     */
+    fun written(email: String): Boolean = email.length <= 254 && EMAIL.matches(email)
+
+    /** An address Mail would send to, with nothing in it that doesn't show. */
+    fun valid(email: String): Boolean = written(email) && !HIDDEN.containsMatchIn(email)
+
+    /** An address Mail would send to that can go into a header as it is: the one rule for every address put in one ([valid], [whole]). */
+    fun sendable(email: String): Boolean = valid(email) && whole(email)
+
+    /**
+     * Whether [email] can go into a header as it is: no control character (NUL, U+0085, any C0 or C1), which [valid]
+     * leaves to the send step to name ([unsendable], a misread address, Outlook's), nor half of a letter, which UTF-8
+     * would write as another (#776).
+     */
+    fun whole(email: String): Boolean = email.none(Char::isISOControl) && String(email.toByteArray()) == email
+
+    /**
+     * What is wrong with [entry] when it would be an address but for a character Mail doesn't know, or one for private
+     * use (#797): said after the entry. Null for any other, one with something else wrong too among them. Compose says the same (src/addresses.ts whyNot).
+     */
+    fun whyNot(entry: String): String? {
+        val email = if (REORDERS.containsMatchIn(entry)) null else Headers.mailbox(entry, copied = true)?.email?.takeIf { written(it) && valid(it.replace(UNKNOWN, "x")) }
+        val c = email?.let { UNKNOWN.find(it) }?.value?.codePointAt(0) ?: return null
+        val code = "U+%04X".format(c)
+        return if (Character.getType(c) == Character.PRIVATE_USE.toInt()) "has a private-use character ($code), which computers show differently, so Mail doesn’t send to it. Type the address without it."
+        else "has a character this version of Mail doesn’t know ($code), so it can’t send to it. A newer Mail may know it."
+    }
+
+    /** The address of one entry of a field: null for none, or for one reordered as it is shown. */
+    private fun addressOf(part: String): Address? =
+        if (REORDERS.containsMatchIn(part)) null else Headers.mailbox(part, copied = true)?.takeIf { valid(it.email) }
 
     /**
      * `someone@example.com` or `Some One <someone@example.com>`, split by commas or semicolons (a quoted name may
@@ -84,8 +139,8 @@ object Addresses {
      */
     fun parse(field: String): List<Address> {
         val seen = LinkedHashMap<String, Address>()
-        for (part in Headers.splitList(field.replace(';', ',')).map { it.trim() }.filter { it.isNotEmpty() }) {
-            val a = Headers.mailbox(part)?.takeIf { valid(it.email) } ?: throw IllegalArgumentException("not an email address: $part")
+        for (part in Headers.splitList(field, copied = true).map { it.trim() }.filter { it.isNotEmpty() }) {
+            val a = addressOf(part) ?: throw IllegalArgumentException("not an email address: $part")
             seen.putIfAbsent(a.email, a)
         }
         return seen.values.toList()
@@ -97,15 +152,16 @@ object Addresses {
      */
     fun lenient(field: String): List<Address> {
         val seen = LinkedHashMap<String, Address>()
-        for (part in Headers.splitList(field.replace(';', ',')).map { it.trim() }.filter { it.isNotEmpty() }) {
-            val a = Headers.mailbox(part)?.takeIf { valid(it.email) } ?: continue
+        for (part in Headers.splitList(field, copied = true).map { it.trim() }.filter { it.isNotEmpty() }) {
+            // One that can't go into a header ([whole]) is left out too: the copy is written as a message is.
+            val a = addressOf(part)?.takeIf { sendable(it.email) } ?: continue
             seen.putIfAbsent(a.email, a)
         }
         return seen.values.toList()
     }
 
-    /** Whether [field] holds something that isn't an address (yet), which [lenient] leaves out. */
-    fun halfTyped(field: String): Boolean = runCatching { parse(field) }.isFailure
+    /** Whether [field] holds something that isn't an address (yet), or can't go into a header ([whole]): what [lenient] leaves out. */
+    fun halfTyped(field: String): Boolean = runCatching { parse(field) }.getOrNull()?.all { sendable(it.email) } != true
 }
 
 object Outgoing {
@@ -215,7 +271,7 @@ object Outgoing {
     private fun headers(m: OutgoingMessage, date: ZonedDateTime, contentType: String, bcc: Boolean): String {
         require(m.draft || m.to.isNotEmpty() || m.cc.isNotEmpty() || m.bcc.isNotEmpty()) { "a message needs someone to go to" }
         // Checked here too, so no caller can put a line break or a second address into From, To, Cc or Bcc.
-        (listOf(m.from) + m.to + m.cc + m.bcc).forEach { require(Addresses.valid(it.email)) { "not an email address: ${it.email}" } }
+        (listOf(m.from) + m.to + m.cc + m.bcc).forEach { require(Addresses.sendable(it.email)) { "not an email address: ${it.email.filterNot(Char::isISOControl)}" } }
         val headers = buildList {
             add("From: ${address(m.from)}")
             if (m.to.isNotEmpty()) add("To: ${m.to.joinToString(",\r\n ") { address(it) }}")

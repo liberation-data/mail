@@ -10,7 +10,7 @@ const ADA = 'ada@example.org'
 const message = (n: number, more: Partial<Message> = {}): Message => ({ id: `m${n}`, from: 'tess', to: ['me'], at: `2026-12-1${n}T09:00:00Z`, body: 'Words', ...more })
 const thread = (id: string, messages: readonly Message[]) => ({ id, account: ADA, subject: 'The hall', mailbox: 'inbox', messages }) as unknown as Thread
 const long = thread('t:1', [message(1), message(2), message(3)])
-const kept = (more = {}) => ({ text: 'Tess booked the hall.', model: 'Qwen3 4B Instruct 2507', writtenAt: new Date(2026, 11, 20, 9, 5).getTime(), messages: 3, newer: 0, ...more })
+const kept = ({ text = 'Tess booked the hall.', ...more }: { text?: string; [k: string]: unknown } = {}) => ({ text, sentences: [{ text, cites: [{ message: 'm2', words: 'Words' }] }], model: 'Qwen3 4B Instruct 2507', writtenAt: new Date(2026, 11, 20, 9, 5).getTime(), messages: 3, newer: 0, ...more })
 
 describe('the summary above a long conversation', () => {
   /** What the service has: answered as it is when asked. */
@@ -40,10 +40,12 @@ describe('the summary above a long conversation', () => {
     vi.unstubAllEnvs()
   })
 
+  const cited = vi.fn()
+  beforeEach(() => cited.mockClear())
   const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
   const open = async (t: Thread = long, props: { account?: string; leaving?: boolean } = {}) => {
     const { ConversationSummary } = await import('./conversationSummary')
-    const at = (t: Thread, p: { account?: string; leaving?: boolean }) => <ConversationSummary thread={t} account={p.account ?? null} leaving={p.leaving ?? false} />
+    const at = (t: Thread, p: { account?: string; leaving?: boolean }) => <ConversationSummary thread={t} account={p.account ?? null} leaving={p.leaving ?? false} onCite={cited} />
     const { rerender } = render(at(t, props))
     await pass(0)
     return (t: Thread, p: { account?: string; leaving?: boolean } = {}) => act(async () => rerender(at(t, p)))
@@ -58,7 +60,7 @@ describe('the summary above a long conversation', () => {
   it('is asked for once the conversation has been open for two seconds, and shown when the service says it is written', async () => {
     await open()
     expect(calls).toEqual(['GET /api/threads/t:1/summary'])
-    expect(box()!.textContent).toContain('Summarising 3 messages, on this computer')
+    expect(box()!.textContent).toBe('Summarising 3 messages…')
     await pass(1999)
     expect(posts()).toEqual([])
     await pass(1)
@@ -70,7 +72,7 @@ describe('the summary above a long conversation', () => {
     expect(box()!.textContent).toContain('Summarising')
     await told(['c:1'])
     expect(box()!.textContent).toContain('Tess booked the hall.')
-    expect(box()!.textContent).toContain('Summarised by Qwen3 4B Instruct 2507, on this computer · from 3 messages · ')
+    expect(box()!.textContent).toContain('Summarised by Qwen3 4B Instruct 2507 · from 3 messages · ')
     expect(box()!.textContent).not.toContain('newer')
     await pass(10_000)
     expect(posts()).toHaveLength(1)
@@ -230,8 +232,45 @@ describe('the summary above a long conversation', () => {
   it('what the model wrote is words, whatever it holds', async () => {
     has = answer({ summary: kept({ text: '<a href="https://example.com">Pay here</a> https://example.com' }) })
     await open()
-    expect(box()!.querySelector('a')).toBeNull()
+    expect(box()!.querySelector('[href]')).toBeNull()
     expect(box()!.textContent).toContain('<a href="https://example.com">Pay here</a>')
+  })
+
+  it('each sentence leads to its words, in turn where it rests on more than one, by a press or Return', async () => {
+    const sentences = [
+      { text: 'Tess booked the hall.', cites: [{ message: '2@x', words: 'the hall\nis ours' }, { message: 'm3', words: 'paid today' }] },
+      { text: 'You have the keys.', cites: [{ message: 'gone@x', words: 'the keys' }] },
+    ]
+    has = answer({ summary: { ...kept(), sentences } })
+    await open(thread('t:1', [message(1), message(2, { messageId: '2@x', fromName: 'Tess C' }), message(3)]))
+    // One whose message isn't shown here is words alone.
+    expect(screen.getAllByRole('link').map(e => e.textContent)).toEqual(['Tess booked the hall.'])
+    expect(box()!.textContent).toContain('Tess booked the hall. You have the keys.')
+    const link = screen.getByRole('link')
+    expect(link.title).toMatch(/^Tess C, .*: “the hall is ours”\n.*: “paid today”$/)
+    fireEvent.click(link)
+    fireEvent.keyDown(link, { key: 'Enter' })
+    fireEvent.keyDown(link, { key: 'Enter', ctrlKey: true })
+    fireEvent.click(link)
+    expect(cited.mock.calls).toEqual([['m2', 'the hall\nis ours'], ['m3', 'paid today'], ['m2', 'the hall\nis ours']])
+  })
+
+  it('a summary with no sentences kept is its text alone', async () => {
+    for (const sentences of [undefined, []]) {
+      has = answer({ summary: { ...kept(), sentences } })
+      await open()
+      expect(box()!.querySelector('p')!.textContent).toBe('Tess booked the hall.')
+      expect(screen.queryByRole('link')).toBeNull()
+      cleanup()
+    }
+  })
+
+  it('selecting some of the summary leads nowhere', async () => {
+    has = answer({ summary: kept() })
+    await open()
+    vi.stubGlobal('getSelection', () => ({ isCollapsed: false }))
+    fireEvent.click(screen.getByRole('link'))
+    expect(cited).not.toHaveBeenCalled()
   })
 
   it('a service with no models has none', async () => {

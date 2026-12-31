@@ -42,6 +42,7 @@ class HeadersTest {
     fun `encoded words`() {
         assertEquals("Grüße", Headers.decodeWords("=?UTF-8?B?R3LDvMOfZQ==?="))
         assertEquals("Café au lait", Headers.decodeWords("=?ISO-8859-1?Q?Caf=E9_au_lait?="))
+        assertEquals("こんにちは", Headers.decodeWords("=?ISO-2022-JP?B?GyRCJDMkcyRLJEEkTxsoQg==?="))
         // Whitespace between two encoded words goes; elsewhere it stays.
         assertEquals("ab c", Headers.decodeWords("=?UTF-8?Q?a?= =?UTF-8?Q?b?= c"))
         assertEquals(listOf(a("j@example.org", "Jürgen")), Headers.addresses("=?utf-8?q?J=C3=BCrgen?= <j@example.org>"))
@@ -80,6 +81,21 @@ class HeadersTest {
         // The characters that stand for one while it is read are nobody's.
         assertEquals(listOf(a("jo@example.net", "\uFFFD0\uFFFD Jo")), Headers.addresses("\uE0000\uE001 =?utf-8?Q?Jo?= <jo@example.net>"))
         assertEquals(listOf(a("jo@example.net", "\uFFFD7\uFFFD")), Headers.addresses("\uE0007\uE001 <jo@example.net>"))
+    }
+
+    @Test
+    fun `a received address is read as it was written - what Compose takes off one pasted is kept, so it never stands for another (#776)`() {
+        // Pasted, these are the address; received, they are another, which may have passed no one's DMARC as it.
+        for (from in listOf("ceo@example.com\u200B", "\u200Bceo@example.com", "<ceo@example.com\uFEFF>", "Ceo <\u201Cceo@example.com\u201D>", "ceo@example.com\u00AD")) {
+            val read = Headers.addresses(from).map { it.email }
+            assertTrue(read.none { it == "ceo@example.com" }, "$from: $read")
+            assertTrue(Addresses.parse(from).single().email == "ceo@example.com", from)
+        }
+        for (from in listOf("<mailto:ceo%40example.com>", "mailto:ceo%40example.com", "<mailto:%63eo@example.com>")) {
+            assertTrue(Headers.addresses(from).none { it.email == "ceo@example.com" }, from)
+        }
+        // Nor does a link's query, read as it always was, put anyone else in.
+        assertTrue(Headers.addresses("<mailto:ceo@example.com?cc=eve@example.net>").none { it.email == "eve@example.net" })
     }
 
     @Test

@@ -219,6 +219,18 @@ class SendingTest {
     }
 
     @Test
+    fun `an address with a character for private use sends nothing, and says why (#797)`() {
+        val e = assertFailsWith<SendRefusedException> { outbox().send(acct, reply().copy(bcc = "a\uE000da@example.org")) }
+        assertEquals("Bcc has an address Mail can't send to, so nothing was sent: “a\uE000da@example.org” has a private-use character (U+E000), which computers show differently, so Mail doesn’t send to it. Type the address without it.", e.message)
+        // Said after a full stop when an earlier try may have gone, and with no word that nothing was sent.
+        assertEquals("Bcc has an address Mail can't send to: “a\uE000da@example.org” has a private-use character (U+E000), which computers show differently, so Mail doesn’t send to it. Type the address without it", whyNotSent(e, "Gmail"))
+        // Misread letters are said as misread, whatever else is in the address.
+        val misread = assertFailsWith<SendRefusedException> { outbox().send(acct, reply().copy(bcc = "a\u00c3\u00a9\uE000@example.org")) }
+        assertTrue(misread.message!!.startsWith("Bcc has an address whose letters Mail read wrongly"), misread.message)
+        assertTrue(sends.isEmpty())
+    }
+
+    @Test
     fun `a Bcc entry that is not an address sends nothing, and says so (#254)`() {
         val e = assertFailsWith<SendRefusedException> { outbox().send(acct, reply().copy(bcc = "boss")) }
         assertEquals("Bcc has something that isn't an email address: boss", e.message)
@@ -355,6 +367,16 @@ class SendingTest {
         // A message of another account's can't be answered from this one.
         assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(inReplyTo = Ids.message(other, "gm9"))) }
         assertFailsWith<SendRefusedException> { box.send(acct, reply().copy(inReplyTo = Ids.message(acct, "nope"))) }
+        assertEquals(0, sends.size)
+    }
+
+    @Test
+    fun `an address with a control character or half a letter is refused in words, and nothing goes (#776)`() {
+        val box = outbox()
+        for (bad in listOf("t\u0000ess@example.org", "te\u0085ss@example.org", "te\u0001ss@example.org", "tess@exa\u009bmple.org", "te\uD83Dss@example.org")) {
+            val e = assertFailsWith<SendRefusedException>(bad) { box.send(acct, reply().copy(to = "Tess <$bad>")) }
+            assertEquals("The address ${bad.filterNot(Char::isISOControl)} has a character Mail can't send, so nothing was sent. Type it again.", e.message)
+        }
         assertEquals(0, sends.size)
     }
 

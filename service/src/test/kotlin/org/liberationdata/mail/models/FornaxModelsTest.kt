@@ -78,7 +78,7 @@ class FornaxModelsTest {
         "/health" -> 200 to """{"status": "ok"}"""
         "/v1/info" -> 200 to """{"version": "$version"}"""
         "/v1/models" -> 200 to """{"object": "list", "data": [
-            {"id": "gemma4-e4b-q4", "title": "Gemma 4 E4B (Q4_0, text only)", "kind": "chat", "state": {"status": "loaded"}, "capabilities": ["chat"]},
+            {"id": "gemma4-e4b-q4", "title": "gemma-4-E4B-it", "kind": "chat", "state": {"status": "loaded"}, "capabilities": ["chat"]},
             {"id": "qwen3-embedding-0.6b", "title": "Qwen3 Embedding 0.6b", "kind": "embedding", "state": {"status": "not_loaded"}, "unknownField": 1},
             {"id": "qwen3-vl-4b", "kind": "chat", "state": {"status": "downloading"}}]}"""
         "/v1/chat/completions" -> 200 to json.writeValueAsString(mapOf(
@@ -129,7 +129,8 @@ class FornaxModelsTest {
         m.status(check = true)
         val done = m.chat(Role.SUMMARY, listOf(Message.system("Be brief."), Message.user("Lunch?")), schema, "subject", Priority.BACKGROUND, maxTokens = 64)
         assertEquals("Lunch moves to Friday", done.value.path("subject").asText())
-        assertEquals(ModelName("gemma4-e4b-q4", "Gemma 4 E4B (Q4_0, text only)"), done.model)
+        // Named as people say it, not as Fornax4j titles it from the model's file.
+        assertEquals(ModelName("gemma4-e4b-q4", "Gemma 4 E4B"), done.model)
         val sent = asked.last { it.path == "/v1/chat/completions" }
         assertEquals("POST", sent.method)
         assertEquals("Bearer $token", sent.auth)
@@ -330,8 +331,8 @@ class FornaxModelsTest {
         assertEquals("0.4.11", status.version)
         val byRole = status.roles.associateBy { it.role }
         assertEquals(listOf("understand", "summary", "draft", "embed", "vision"), status.roles.map { it.role })
-        assertEquals(RoleStatus("summary", "gemma4-e4b-q4", "Gemma 4 E4B (Q4_0, text only)", available = true, loaded = true, bytes = 4_590_807_392), byRole["summary"])
-        assertEquals(RoleStatus("embed", "qwen3-embedding-0.6b", "Qwen3 Embedding 0.6b", available = true, loaded = false), byRole["embed"])
+        assertEquals(RoleStatus("summary", "gemma4-e4b-q4", "Gemma 4 E4B", available = true, loaded = true, bytes = 4_590_807_392), byRole["summary"])
+        assertEquals(RoleStatus("embed", "qwen3-embedding-0.6b", "Qwen3-Embedding 0.6B", available = true, loaded = false), byRole["embed"])
         // Still downloading: not available yet.
         assertEquals(false, byRole["vision"]!!.available)
         val text = json.writeValueAsString(status)
@@ -357,7 +358,7 @@ class FornaxModelsTest {
             """"context_length": 8192, "memory_bytes": $memory, "fits": false, "budget_bytes": 25769803776, "sized": "$sized", "download_bytes": 4590807392, "disk_fits": $disk"""
         val yes = said(gpu, size())
         // Not "fits", which is of the memory free now.
-        assertEquals(CanRun("yes", null, "gemma4-e4b-q4", "Gemma 4 E4B (Q4_0, text only)", 4_590_807_392), yes)
+        assertEquals(CanRun("yes", null, "gemma4-e4b-q4", "Gemma 4 E4B", 4_590_807_392), yes)
         assertEquals("yes", said(gpu, size(sized = "files")).answer)
         assertEquals("no" to "gpu", said("""{"type": "cpu"}""", size()).let { it.answer to it.why })
         assertEquals("no" to "memory", said(gpu, size(memory = 25_769_803_777)).let { it.answer to it.why })
@@ -396,7 +397,7 @@ class FornaxModelsTest {
         assertNull(none.version)
         assertTrue(none.roles.all { it.available == null && !it.loaded })
         // The default models are named even with no server to list them; another model by its id.
-        assertEquals("Gemma 4 E4B (Q4_0, text only)", none.roles.single { it.role == "summary" }.title)
+        assertEquals("Gemma 4 E4B", none.roles.single { it.role == "summary" }.title)
         assertNull(none.roles.single { it.role == "draft" }.title)
         writeServerJson()
         // Nothing more is known of why none ran.
@@ -407,6 +408,16 @@ class FornaxModelsTest {
         assertEquals(listOf(ModelsStatus.NOT_RUNNING, "too-old", "0.3.16", "0.4.11"), listOf(old.state, old.stuck, old.version, old.needs))
         version = "0.5.0"
         assertEquals(ModelsStatus.NEEDS_UPDATE, m.status(check = true).state)
+    }
+
+    @Test
+    fun `a server gone between its health and its list is said as none running, with no version or restart (#752)`() {
+        writeServerJson()
+        // It answers its health, then no longer takes Mail's key: gone, another server started in its place.
+        answer = { _, a -> if (a.path == "/v1/models") 401 to """{"error": {"message": "key", "type": "x", "param": null, "code": null}}""" else null }
+        val gone = models().status(check = true)
+        assertEquals(listOf(ModelsStatus.NOT_RUNNING, null, null, false), listOf(gone.state, gone.version, gone.stuck, gone.restart))
+        assertTrue(gone.roles.all { it.available == null })
     }
 
     private fun summary(s: ModelsStatus) = s.roles.single { it.role == "summary" }
@@ -580,6 +591,23 @@ class FornaxModelsTest {
             } finally {
                 other.destroyForcibly()
             }
+        } finally {
+            TestAccountHome.HOME.resolve(".local").toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a Fornax4j installed for all users that Mail can't start is said with its launcher, and Settings is told where (#805)`() {
+        val shared = Files.createDirectories(TestAccountHome.HOME.resolve(".local/usr/bin")).resolve("fornax")
+        Files.writeString(shared, "#!/bin/sh\nexit 1\n")
+        Files.setPosixFilePermissions(shared, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+        try {
+            val m = FornaxModels(
+                ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, log = { logs += it }, mayStart = true, forAllUsers = listOf(shared)),
+                roles = { RoleModels.DEFAULT }, log = { logs += it },
+            )
+            val s = m.status(check = true, start = Start.ALLOWED)
+            assertEquals(listOf(ModelsStatus.NOT_RUNNING, "all-users", shared.toString(), null), listOf(s.state, s.stuck, s.launcher, s.version))
         } finally {
             TestAccountHome.HOME.resolve(".local").toFile().deleteRecursively()
         }

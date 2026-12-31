@@ -46,6 +46,53 @@ describe('a message drawn from its HTML', () => {
   })
 })
 
+describe('a sentence of the summary leads to its words (#736)', () => {
+  const thread = (id: string): Thread => ({
+    id, subject: 'The hall', mailbox: 'inbox', unread: false, flagged: false,
+    summary: [{ text: 'The hall is booked.', cites: [{ message: '1@x', words: 'have the hall' }] }],
+    messages: [
+      { id: `${id}1`, messageId: '1@x', from: 'ada', to: ['me'], at: '2026-12-01T00:00:00Z', body: 'We have the hall.' },
+      { id: `${id}2`, from: 'ada', to: ['me'], at: '2026-12-02T00:00:00Z', body: 'Lovely.' },
+    ],
+  })
+  const at = (t: Thread) => <DeskShell desk={createDesk()}><Reader thread={t} onReply={() => {}} actions={{ onNewMessage: () => {}, onShowFrom: () => {} }} /></DeskShell>
+  const isOpen = (id: string) => document.querySelector(`[data-message="${id}"]`)!.hasAttribute('data-open')
+  const marked = () => (highlights.get('mail-cited') as { range: Range } | undefined)?.range.toString()
+  const highlights = new Map<string, unknown>()
+  const press = () => act(() => screen.getByRole('link', { name: 'The hall is booked.' }).click())
+
+  it('opens their message and marks them, until it is folded or another conversation is shown', async () => {
+    highlights.clear()
+    vi.stubGlobal('CSS', { ...globalThis.CSS, highlights })
+    vi.stubGlobal('Highlight', class { constructor(readonly range: Range) {} })
+    const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 50, 20)] as unknown as DOMRectList)
+    try {
+      const shown = render(at(thread('a')))
+      expect(isOpen('a1')).toBe(false)
+      press()
+      await waitFor(() => expect(marked()).toBe('have the hall'))
+      expect(isOpen('a1')).toBe(true)
+      expect(screen.getByText(/^Shown in the message from .*2026/).getAttribute('role')).toBe('status')
+      const head = document.querySelector<HTMLButtonElement>('[data-message="a1"] .message-toggle')!
+      act(() => head.click())
+      expect(marked()).toBeUndefined()
+      // Opened again by hand, nothing is marked and it doesn't move.
+      act(() => head.click())
+      expect(isOpen('a1')).toBe(true)
+      expect(marked()).toBeUndefined()
+      press()
+      await waitFor(() => expect(marked()).toBe('have the hall'))
+      shown.rerender(at(thread('b')))
+      expect(marked()).toBeUndefined()
+      expect(isOpen('b1')).toBe(false)
+      expect(screen.queryByText(/^Shown in/)).toBeNull()
+    } finally {
+      rects.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('a sender’s picture (#34)', () => {
   const message = (id: string, picture?: string) => ({ id, from: 'bank', to: ['me'], at: `2026-12-0${id}T00:00:00Z`, body: 'Hi', ...(picture ? { picture } : {}) })
   const show = (...messages: ReturnType<typeof message>[]) =>

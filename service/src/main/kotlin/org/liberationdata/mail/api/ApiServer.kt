@@ -47,7 +47,11 @@ import org.liberationdata.mail.search.MediaKind
 import org.liberationdata.mail.search.MediaSearch
 import org.liberationdata.mail.search.Narrow
 import org.liberationdata.mail.search.Search
+import org.liberationdata.mail.search.SmartMailbox
+import org.liberationdata.mail.search.SmartMailboxes
 import org.liberationdata.mail.models.Models
+import org.liberationdata.mail.models.FornaxRestart
+import org.liberationdata.mail.models.RestartView
 import org.liberationdata.mail.models.install.FornaxInstall
 import org.liberationdata.mail.models.install.InstallView
 import org.liberationdata.mail.models.Role
@@ -72,7 +76,13 @@ import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.PageCache
 import org.liberationdata.mail.store.PageCursor
+import org.liberationdata.mail.store.QuietRule
+import org.liberationdata.mail.store.QuietRuleList
+import org.liberationdata.mail.store.QuietRules
+import org.liberationdata.mail.sync.QuietCounts
 import org.liberationdata.mail.store.SendNode
+import org.liberationdata.mail.store.facts
+import org.liberationdata.mail.store.sortedBy
 import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.sync.Download
 import org.liberationdata.mail.sync.ContentFetcher
@@ -131,6 +141,19 @@ import java.util.concurrent.TimeUnit
  *                                       narrowed by any of these, before the limit ([MailSearch]): one message is from one
  *                                       of the senders (100 at most), from `since` and before `until`, with a file of the
  *                                       kind, in a thread that is unread, flagged. No words: newest first
+ *   GET /api/search?q=…&since=…&until=…&names=november,2026 11
+ *                                       or, with words, from around those times and saying one of these phrases (#6)
+ *   GET /api/search?…&trash=1           conversations in the Trash too, as a smart mailbox may ask (#7)
+ *   GET /api/search?…&order=newest      newest first with words too, as a smart mailbox lists them (#7)
+ *   GET /api/search?…&count=1           how many threads order=newest finds, 999 at most, and no hits: {query, count, more}
+ *   GET /api/smart-mailboxes            the searches kept as mailboxes, in the sidebar's order: {rev, mailboxes: [{id,
+ *                                       name, words, trash}]} ([SmartMailboxes]); PUT, with the `rev` it was read as, keeps all
+ *                                       of them in place of those (409, with those kept: changed since by another window)
+ *   GET /api/quiet-rules                what keeps mail in the Inbox though it is filed for Quiet (#428): {rev, rules: [{id,
+ *                                       from, subject, madeAt, gmail, keeps, waiting}], back} ([QuietRules]; `keeps`: how many
+ *                                       conversations now, `waiting`: those Gmail is still to be told of, `back`: those still to
+ *                                       be put back there; [QuietCounts]); PUT as smart mailboxes are; POST …/change {rules}: what
+ *                                       they would change in Gmail: {moves, kept, back}
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest
  *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
@@ -178,6 +201,11 @@ import java.util.concurrent.TimeUnit
  *                                       answer as GET /api/models: a role's download, how far it is, or problem, why it
  *                                       failed. Need the secret.
  *   GET /api/models/can-run/<role>      whether this computer can run that role's model, as Fornax4j says: {answer: yes, no or unknown, why, model, title, download}
+ *   GET /api/models/restart[?offer=1]   whether Settings offers to restart Fornax4j to use the one installed (#752), what
+ *                                       it is doing (models loaded and downloading, requests under way), a restart as it
+ *                                       goes, and how the last ended (a while; offer=1 asks for the offer afresh)
+ *   POST /api/models/restart            restarts it: stopped politely, the installed one started; answers at once, as GET.
+ *                                       409: none offered. Needs the secret.
  *   GET /api/models/install             whether Fornax4j can be installed from here, and how far an install is ([InstallView]).
  *                                       Asks Fornax4j's site for the offer when none is known: only when the offer is looked at
  *   POST /api/models/install            installs the {version} offered, and with {model: true} then the model
@@ -294,6 +322,8 @@ data class MessageJson(
 /** The message a draft made elsewhere answers, and the thread it is in, by their ids. */
 data class AnsweredJson(val id: String, val thread: String)
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
+/** A [QuietRule], and how many conversations it keeps in the Inbox now ([keeps]). */
+data class QuietRuleJson(val id: String, val from: String, val subject: String, val madeAt: Long, val gmail: Boolean, val keeps: Int, val waiting: Int)
 data class ThreadJson(
     val id: String,
     val subject: String?,
@@ -313,6 +343,9 @@ data class ThreadJson(
     val conversation: String? = null,
     /** The split it is the part of (Move to a new conversation), for Move back to the original conversation; null: none. */
     val split: String? = null,
+    /** Who the message that has it in Quiet is from ([sortedBy]), whom a rule to keep it out is about (#428). Only in Quiet. */
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val quietFrom: PersonJson? = null,
 )
 data class BodyJson(
     val id: String,
@@ -422,8 +455,13 @@ class ApiServer(
     private val models: Models? = null,
     /** Installs Fornax4j, for /api/models/install; null: this service can't. */
     private val install: FornaxInstall? = null,
+    /** Restarts Fornax4j to use the one installed (#752), for /api/models/restart; null: this service can't. */
+    private val restart: FornaxRestart? = null,
     /** Writes summaries of long conversations with [models]; null: this service has none. */
     private val summaries: Summaries? = null,
+    /** The searches kept as mailboxes; null: this service keeps none. */
+    private val smartMailboxes: SmartMailboxes? = null,
+    private val quietRules: QuietRules? = null,
     /** Told of each list page read (GET /api/threads?place=…), so the start's work waits for the window's first ones. */
     private val firstPages: FirstPages? = null,
     /** The files to send; null: this service keeps none. */
@@ -548,6 +586,9 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
+        if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/smart-mailboxes") return putSmartMailboxes(ex)
+        if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/quiet-rules") return putQuietRules(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/quiet-rules/change") return changeOfQuietRules(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/contacts/computer") return putComputerContacts(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
@@ -555,6 +596,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath.startsWith("/api/threads/") && ex.requestURI.rawPath.endsWith("/summary")) return askSummary(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/summaries/again") return summariesAgain(ex)
         if (ex.requestURI.rawPath == "/api/models/install" && ex.requestMethod in setOf("POST", "DELETE")) return installFornax(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/models/restart") return restartFornax(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
         // The raw path, decoded once a segment: an id may hold '+' or '@' (an account's address).
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
@@ -562,6 +604,8 @@ class ApiServer(
         val shown = shown()
         if (segments == listOf("api", "sync", "status")) return send(ex, 200, status(shown.firstOrNull(), shown, light = q["light"] == "1"))
         if (segments == listOf("api", "events")) return events(ex)
+        if (segments == listOf("api", "smart-mailboxes")) return smartMailboxes?.let { send(ex, 200, it.get()) } ?: send(ex, 404, mapOf("error" to "This Mail service keeps no smart mailboxes."))
+        if (segments == listOf("api", "quiet-rules")) return quietRules?.let { send(ex, 200, rulesJson(it.get())) } ?: send(ex, 404, mapOf("error" to "This Mail service keeps no rules over Quiet."))
         if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
         if (segments == listOf("api", "accounts", "gnome")) return send(ex, 200, gnomeJson())
         if (segments == listOf("api", "contacts", "computer")) return send(ex, 200, accounts?.computerContactsView() ?: ComputerContactsView(available = false))
@@ -576,6 +620,8 @@ class ApiServer(
             return send(ex, 200, can)
         }
         if (segments == listOf("api", "models", "install")) return send(ex, 200, install?.look() ?: InstallView(InstallView.NONE))
+        // ?offer=1: the offer asked for afresh, as the question before a restart is about to be asked.
+        if (segments == listOf("api", "models", "restart")) return send(ex, 200, restart?.look(offer = q["offer"] == "1") ?: RestartView(RestartView.NONE))
         if (segments == listOf("api", "preferences")) {
             return accounts?.let { send(ex, 200, it.preferences.get().shown()) } ?: send(ex, 404, mapOf("error" to "This Mail service has no settings."))
         }
@@ -648,14 +694,20 @@ class ApiServer(
             segments == listOf("api", "search") -> {
                 val limit = (q["limit"]?.toIntOrNull() ?: 30).coerceIn(1, 200)
                 val narrow = try {
+                    require(q["order"] in setOf(null, "newest")) { "unknown order" }
+                    require(q["count"] in setOf(null, "1")) { "bad count" }
                     Narrow.of(q)
                 } catch (e: IllegalArgumentException) {
                     return send(ex, 400, mapOf("error" to e.message))
                 }
+                if (q["count"] == "1") {
+                    val n = mailSearch.count(shown, q["q"].orEmpty(), narrow, MOST_COUNTED + 1, files = q["files"] == "1")
+                    return send(ex, 200, mapOf("query" to q["q"], "count" to minOf(n, MOST_COUNTED), "more" to (n > MOST_COUNTED)))
+                }
                 // Where a page starts: the time the first page was ranked as of, so the pages after it follow on, and how many threads came before it.
                 val (now, offset) = q["after"]?.let { searchCursor(it) ?: return send(ex, 400, mapOf("error" to "bad after")) } ?: (System.currentTimeMillis() to 0)
                 // One more than the page: whether there is a next.
-                val found = mailSearch.find(shown, q["q"].orEmpty(), narrow, limit + 1, files = q["files"] == "1", offset = offset, now = now)
+                val found = mailSearch.find(shown, q["q"].orEmpty(), narrow, limit + 1, files = q["files"] == "1", offset = offset, now = now, newest = q["order"] == "newest")
                 val next = if (found.size > limit) "$now:${offset + limit}" else null
                 send(ex, 200, mapOf("query" to q["q"], "hits" to hits(found.take(limit)), "next" to next))
             }
@@ -814,7 +866,7 @@ class ApiServer(
                     if (!aliases.isArray || aliases.any { !it.isTextual }) return send(ex, 400, mapOf("error" to "aliases is a list of addresses."))
                     if (aliases.size() > MAX_ALIASES) return send(ex, 400, mapOf("error" to "Mail keeps $MAX_ALIASES other addresses at most for an account."))
                     val given = aliases.map { it.asText().trim() }
-                    given.firstOrNull { !Addresses.valid(it) }?.let { return send(ex, 400, mapOf("error" to "“${it.take(100)}” isn’t an email address.")) }
+                    given.firstOrNull { !Addresses.sendable(it) }?.let { return send(ex, 400, mapOf("error" to "“${it.take(100)}” ${Addresses.whyNot(it) ?: "isn’t an email address."}")) }
                     val done = accounts.setAliases(rest, given) ?: return send(ex, 404, mapOf("error" to "This account’s other addresses can’t be set in Mail."))
                     return send(ex, 200, done)
                 }
@@ -950,6 +1002,73 @@ class ApiServer(
     }
 
     /**
+     * PUT /api/smart-mailboxes: JSON {rev, mailboxes: [{id, name, words}]}, all of them in order, in place of those of
+     * `rev`; gives them with their new one. 409, with those kept, where another window has changed them since. Needs the secret.
+     */
+    private fun putSmartMailboxes(ex: HttpExchange) =
+        putRevised(ex, "smart mailboxes", smartMailboxes, "mailboxes", SmartMailbox::class.java, { rev, all -> put(rev, all) }, { get() })
+
+    /**
+     * PUT /api/quiet-rules: JSON {rev, rules: [{id, from, subject, madeAt}]}, kept as smart mailboxes are, and the Inbox
+     * and Quiet sorted by them before it answers, as GET does. Needs the secret. 500 where the rules were kept but the
+     * mail couldn't be sorted: it says so, as asking the same again would.
+     */
+    private fun putQuietRules(ex: HttpExchange) = try {
+        putRevised(ex, "rules over Quiet", quietRules, "rules", QuietRule::class.java, { rev, all -> if (rev == 0L) accounts?.forgetQuietMoves(); get().rules.let { was -> put(rev, all)?.also { sortByRules(was) } }?.let(::rulesJson) }, { rulesJson(get()) })
+    } catch (e: NotSortedException) {
+        log("Sorting by the rules over Quiet failed (${e.cause?.javaClass?.simpleName})")
+        send(ex, 500, mapOf("error" to "Your rules are saved, but Mail couldn’t sort your mail by them. It tries again when it next starts."))
+    }
+
+    private class NotSortedException(cause: Exception) : RuntimeException(cause)
+
+    private fun sortByRules(was: List<QuietRule>) = try {
+        store.applyQuietRules(was).also { accounts?.quietRulesChanged() }
+    } catch (e: Exception) {
+        throw NotSortedException(e)
+    }
+
+    /** The rules, each with how many conversations it keeps in the Inbox now (`keeps`). */
+    private fun rulesJson(list: QuietRuleList): Map<String, Any> {
+        val counted = quietCounts.now(shown(), list.rules)
+        return mapOf("rev" to list.rev, "back" to counted.back, "rules" to list.rules.map { r ->
+            val n = counted.byRule[r.id] ?: QuietCounts.Of()
+            QuietRuleJson(r.id, r.from, r.subject, r.madeAt, r.gmail, n.keeps, n.waiting)
+        })
+    }
+
+    private val quietCounts = QuietCounts(store, accounts?.quietMoved)
+
+    /**
+     * POST /api/quiet-rules/change {rules}: what those in place of the ones kept would change in Gmail, {moves, kept, back} ([QuietCounts.Change]), to
+     * be asked about before they are saved. Changes nothing. Needs the secret, as saving them does.
+     */
+    private fun changeOfQuietRules(ex: HttpExchange) {
+        val kept = quietRules ?: return send(ex, 404, mapOf("error" to "This Mail service keeps no rules over Quiet."))
+        val body = writeBody(ex, MOST_LIST_BYTES) ?: return
+        val next = body.path("rules").takeIf { it.isArray }?.let { a -> runCatching { a.map { requireNotNull(json.treeToValue(it, QuietRule::class.java)) } }.getOrNull() }
+            ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+        send(ex, 200, quietCounts.change(shown(), kept.get().rules, next))
+    }
+
+    /** A PUT of JSON {rev, [field]: [[type]]}, all of [what] in place of those of `rev`: [put] by [kept], null where they have changed since `rev`, and then 409 with those there are ([now]). */
+    private fun <K : Any, T : Any> putRevised(ex: HttpExchange, what: String, kept: K?, field: String, type: Class<T>, put: K.(Long, List<T>) -> Any?, now: K.() -> Any) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change $what."))
+        kept ?: return send(ex, 503, mapOf("error" to "This Mail service keeps no $what."))
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+        val body = runCatching { json.readTree(ex.requestBody.readNBytes(MOST_LIST_BYTES)) }.getOrNull()
+        val rev = body?.path("rev")?.takeIf { it.isIntegralNumber }?.asLong()
+        val all = body?.path(field)?.takeIf { it.isArray }?.let { a -> runCatching { a.map { requireNotNull(json.treeToValue(it, type)) } }.getOrNull() }
+        if (rev == null || all == null) return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+        val next = try {
+            kept.put(rev, all)
+        } catch (e: IllegalArgumentException) {
+            return send(ex, 400, mapOf("error" to e.message))
+        }
+        if (next == null) send(ex, 409, kept.now()) else send(ex, 200, next)
+    }
+
+    /**
      * PUT /api/contacts/computer {on}: people from this computer's own address books suggested, or not: then those read
      * are forgotten. Answers as GET does. Needs the secret.
      */
@@ -980,6 +1099,18 @@ class ApiServer(
             ?: return send(ex, 400, mapOf("error" to "Say which version."))
         if (!install.start(version, model = asked.path("model").asBoolean(false))) return send(ex, 409, mapOf("error" to "That version isn't on offer any more."))
         send(ex, 200, install.now())
+    }
+
+    /**
+     * POST /api/models/restart: Settings' Restart, once the person has said yes (#752). The server running is asked to
+     * stop and the one installed started, on a thread of its own; answers at once with how it stands, as GET does. 409:
+     * none is offered now. Needs the secret: stopping the server every app shares is a change no web page may ask for.
+     */
+    private fun restartFornax(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can restart Fornax4j."))
+        val restart = restart ?: return send(ex, 404, mapOf("error" to "This Mail service can't restart Fornax4j."))
+        if (!restart.start()) return send(ex, 409, mapOf("error" to "There's no restart to make now."))
+        send(ex, 200, restart.now())
     }
 
     /** POST /api/keyring/unlock: the person is asked to unlock it ([Accounts.unlock]); answers at once. Needs the secret; no body. */
@@ -1085,10 +1216,10 @@ class ApiServer(
     private fun keyringSays(): String? = accounts?.keyringState?.takeIf { it != KeyringState.OPEN }?.let { KeyringNotOpenException(it).message }
 
     /** A write's JSON body after the secret, or null with the refusal sent. */
-    private fun writeBody(ex: HttpExchange): com.fasterxml.jackson.databind.JsonNode? {
+    private fun writeBody(ex: HttpExchange, most: Int = 64 * 1024): com.fasterxml.jackson.databind.JsonNode? {
         if (!authorized(ex)) return null.also { send(ex, 403, mapOf("error" to "Only the Mail app can change mail.")) }
         if (!jsonBody(ex)) return null.also { send(ex, 415, mapOf("error" to "JSON only")) }
-        return runCatching { json.readTree(ex.requestBody.readNBytes(64 * 1024)) }.getOrNull()
+        return runCatching { json.readTree(ex.requestBody.readNBytes(most)) }.getOrNull()
             ?: null.also { send(ex, 400, mapOf("error" to "Not something Mail understands.")) }
     }
 
@@ -1144,7 +1275,7 @@ class ApiServer(
                 if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
                 if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
                 val bytes = ex.requestBody.readNBytes(MAX_SEND_BYTES + 1)
-                if (bytes.size > MAX_SEND_BYTES) return send(ex, 413, mapOf("error" to "This draft is too large to keep."))
+                if (bytes.size > MAX_SEND_BYTES) return refuse(ex, 413, "This draft is too large to keep.")
                 val given = try {
                     json.readValue<DraftJson>(bytes)
                 } catch (_: Exception) {
@@ -1324,13 +1455,7 @@ class ApiServer(
             }
             send(ex, 200, kept.json())
         } catch (e: FileRefusedException) {
-            // The rest of it read and dropped first: cut off as it sends, the app would never read why.
-            runCatching {
-                val buffer = ByteArray(64 * 1024)
-                var left = DRAIN_BYTES
-                while (left > 0) left -= ex.requestBody.read(buffer).also { if (it < 0) return@runCatching }
-            }
-            send(ex, e.status, mapOf("error" to e.message))
+            refuse(ex, e.status, e.message)
         }
     }
 
@@ -1341,7 +1466,7 @@ class ApiServer(
         }
         if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
         val bytes = ex.requestBody.readNBytes(MAX_SEND_BYTES + 1)
-        if (bytes.size > MAX_SEND_BYTES) return send(ex, 413, mapOf("error" to "This message is too large to send."))
+        if (bytes.size > MAX_SEND_BYTES) return refuse(ex, 413, "This message is too large to send.")
         val asked = try {
             json.readValue<SendRequest>(bytes)
         } catch (_: Exception) {
@@ -1690,6 +1815,7 @@ class ApiServer(
                 inSent = t.inSent == true,
                 inDrafts = t.inDrafts == true,
                 quiet = t.quiet,
+                quietFrom = t.quiet?.let { sortedBy(messages[t.id].orEmpty().map { it.facts() }) }?.let { person(it.fromEmail, it.fromName) },
                 unread = t.unread == true,
                 flagged = t.flagged == true,
                 hasAttachments = t.hasAttachments == true,
@@ -1977,7 +2103,7 @@ class ApiServer(
         ex.responseHeaders.set("X-Accel-Buffering", "no")
         ex.sendResponseHeaders(200, 0)
         val queue = LinkedBlockingQueue<Pair<Changes.Kind, Set<String>>>()
-        store.changes.listen { kind, ids -> queue.offer(kind to ids) }.use {
+        store.changes.listen { kind, ids -> if (kind != Changes.Kind.PEOPLE) queue.offer(kind to ids) }.use {
             val out = ex.responseBody
             fun write(s: String) {
                 out.write(s.toByteArray(StandardCharsets.UTF_8))
@@ -2063,6 +2189,10 @@ class ApiServer(
     }
 
     private companion object {
+        /** The most threads a search's count says (?count=1): a badge has no room for more. */
+        private const val MOST_COUNTED = 999
+        /** The most of a list of smart mailboxes read: more than the longest there may be. */
+        private const val MOST_LIST_BYTES = 512 * 1024
         /** A word of the API's own in a path, for the log ([asked]): an id has more than letters. */
         private val WORD = Regex("[a-z]{1,20}")
         /** A PDF to send as a picture: `<id>/thumb`, `<id>/pages` or `<id>/pages/<n>`. */
@@ -2081,7 +2211,7 @@ class ApiServer(
 
         /** The most other addresses the person can give an account (#275). */
         const val MAX_ALIASES = 50
-        /** The most read and dropped of a file turned down. */
+        /** The most read and dropped of a body turned down ([refuse]). */
         const val DRAIN_BYTES = 1024L * 1024 * 1024
         /** A send id, and a draft's id: Compose makes both (UUIDs). */
         private val SEND_ID = Regex("[A-Za-z0-9-]{16,64}")
@@ -2095,6 +2225,16 @@ class ApiServer(
         const val THROUGH_AFTER = 50
         private val ISO = DateTimeFormatterBuilder().appendInstant(3).toFormatter()
         private val DRAFT_KINDS = setOf("new", "reply", "replyAll", "forward")
+    }
+
+    /** Refuses a body not read to its end (too large, or no room for it): the rest of it is read and dropped first, as the app, cut off while it sends, would never read why. */
+    private fun refuse(ex: HttpExchange, status: Int, why: String?) {
+        runCatching {
+            val buffer = ByteArray(64 * 1024)
+            var left = DRAIN_BYTES
+            while (left > 0) left -= ex.requestBody.read(buffer).also { if (it < 0) return@runCatching }
+        }
+        send(ex, status, mapOf("error" to why))
     }
 
     private fun send(ex: HttpExchange, status: Int, body: Any?) {

@@ -6,6 +6,7 @@ import { drafts, MOST_DRAFT_BYTES } from './drafts'
 import { CLOSE_TOO_LARGE, TOO_LARGE, TOO_LARGE_TO_SEND } from './others'
 import { outbox } from './outbox'
 import { addressInput, replaceAddresses } from './addressTesting'
+import { reachesNothingBehind } from './sheetTesting'
 
 /*
  * A draft too large to keep (#445), over the made-up mail, whose drafts keep to the service's limit: Compose says so
@@ -86,6 +87,7 @@ describe('Compose with a draft too large to keep (#445)', () => {
     expect(isOpen(id)).toBe(true)
     const cancel = within(asked).getByRole('button', { name: 'Cancel' })
     expect(document.activeElement).toBe(cancel)
+    await reachesNothingBehind(asked, () => [outbox.items.length, isOpen(id)])
     fireEvent.click(cancel)
     await waitFor(() => expect(question()).toBeNull())
     expect(isOpen(id)).toBe(true)

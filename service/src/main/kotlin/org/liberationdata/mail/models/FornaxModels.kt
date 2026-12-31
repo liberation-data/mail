@@ -130,24 +130,30 @@ class FornaxModels(
 
     override fun status(check: Boolean, start: Start): ModelsStatus {
         if (!check && start == Start.NEVER) last?.let { return it }
-        val f = refind(start)
+        val looked = refind(start)
+        val installed = discovery.installedVersion()
         val roles = roles()
-        val listed: Map<String, JsonNode>? = (f as? Found.Running)?.let { running ->
+        val listed: Map<String, JsonNode>? = (looked as? Found.Running)?.let { running ->
             runCatching { listModels(running.server) }.onFailure {
                 // Gone between its health and the list: found again on the next check.
                 if (it is ModelsException.NoServer) found = null
             }.getOrNull()
         }
+        // Gone so: none running, said with neither its version nor a restart, as every part of the status says it.
+        val f = if (looked is Found.Running && found !is Found.Running) Found.NotRunning(ServerDiscovery.NOT_RUNNING) else looked
         val status = ModelsStatus(
             state = when (f) {
-                is Found.Running -> if (found is Found.Running) ModelsStatus.RUNNING else ModelsStatus.NOT_RUNNING
+                is Found.Running -> ModelsStatus.RUNNING
                 is Found.NeedsUpdate -> ModelsStatus.NEEDS_UPDATE
                 is Found.NotRunning -> ModelsStatus.NOT_RUNNING
             },
             version = (f as? Found.Running)?.server?.version ?: (f as? Found.NotRunning)?.version,
             stuck = (f as? Found.NotRunning)?.stuck?.json,
+            launcher = (f as? Found.NotRunning)?.launcher,
             needs = (f as? Found.NotRunning)?.takeIf { it.stuck == Stuck.TOO_OLD }?.let { ServerDiscovery.STARTS_FROM },
             startedByMail = (f as? Found.Running)?.startedByMail == true,
+            installed = installed,
+            restart = restartable(f, installed),
             roles = Role.entries.map { role ->
                 val id = roles[role]
                 val entry = listed?.get(id.lowercase())
@@ -161,7 +167,7 @@ class FornaxModels(
                 RoleStatus(
                     role = role.json,
                     model = id,
-                    title = entry?.path("title")?.takeIf { it.isTextual }?.asText() ?: titles[id.lowercase()] ?: RoleModels.KNOWN_TITLES[id.lowercase()],
+                    title = RoleModels.nameOf(id, entry?.path("title")?.takeIf { it.isTextual }?.asText() ?: titles[id.lowercase()]),
                     available = available,
                     loaded = loaded,
                     bytes = RoleModels.KNOWN_BYTES[id.lowercase()],
@@ -173,6 +179,36 @@ class FornaxModels(
         )
         last = status
         return status
+    }
+
+    /**
+     * Whether restarting [f]'s server would bring the one [installed], a later one Mail uses (#752): the one running
+     * too old for Mail, or Mail's and just older. One of a newer line, or none, isn't.
+     */
+    private fun restartable(f: Found, installed: String?): Boolean {
+        val running = (f as? Found.Running)?.server?.version ?: (f as? Found.NotRunning)?.version ?: return false
+        return installed != null && ServerDiscovery.usable(installed) && ServerDiscovery.later(installed, running)
+    }
+
+    override fun activity(): Activity? {
+        val server = discovery.running() ?: return null
+        val listed = runCatching { send(server, HttpRequest.newBuilder(server.url.resolve("/v1/models")).GET(), "models", Priority.INTERACTIVE, Duration.ofSeconds(10)) }.getOrNull() ?: return null
+        fun titled(status: String) = listed.path("data").filter { it.path("state").path("status").asText() == status }
+            // By the names people say (models.json's, RoleModels.nameOf), else Fornax4j's title, else the id.
+            .map { m -> m.path("id").asText().let { id -> RoleModels.nameOf(id, m.path("title").takeIf { it.isTextual }?.asText()) ?: id } }
+        // GET /health's gpu: each device's calls running and parked, of every class. Asked without the token, as every
+        // look at /health is: a caller its access policy doesn't let observe the server gets no gpu, and then it isn't known.
+        val working = runCatching { health(server) }.getOrNull()?.path("gpu")?.takeIf { it.isObject }?.let { devices ->
+            devices.elements().asSequence().sumOf { d -> WORKING.sumOf { d.path(it).asInt(0) } }
+        }
+        return Activity(titled("loaded"), titled("downloading"), working)
+    }
+
+    /** GET /health of [server], with no token. */
+    private fun health(server: FornaxServer): JsonNode? {
+        val req = HttpRequest.newBuilder(server.url.resolve("/health")).timeout(Duration.ofSeconds(5)).header("Accept", "application/json").GET().build()
+        val res = http.send(req, HttpResponse.BodyHandlers.ofByteArray())
+        return if (res.statusCode() == 200) json.readTree(res.body()) else null
     }
 
     private fun JsonNode?.bytes(): Long? = this?.takeIf { it.isIntegralNumber }?.asLong()
@@ -245,7 +281,7 @@ class FornaxModels(
     /** Fornax4j's names for models, as GET /v1/models last gave them, by id in lower case. */
     @Volatile private var titles: Map<String, String> = emptyMap()
 
-    private fun nameOf(id: String) = ModelName(id, titles[id.lowercase()] ?: RoleModels.KNOWN_TITLES[id.lowercase()])
+    private fun nameOf(id: String) = ModelName(id, RoleModels.nameOf(id, titles[id.lowercase()]))
 
     /** GET /v1/models: every model the server can run here, by id in lower case (aliases are matched in any case). */
     private fun listModels(server: FornaxServer): Map<String, JsonNode> {
@@ -349,5 +385,8 @@ class FornaxModels(
         const val EMBED_BATCH = 256
         /** Tokens a model must have room for to be offered: Fornax4j's figure before a download covers up to 10,240. */
         const val CAN_RUN_CONTEXT = 8192
+
+        /** GET /health's counts, per device, of the calls under way: running, or parked to let another go first. */
+        private val WORKING = listOf("live_running", "interactive_running", "batch_running", "batch_parked", "background_running", "background_parked")
     }
 }

@@ -15,6 +15,7 @@ import {
   menuCommand,
   menuSeparator,
   openSettings,
+  Section,
   Toggle,
   useCommand,
   useDeskApp,
@@ -37,7 +38,7 @@ import { QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
-import { modelDoes } from './models'
+import { QuietRulesSettings } from './quietRules'
 import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, TO_INBOX_KEY } from './ui'
 import { bccFieldShown, useBccFields } from './bccField'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
@@ -398,6 +399,13 @@ function MailMenuBar() {
         // Apple Mail's key. In a browser tab it is the browser's (a private window), so there it shows none.
         menuCommand('Get new mail', Commands.getMail, installed ? { shortcut: 'mod+shift+n' } : {}),
         menuSeparator(),
+        menuCommand('New smart mailbox…', Commands.newSmartMailbox),
+        // The one open's, as its own menu in the sidebar has them.
+        menuCommand('Edit smart mailbox…', Commands.editSmartMailbox),
+        menuCommand('Move smart mailbox up', Commands.moveSmartMailboxUp),
+        menuCommand('Move smart mailbox down', Commands.moveSmartMailboxDown),
+        menuCommand('Delete smart mailbox', Commands.deleteSmartMailbox),
+        menuSeparator(),
         // Answered by the message being written, in front. Here, where Apple Mail has it, and where a Mac's bar keeps its
         // key while the body has the keyboard (native-menus.cjs takes the Message menu's away then).
         menuCommand('Attach files…', Commands.attachFiles, { shortcut: attachKey() }),
@@ -575,20 +583,6 @@ function PrivacySettings() {
   )
 }
 
-function QuietSettings() {
-  const [on, setOn] = useState(true)
-  return (
-    <div className="settings-rows">
-      <Toggle
-        checked={on}
-        onChange={setOn}
-        label="Move newsletters and notifications to Quiet"
-        description={`${MODELS.quiet}, on this computer, decides from the sender and the message. Nothing is deleted.`}
-      />
-    </div>
-  )
-}
-
 function SoundsSettings() {
   return (
     <div className="settings-rows">
@@ -597,30 +591,46 @@ function SoundsSettings() {
   )
 }
 
-/** Settings › On-device AI in the made-up mailbox: Summarise long conversations is here, beside its model, as with real mail (#719). */
+/**
+ * Settings › On-device AI in the made-up mailbox, in the sections real mail has (Fornax4j, Summaries, and the rest): Summarise
+ * long conversations is in its own, with its model, as with real mail (#719). Every model is named from models.json.
+ */
 function ModelsSettings() {
   const [summaries, setSummaries] = useState(true)
   const rows: [string, string][] = [
     ['Understanding searches', MODELS.understand],
+    ['Drafting replies', MODELS.draft],
     ['Matching by meaning', MODELS.embed],
     ['Describing pictures', MODELS.vision],
-    ['Summaries and drafts', MODELS.summary],
   ]
   return (
-    <div className="settings-rows">
-      <p className="desk-text-small desk-text-muted">
-        Every model runs on this computer through Fornax4j. Your mail is never sent anywhere to be read. In this prototype the models are
-        simulated.
-      </p>
-      <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Runs ${MODELS.summary} on this computer while a long conversation is open.`} />
-      <dl className="models">
-        {rows.map(([what, model]) => (
-          <div key={what}>
-            <dt>{what}</dt>
-            <dd>{model}</dd>
-          </div>
-        ))}
-      </dl>
+    <div className="models-status">
+      <Section title="Fornax4j">
+        <p className="desk-text-small desk-text-muted">
+          In this prototype the models are simulated. With real mail, Fornax4j runs them on this computer, and your mail isn’t sent anywhere to be read.
+        </p>
+      </Section>
+      <Section title="Summaries">
+        <div className="settings-rows">
+          <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description="A long conversation is summarised while it is open." />
+          <dl className="models">
+            <div>
+              <dt>Model</dt>
+              <dd>{MODELS.summary}</dd>
+            </div>
+          </dl>
+        </div>
+      </Section>
+      <Section title="Other models">
+        <dl className="models">
+          {rows.map(([what, model]) => (
+            <div key={what}>
+              <dt>{what}</dt>
+              <dd>{model}</dd>
+            </div>
+          ))}
+        </dl>
+      </Section>
     </div>
   )
 }
@@ -665,8 +675,7 @@ const APP: DeskApp = {
     sections: [
       { id: 'accounts', title: 'Accounts', group: 'Liberation Mail', icon: <Icon name="person" />, content: SOURCE === 'service' ? <ServiceAccountsSettings /> : <AccountsSettings /> },
       { id: 'reading', title: 'Reading', group: 'Liberation Mail', icon: <Icon name="inbox" />, content: <ReadingSettings /> },
-      // With real mail Gmail sorts Quiet, and there is nothing to set.
-      ...(modelDoes('quiet') ? [{ id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> }] : []),
+      { id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietRulesSettings /> },
       { id: 'sounds', title: 'Sounds', group: 'Liberation Mail', icon: <Icon name="sound" />, content: <SoundsSettings /> },
       { id: 'models', title: 'On-device AI', group: 'Liberation Mail', icon: <Icon name="sparkle" />, content: SOURCE === 'service' ? <ServiceModelsSettings /> : <ModelsSettings /> },
       { id: 'privacy', title: 'Privacy', group: 'Liberation Mail', icon: <Icon name="lock" />, content: <PrivacySettings /> },

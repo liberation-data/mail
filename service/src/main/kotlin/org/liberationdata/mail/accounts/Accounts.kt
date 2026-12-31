@@ -62,6 +62,9 @@ import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.QuietMoved
+import org.liberationdata.mail.store.QuietRule
+import org.liberationdata.mail.store.QuietRuleList
 import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
@@ -72,6 +75,7 @@ import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.NewMail
+import org.liberationdata.mail.sync.QuietAtGmail
 import org.liberationdata.mail.sync.HeadersAgain
 import org.liberationdata.mail.sync.SendersAgain
 import org.liberationdata.mail.sync.SyncEngine
@@ -215,6 +219,8 @@ class AccountRun(
     private val names: NamesAgain? = null,
     /** A Gmail account's older mail, its sender checked again, or an IMAP one's, its addresses read again, on threads of its own: while the sync rests, and as it is opened. */
     private val senders: HeadersAgain<*>? = null,
+    /** A Gmail account's: its mail filed there by the rules over Quiet (#428), on a thread of its own while the sync rests. */
+    internal val quiet: QuietAtGmail? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -333,6 +339,7 @@ class AccountRun(
             if (stopped) throw SyncStoppedException()
         }
         names?.let { threads += worker("names") { it.run({ stopped }, rest) } }
+        quiet?.let { threads += worker("quiet rules") { it.run(rest) } }
         senders?.let {
             threads += worker("senders") { it.run({ stopped }, rest) }
             threads += worker("senders opened") { it.whenOpened { stopped } }
@@ -522,6 +529,10 @@ class Accounts(
     },
     /** The user's settings that the service acts on. */
     val preferences: Preferences = Preferences(null),
+    /** What the rules over Quiet moved in Gmail, to put back. */
+    val quietMoved: QuietMoved = QuietMoved(null),
+    /** The rules over Quiet, for what is changed in Gmail: throws where the disk doesn't give them, as none would have all of it put back. Its rev is 0 where none were ever made. */
+    private val quietRules: () -> QuietRuleList = { QuietRuleList(1, store.quietRules()) },
     /**
      * Withdraws Mail's access at Google on signing out, given the saved token ([GoogleRevoke]); true when done. Null:
      * none (tests, which never reach Google). Main gives the real one.
@@ -560,6 +571,11 @@ class Accounts(
     private val copyDraftsWithin: Duration = Duration.ofSeconds(10),
     /** The people in this computer's own address books, for Compose's suggestions; null: none on this system, or in tests. */
     val computerContacts: ComputerContacts? = null,
+    /**
+     * Told an account's id once it is off the list as it is signed out of, to forget what else is kept of it: Mail's AI's
+     * passages ([org.liberationdata.mail.ai.Ai.forgetAccount]), which aren't in the store. One that throws is logged.
+     */
+    private val signedOut: (String) -> Unit = {},
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
 
@@ -868,14 +884,15 @@ class Accounts(
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
-        val newMail = NewMail(store.changes, ::ownAddresses)
+        val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
         val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); run?.content?.newMail(); own.arrived(a, messages) }, forget = ::forgetMessages, number = { list.all().indexOfFirst { it.id == id } + 1 })
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, { nameOf(it, id) })
         val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
+        val quiet = QuietAtGmail(store, id, ThreadChanges(store, gmail, waited = false), quietMoved, ::rulesForGmail, log)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, quiet = quiet, afterSync = { stop -> quiet.wake(); aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
         replaceWork(entry, run)
     }
 
@@ -968,7 +985,7 @@ class Accounts(
         val idleConnection = ImapConnection(settings, password, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS, signInPlace = placeOf(entry))
         // GNOME may have another password by now than the one its contacts were turned down with: tried once more.
         if (entry.gnome != null) addressBooks?.signedIn(id)
-        val newMail = NewMail(store.changes, ::ownAddresses)
+        val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
         val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = newMail::arrived, first = { if (offInGnome(entry)) hangUp(connection, idleConnection) })
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
@@ -993,7 +1010,7 @@ class Accounts(
         val graph = graphFor(signIns.holder(entry.secretName))
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
-        val newMail = NewMail(store.changes, ::ownAddresses)
+        val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
         val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
         // Two at a time beside the sync's one: Outlook takes four requests at once for a mailbox.
         val content = ContentFetcher(GraphContent(graph) { id -> store.attachmentsOf(listOf(id))[id].orEmpty() }, store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
@@ -1152,6 +1169,21 @@ class Accounts(
 
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
     fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
+
+    /** What the rules over Quiet moved is kept for the accounts signed in to, or whose mail is here, alone. After signing out of one, at each start, as that may have been cut short, and before the first rule is made, as those before may have been lost since ([rulesLost]). */
+    fun forgetQuietMoves() = quietMoved.keepOnly(if (rulesLost()) emptySet() else store.accounts().mapTo(HashSet()) { it.id } + list.all().map { it.id })
+
+    /**
+     * Whether the file of the rules was lost or damaged: something was moved by one, and none was ever made. Nobody removed
+     * them, so Gmail stays as it is: what was noted is forgotten, or the next rule made would have it all put back.
+     */
+    private fun rulesLost(): Boolean = quietMoved.all().isNotEmpty() && runCatching { quietRules().rev == 0L }.getOrDefault(false)
+
+    /** @throws IllegalStateException they were lost, and what they moved isn't forgotten yet ([forgetQuietMoves]) */
+    private fun rulesForGmail(): List<QuietRule> = quietRules().also { check(it.rev > 0 || !rulesLost()) { "The rules over Quiet were lost" } }.rules
+
+    /** The rules over Quiet changed: each Gmail account is changed as they say now. */
+    fun quietRulesChanged() = runs.values.forEach { it.quiet?.wake() }
 
     /**
      * The Bcc of [message], a draft made elsewhere, read from its server now ([DraftUploader.bccOf], #254): null when it
@@ -1557,6 +1589,8 @@ class Accounts(
     private fun forget(entry: AccountEntry) {
         var left = 0
         var kept = emptyList<String>()
+        // Before anything goes: Mail stopped before the erase is over finishes it at its next start ([eraseLeft]).
+        runCatching { Files.write(files.root.resolve(ERASING), ByteArray(0)) }.onFailure { log("What is deleted may not be erased from the disk if Mail stops first (${it.javaClass.simpleName})") }
         try {
             store.removeMessages(entry.id, named = { if (it.isNotEmpty()) runCatching { nameSignedOut(it) } }) { ids, paths ->
                 left += files.deleteEach(paths)
@@ -1572,11 +1606,40 @@ class Accounts(
                 index?.removeAccount(entry.id)
                 list.update { now -> now.filterNot { it.email == entry.email } }
             }
+            // Off the list: what else is kept of it goes, outside the store's lock (the AI's passages are written apart).
+            runCatching { forgetQuietMoves() }.onFailure { log("What Mail noted of its changes in Gmail couldn't be removed (${it.javaClass.simpleName}): removed at the next start") }
+            runCatching { signedOut(entry.id) }.onFailure { log("What Mail's AI kept of an account couldn't be removed (${it.javaClass.simpleName}): removed at the next start") }
+            erase()
         } finally {
             // Also when the index or the list couldn't be written, and the account stays in the list: the store has forgotten these.
             left += files.deleteEach(kept)
             if (left > 0) log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
         }
+    }
+
+    /**
+     * Signing out erases the account's data from disk, not only from Mail's view: once it is off the list, the people only
+     * its mail named go ([MailStore.forgetUnnamedPeople], some at a time), then what SQLite kept of everything deleted goes
+     * from the store and the search index too ([MailStore.erase], [SearchIndex.erase]); the AI's passages do that as they
+     * forget it. Each part goes on whatever the one before did; one that fails is logged, by its kind only, and [ERASING]
+     * stays, so the next start does it all again ([eraseLeft]).
+     */
+    private fun erase() {
+        val people = runCatching { store.forgetUnnamedPeople() }.onFailure { log("Who only an account's mail named couldn't all be removed (${it.javaClass.simpleName})") }.isSuccess
+        val kept = runCatching { store.erase().also { if (!it) log("What was deleted from the store isn't all erased from the disk yet (a read kept it in its log): done again at the next start") } }
+            .onFailure { log("What was deleted from the store couldn't be erased from the disk (${it.javaClass.simpleName})") }.getOrDefault(false)
+        val words = runCatching { (index?.erase() ?: true).also { if (!it) log("What was deleted from the search index is still in its log: a search kept it there") } }
+            .onFailure { log("What was deleted from the search index couldn't be erased from the disk (${it.javaClass.simpleName})") }.getOrDefault(false)
+        if (people && kept && words) runCatching { Files.deleteIfExists(files.root.resolve(ERASING)) }
+    }
+
+    /**
+     * At the start: an erase that Mail stopping, or a read going on, kept from being over ([ERASING] still there) is done
+     * now. Never throws.
+     */
+    @Synchronized
+    fun eraseLeft() {
+        if (Files.exists(files.root.resolve(ERASING))) erase()
     }
 
     /**
@@ -1753,6 +1816,7 @@ class Accounts(
      *  3. Everything of the account goes ([forget]): its messages some at a time; then, with the store's lock held throughout, the rest of
      *     the store's nodes, the search index, then the list; and after each the files those nodes named. The store's other writers (a label change, a send, a draft, a thumbnail, a
      *     sender's picture) look under that same lock whether the message or the account is still there, and write nothing.
+     *     Then it is erased from the disk, not only from Mail's view ([erase]).
      *  4. Files the store doesn't know are looked for ([signOut]).
      *
      * All of 1 to 3 under this object's lock, which a sign-in takes too: it starts on an empty account, with a run of its
@@ -1792,6 +1856,9 @@ class Accounts(
     internal companion object {
         /** Beside the store while an account is removed, and after if some of its files couldn't be: their names, hashes, a line each ([sweepFiles]). */
         const val SIGNING_OUT = "signing-out"
+
+        /** Beside the store from when an account's mail starts going until it is erased from the disk too ([eraseLeft]). Empty. */
+        const val ERASING = "erasing"
 
         /** Beside it while the keyring may still have the sign-in of an account signed out of: the entries' names, a line each ([removeLeft]). */
         const val LEFT_IN_KEYRING = "left-in-keyring"

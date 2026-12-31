@@ -39,7 +39,7 @@ class ApiSummariesTest {
     private val secret = "s".repeat(64)
     private val json = jacksonObjectMapper()
     private val http = HttpClient.newHttpClient()
-    private val models = StandIn { "notes" to "Tess waits for the forms." }
+    private val models = StandIn { "Tess waits for the forms." }
     private val work = ModelWork(models).start()
     private val accounts = Accounts(
         store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, null,
@@ -99,7 +99,11 @@ class ApiSummariesTest {
         assertFalse(got.path("writing").asBoolean())
         assertEquals("Tess waits for the forms.", got.path("summary").path("text").asText())
         // What it was made from stays in the store.
-        assertEquals(setOf("text", "model", "writtenAt", "messages", "newer"), got.path("summary").fieldNames().asSequence().toSet())
+        assertEquals(setOf("text", "sentences", "model", "writtenAt", "messages", "newer"), got.path("summary").fieldNames().asSequence().toSet())
+        // Each sentence with the words it rests on, and the message they are in by its Message-ID.
+        val sentence = got.path("summary").path("sentences").single()
+        assertEquals("Tess waits for the forms.", sentence.path("text").asText())
+        assertEquals(setOf("message", "words"), sentence.path("cites").single().fieldNames().asSequence().toSet())
         // The account's own address is the reader's.
         assertEquals("you", models.asked.single().path("messages")[1].path("from").asText())
         assertFalse(call("POST", path(ada), "{}").second.path("writing").asBoolean())

@@ -40,6 +40,12 @@ class ServerDiscoveryTest {
     private val attestor get() = FakeAttestor(serving)
     @Volatile private var attesting = true
     @Volatile private var version = "0.4.11"
+    /** Whether the made-up server proves itself only while its discovery file is there, with the version in it. */
+    @Volatile private var followsFile = false
+    /** Whether it can be asked to stop (POST /v1/shutdown, from 0.4.11). */
+    @Volatile private var stops = false
+    @Volatile private var health = """{"status": "ok"}"""
+    @Volatile private var models: String? = null
     /** Every request: its path, and its Authorization header. */
     private val asked = ConcurrentLinkedQueue<Pair<String, String?>>()
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -48,11 +54,19 @@ class ServerDiscoveryTest {
             ex.use {
                 val auth = ex.requestHeaders.getFirst("Authorization")
                 asked += ex.requestURI.path to auth
-                if (attesting) attestor.answer(ex.requestHeaders)?.let { ex.responseHeaders.add("X-Desk-Attestation", it) }
+                // Following its file: it proves itself only while its discovery file is there, and says the version in it.
+                val listed = if (followsFile) Fornax4jDiscovery.read(file).orElse(null) else null
+                if (attesting && (!followsFile || listed != null)) attestor.answer(ex.requestHeaders)?.let { ex.responseHeaders.add("X-Desk-Attestation", it) }
                 val (status, body) = when {
-                    ex.requestURI.path == "/health" -> 200 to """{"status": "ok"}"""
+                    ex.requestURI.path == "/health" -> 200 to health
                     auth != "Bearer $serving" -> 401 to """{"error": {"message": "a key is needed", "type": "x", "param": null, "code": "invalid_api_key"}}"""
-                    ex.requestURI.path == "/v1/info" -> 200 to """{"version": "$version"}"""
+                    ex.requestURI.path == "/v1/info" -> 200 to """{"version": "${listed?.version() ?: version}"}"""
+                    ex.requestURI.path == "/v1/models" && models != null -> 200 to models!!
+                    // Asked to stop: a server from 0.4.11 on answers 202 and goes, its discovery file deleted; one older, 404.
+                    ex.requestURI.path == "/v1/shutdown" && ex.requestMethod == "POST" && stops -> {
+                        Thread.ofVirtual().start { Thread.sleep(200); Files.deleteIfExists(file) }
+                        202 to "{}"
+                    }
                     else -> 404 to "{}"
                 }
                 val out = body.toByteArray()
@@ -85,14 +99,14 @@ class ServerDiscoveryTest {
         assertTrue(asked.filter { it.first == "/health" }.all { it.second == null }, "the token was sent to /health")
     }
 
-    private fun discovery(env: Map<String, String> = emptyMap()) =
-        ServerDiscovery(dataDir = dir, env = env::get, startWithin = Duration.ofSeconds(10), log = { logs += it }, mayStart = true)
+    private fun discovery(env: Map<String, String> = emptyMap(), forAllUsers: List<Path> = emptyList()) =
+        ServerDiscovery(dataDir = dir, env = env::get, startWithin = Duration.ofSeconds(10), log = { logs += it }, mayStart = true, forAllUsers = forAllUsers)
 
     /** The discovery file's path, as fornax-api has it for this machine. */
     private val file: Path get() = Fornax4jDiscovery.file(dir)
 
-    private fun json(pid: Long = ProcessHandle.current().pid(), t: String = token, p: Int = port) =
-        """{"format": 1, "url": "http://127.0.0.1:$p", "port": $p, "pid": $pid, "version": "$version", "token": "$t", "started": "2026-12-18T05:12:09Z", "pidStarted": "2026-12-18T05:12:07.412Z"}"""
+    private fun json(pid: Long = ProcessHandle.current().pid(), t: String = token, p: Int = port, v: String = version) =
+        """{"format": 1, "url": "http://127.0.0.1:$p", "port": $p, "pid": $pid, "version": "$v", "token": "$t", "started": "2026-12-18T05:12:09Z", "pidStarted": "2026-12-18T05:12:07.412Z"}"""
 
     /** As the server writes it: owner-only (0600), in this machine's folder. */
     private fun write(text: String = json(), perms: String = "rw-------"): Path {
@@ -264,6 +278,56 @@ class ServerDiscoveryTest {
         // It looked only in this run's account home: install.json, then where install.sh puts the launcher.
         assertTrue(home.resolve(".local/share/fornax/install.json").toString() in found.why, found.why)
         assertFalse(Path.of(System.getProperty("user.home"), ".local").toString() + "/" in found.why, found.why)
+    }
+
+    @Test
+    fun `Fornax4j installed for all users, where fornax-api doesn't look, is said with its launcher, and never run (#805)`() {
+        // As Fornax4j Studio's rpm and deb put it at /usr/bin/fornax: here, a made-up one in this run's account home.
+        val bin = Files.createDirectories(home.resolve(".local/usr/bin"))
+        val shared = Files.writeString(bin.resolve("fornax"), "#!/bin/sh\necho shared >> '$launched'\n")
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"))
+        val d = discovery(forAllUsers = listOf(dir.resolve("none/fornax"), shared))
+        val found = assertIs<Found.NotRunning>(d.find(Start.ALLOWED))
+        assertEquals(Stuck.ALL_USERS to shared.toString(), found.stuck to found.launcher)
+        // fornax-api's words still go to the log, as it looked only at the account's own places.
+        assertTrue(found.why.startsWith("Mail can't start Fornax4j: Fornax4j isn't installed"), found.why)
+        // Later looks say it too, and none runs it.
+        assertEquals(Stuck.ALL_USERS, assertIs<Found.NotRunning>(d.find(Start.IF_CHANGED)).stuck)
+        assertEquals(Stuck.ALL_USERS, assertIs<Found.NotRunning>(d.find()).stuck)
+        assertEquals(emptyList(), runs())
+        // One others could change isn't taken for an install, nor one gone.
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwxrwxrwx"))
+        assertEquals(Found.NotRunning(found.why, Stuck.NOT_INSTALLED), d.find(Start.ALLOWED))
+        Files.delete(shared)
+        assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        // The account's own install, which fornax-api starts, comes first.
+        Files.writeString(shared, "#!/bin/sh\n")
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"))
+        installLauncher()
+        assertTrue(assertIs<Found.Running>(d.find(Start.ALLOWED)).startedByMail)
+        assertEquals(1, runs().size)
+    }
+
+    @Test
+    fun `a link for all users is followed as fornax-api follows one, into no folder others could write (#805)`() {
+        // As update-alternatives makes /usr/bin/fornax a link: to a launcher no one else could change, it is said by the link's name.
+        val safe = Files.createDirectories(home.resolve(".local/opt/fornax"))
+        val launcher = Files.writeString(safe.resolve("fornax"), "#!/bin/sh\necho linked >> '$launched'\n")
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwx------"))
+        val link = Files.createSymbolicLink(Files.createDirectories(home.resolve(".local/usr/bin")).resolve("fornax"), launcher)
+        val d = discovery(forAllUsers = listOf(link))
+        assertEquals(Stuck.ALL_USERS to link.toString(), assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).let { it.stuck to it.launcher })
+        // In a folder its group could write, someone else could put their own in its place: not taken for an install.
+        Files.setPosixFilePermissions(safe, PosixFilePermissions.fromString("rwxrwx---"))
+        assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        assertEquals(emptyList(), runs())
+    }
+
+    @Test
+    fun `Mail's own tests never look for an install for all users on the real machine (#805)`() {
+        val d = ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, startWithin = Duration.ofSeconds(10), mayStart = true)
+        assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        assertEquals(listOf(Path.of("/usr/bin/fornax"), Path.of("/usr/local/bin/fornax")), ServerDiscovery.FOR_ALL_USERS)
     }
 
     @Test
@@ -496,6 +560,128 @@ class ServerDiscoveryTest {
         for (v in listOf("0.4.10", "0.4.0", "0.4.10-rc1")) assertTrue(ServerDiscovery.older(v), v)
         for (v in listOf("0.4.11", "0.4.12", "0.4.100", "0.5.0", "dev")) assertFalse(ServerDiscovery.older(v), v)
         assertFalse(ServerDiscovery.newer("dev"))
+    }
+
+    @Test
+    fun `a server running that is too old is said as running, with a restart when the one installed will do (#752)`() {
+        installLauncher()
+        write(json(v = "0.4.10"))
+        version = "0.4.10"
+        val d = discovery()
+        val found = assertIs<Found.NotRunning>(d.findAndSay(null))
+        assertEquals(Stuck.TOO_OLD to "0.4.10", found.stuck to found.version)
+        assertEquals("0.4.11", d.installedVersion())
+        // One thing, and true: it runs, and is too old; never "no Fornax4j server running".
+        assertEquals("Models: Fornax4j 0.4.10 is running, older than Mail uses (0.4.11); 0.4.11 is installed: restart Fornax4j to use it", logs.single())
+        // With nothing later installed: an update, then a restart.
+        installLauncher(recorded = "0.4.10")
+        assertEquals("Models: Fornax4j 0.4.10 is running, older than Mail uses (0.4.11); update Fornax4j, then restart it", ServerDiscovery.words(d.find()))
+        // And none running at all is still none running.
+        Files.delete(file)
+        assertTrue(ServerDiscovery.words(d.find()).startsWith("Models: no Fornax4j server running ("))
+        assertEquals(emptyList(), runs())
+    }
+
+    @Test
+    fun `asked to, Mail stops the server politely, with its token, and it is gone (#752)`() {
+        followsFile = true
+        stops = true
+        write()
+        val d = discovery()
+        assertEquals(ProcessHandle.current().pid(), d.running()?.pid)
+        assertEquals(Stopped.Gone, d.stop(Duration.ofSeconds(10)))
+        assertEquals(listOf("Bearer $token"), asked.filter { it.first == "/v1/shutdown" }.map { it.second })
+        assertNull(d.running())
+        // None running: nothing to stop, and nothing is asked.
+        assertEquals(Stopped.Gone, d.stop(Duration.ofSeconds(10)))
+        assertEquals(1, asked.count { it.first == "/v1/shutdown" })
+        assertTrue(logs.none { token in it })
+    }
+
+    @Test
+    fun `a server from before stop is left running, named by its process, never killed (#752)`() {
+        version = "0.4.10"
+        write()
+        val d = discovery()
+        val stopped = assertIs<Stopped.TooOld>(d.stop(Duration.ofSeconds(10)))
+        assertEquals(ProcessHandle.current().pid(), stopped.pid)
+        assertEquals(ServerDiscovery.processName(stopped.pid), stopped.process)
+        assertTrue(Files.exists(file))
+        assertIs<Found.NotRunning>(d.find()).let { assertEquals("0.4.10", it.version) }
+    }
+
+    @Test
+    fun `a server's login service is read from its cgroup (#752)`() {
+        val cgroup = Files.writeString(dir.resolve("cgroup"), "0::/user.slice/user-1000.slice/user@1000.service/app.slice/fornax4j-0.4.service\n")
+        assertEquals("fornax4j-0.4.service", ServerDiscovery.unitOf(1, cgroup))
+        assertNull(ServerDiscovery.unitOf(1, Files.writeString(dir.resolve("cgroup2"), "0::/user.slice/user-1000.slice/session-2.scope\n")))
+        assertNull(ServerDiscovery.unitOf(1, dir.resolve("none")))
+        fun unit(line: String) = ServerDiscovery.unitOf(1, Files.writeString(dir.resolve("cgroup-x"), "$line\n"))
+        // `fornax server --detach`'s own transient unit, named for its data directory: shown as a command, so only one of
+        // Fornax4j's own names, whole, under the user's service manager (`systemctl --user`).
+        assertEquals("fornax4j-0.4-0123abcd.service", unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/fornax4j-0.4-0123abcd.service"))
+        assertNull(unit("0::/system.slice/fornax4j-0.4.service"))
+        assertNull(unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/myfornax4j-0.4.service"))
+        assertNull(unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/fornax4j-0.4.service.d/x.scope"))
+        assertNull(unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/fornax4j-0.4;rm -rf ~.service"))
+        assertNull(unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/fornax4j-\$(id).service"))
+        assertTrue(ServerDiscovery.later("0.4.11", "0.4.10"))
+        // A release is later than its own pre-release, and a pre-release no later than its release.
+        assertTrue(ServerDiscovery.later("0.4.11", "0.4.11-rc.1"))
+        assertFalse(ServerDiscovery.later("0.4.11-rc.1", "0.4.11"))
+        assertFalse(ServerDiscovery.later("0.4.11-rc.2", "0.4.11-rc.1"))
+        assertTrue(ServerDiscovery.later("0.4.12-rc.1", "0.4.11"))
+        assertTrue(ServerDiscovery.later("0.4.100", "0.4.11"))
+        assertTrue(ServerDiscovery.later("1.0.0", "0.9.9"))
+        for ((a, b) in listOf("0.4.10" to "0.4.11", "0.4.11" to "0.4.11", "dev" to "0.4.10", "0.4.11" to "dev")) assertFalse(ServerDiscovery.later(a, b), "$a $b")
+        for (v in listOf("0.4.11", "0.4.12")) assertTrue(ServerDiscovery.usable(v), v)
+        for (v in listOf("0.4.10", "0.5.0", "dev")) assertFalse(ServerDiscovery.usable(v), v)
+    }
+
+    @Test
+    fun `Restart stops the one running and starts the one installed, saying what it is doing first (#752)`() {
+        followsFile = true
+        stops = true
+        installLauncher()
+        write(json(v = "0.4.10"))
+        health = """{"status": "ok", "gpu": {"vulkan:0": {"interactive_running": 1, "background_parked": 1, "batch_waiting": 3}}}"""
+        models = """{"data": [{"id": "gemma4-e4b-q4", "title": "gemma-4-E4B-it-Q4_K_M", "state": {"status": "loaded"}}, {"id": "qwen3-8b", "state": {"status": "downloading"}}, {"id": "x", "state": {"status": "on-disk"}}]}"""
+        val d = discovery()
+        val models = FornaxModels(d, log = { logs += it })
+        val restart = FornaxRestart(models, d, stopWithin = Duration.ofSeconds(10), log = { logs += it })
+        assertTrue(models.status(check = true).restart)
+        val offered = restart.look(offer = true)
+        assertEquals(RestartView(RestartView.OFFERED, "0.4.10", "0.4.11", listOf("Gemma 4 E4B"), listOf("qwen3-8b"), 2), offered)
+        assertTrue(restart.start())
+        val until = System.nanoTime() + Duration.ofSeconds(30).toNanos()
+        while (restart.now().state in setOf(RestartView.STOPPING, RestartView.STARTING) && System.nanoTime() < until) Thread.sleep(50)
+        assertEquals(RestartView(RestartView.RESTARTED, "0.4.10", "0.4.11"), restart.now())
+        assertEquals(1, runs().size)
+        val now = models.status()
+        assertEquals(ModelsStatus.RUNNING to "0.4.11", now.state to now.version)
+        assertFalse(now.restart)
+        assertTrue(now.startedByMail)
+        // Said as it ended for a while, and none offered when asked afresh.
+        assertEquals(RestartView.RESTARTED, restart.look().state)
+        assertEquals(RestartView.NONE, restart.look(offer = true).state)
+        assertFalse(restart.start())
+    }
+
+    @Test
+    fun `a restart of a server too old to be asked to stop says to stop it, and starts nothing (#752)`() {
+        followsFile = true
+        installLauncher()
+        write(json(v = "0.4.10"))
+        val d = discovery()
+        val models = FornaxModels(d)
+        val restart = FornaxRestart(models, d, stopWithin = Duration.ofSeconds(10))
+        assertTrue(restart.start())
+        val until = System.nanoTime() + Duration.ofSeconds(30).toNanos()
+        while (restart.now().state == RestartView.STOPPING && System.nanoTime() < until) Thread.sleep(50)
+        val said = restart.now()
+        assertEquals(RestartView.STOP_YOURSELF to ProcessHandle.current().pid(), said.state to said.pid)
+        assertEquals(emptyList(), runs())
+        assertTrue(Files.exists(file))
     }
 
     @Test

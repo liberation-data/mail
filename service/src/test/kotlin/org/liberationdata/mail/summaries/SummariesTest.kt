@@ -14,6 +14,7 @@ import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.SummaryNode
 import org.liberationdata.mail.store.conversationOf
 import java.nio.file.Files
@@ -33,7 +34,7 @@ class SummariesTest {
     private val dir = Files.createTempDirectory("summaries")
     private val store = MailStore(dir.resolve("mail.db"))
     private val files = ContentFiles(dir)
-    private val models = StandIn { a -> "notes of ${a.path("messages").size()}" to "Ada waits for you." }
+    private val models = StandIn()
     private val logs = ConcurrentLinkedQueue<String>()
     private val work = ModelWork(models, { logs += it }, retryMillis = 20, maxRetryMillis = 20).start()
     private val preferences = Preferences(null).apply { update { it.copy(summaries = true) } }
@@ -56,14 +57,15 @@ class SummariesTest {
         assertTrue(logs.none { "word" in it || "Ada" in it || "example" in it }, "words of the mail in the log: $logs")
     }
 
-    /** About 9,000 tokens, more than a call takes. */
-    private val long = words("long", 3_000)
+    /** About 15,000 tokens, more than a call takes. */
+    private val long = words("long", 5_000)
 
     private fun words(tag: String, n: Int) = (1..n).joinToString(" ") { "$tag$it" }
 
     /** A message stored with its body, [n] days in. */
-    private fun put(n: Int, text: String = words("word${n}x", 150), thread: String = "t", acct: String = ada, from: String = "Tess <tess@example.com>", labels: List<String> = listOf("INBOX"), body: Boolean = true, html: String? = null, at: Long = n * 86_400_000L, messageId: String = "$n@x", id: String = "m$n", answers: String? = null) {
-        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(id, thread, labels, null, at, 100, "text/plain", mapOf("from" to from, "message-id" to "<$messageId>") + (answers?.let { mapOf("in-reply-to" to "<$it>") } ?: emptyMap())))))
+    private fun put(n: Int, text: String = words("word${n}x", 150), thread: String = "t", acct: String = ada, from: String = "Tess <tess@example.com>", labels: List<String> = listOf("INBOX"), body: Boolean = true, html: String? = null, at: Long = n * 86_400_000L, messageId: String = "$n@x", id: String = "m$n", answers: String? = null, to: String? = null, cc: String? = null) {
+        val headers = mapOf("from" to from, "message-id" to "<$messageId>") + listOfNotNull(answers?.let { "in-reply-to" to "<$it>" }, to?.let { "to" to it }, cc?.let { "cc" to it })
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(id, thread, labels, null, at, 100, "text/plain", headers))))
         val mid = Ids.message(acct, id)
         if (body) store.saveContent(listOf(MailStore.Content(mid, Ids.thread(acct, thread), BodyNode(id = mid, threadId = Ids.thread(acct, thread), account = acct, text = text, plain = html == null, htmlFile = html?.let { files.saveHtml(mid, it) }), emptyList())))
     }
@@ -127,12 +129,12 @@ class SummariesTest {
         models.state = ModelsStatus.RUNNING
         // One being written then is from before: it isn't kept.
         val gate = java.util.concurrent.CountDownLatch(1)
-        models.answer = { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); "old" to "Old." }
+        models.answer = { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); "Old." }
         val before = models.asked.size
         summaries.ask(node(), setOf(ada, bob), setOf("ada@example.org"), again = true)
         await("begun") { models.asked.size > before }
         assertTrue(summaries.again())
-        models.answer = { "new" to "New." }
+        models.answer = { "New." }
         gate.countDown()
         await("idle") { summaries.idle() }
         assertNull(read().summary)
@@ -168,7 +170,8 @@ class SummariesTest {
         put(3)
         assertEquals(SummaryView(node().conversationOf, null, writing = false, due = true), read())
         assertTrue(models.asked.isEmpty(), "reading asks nothing of a model")
-        assertEquals(SummaryShown("Ada waits for you.", "Qwen3 4B Instruct 2507", now, 3, 0), written())
+        // The model as people say it (models.json), not as Fornax4j titled it.
+        assertEquals(SummaryShown("Ada waits for you.", listOf(Sentence("Ada waits for you.", listOf(Cite("3@x", "word3x1 word3x2 word3x3")))), "Qwen3 4B", now, 3, 0), written())
         assertEquals(listOf("Tess", "you", "Tess"), models.asked.single().path("messages").map { it.path("from").asText() })
         assertEquals(listOf(Priority.INTERACTIVE), models.priorities.toList())
         // Told of just after it stops being written.
@@ -180,6 +183,11 @@ class SummariesTest {
         // A model with no name of its own goes by its id.
         models.model = ModelName("qwen3-8b", null)
         assertEquals("qwen3-8b", written(again = true).model)
+        // One Mail names goes by its name as people say it, not by Fornax4j's title from its file, kept or not.
+        models.model = ModelName("gemma4-e4b-q4", "gemma-4-E4B-it")
+        assertEquals("Gemma 4 E4B", written(again = true).model)
+        store.saveSummary(store.summary(node().conversationOf)!!.copy(modelTitle = "Gemma 4 E4B (Q4_0, text only)"))
+        assertEquals("Gemma 4 E4B", read().summary!!.model)
     }
 
     @Test
@@ -218,53 +226,56 @@ class SummariesTest {
     }
 
     @Test
-    fun `what came since is added to the notes, and the old summary shows meanwhile`() {
+    fun `what was picked before stands for its messages as more come, and the old summary shows meanwhile`() {
         for (n in 1..3) put(n)
         // More than one call: a shorter one is read again whole.
         put(1, long)
         written()
+        assertTrue(models.picks.isNotEmpty())
         models.asked.clear()
+        models.picks.clear()
         put(4, "One more thing")
         assertEquals(1, read().summary!!.newer)
         val gate = CountDownLatch(1)
-        models.answer = { gate.await(10, TimeUnit.SECONDS); "all four" to "Tess has one more thing." }
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "Tess has one more thing." }
         val meanwhile = ask()
         assertTrue(meanwhile.writing)
         assertEquals("Ada waits for you." to 1, meanwhile.summary!!.let { it.text to it.newer })
         gate.countDown()
         await("written") { !read().writing }
-        assertEquals(SummaryShown("Tess has one more thing.", "Qwen3 4B Instruct 2507", now, 4, 0), read().summary)
-        assertEquals(listOf("notes of 2"), models.asked.last().path("notes").map { it.asText() })
-        assertEquals(listOf("One more thing"), models.asked.last().path("messages").map { it.path("text").asText() })
+        assertEquals(SummaryShown("Tess has one more thing.", listOf(Sentence("Tess has one more thing.", listOf(Cite("4@x", "One more thing")))), "Qwen3 4B", now, 4, 0), read().summary)
+        assertTrue(models.picks.isEmpty())
+        val given = models.asked.last().path("messages").map { it.path("text").asText() }
+        assertTrue(given.first().startsWith("long1 long2 long3\n") && given.first().length < long.length, "its own words, not all of them")
+        assertEquals("One more thing", given.last())
         // One that says nothing itself is covered with no model asked.
         put(5, "")
         val covered = ask()
         assertFalse(covered.writing)
         assertEquals(5 to 0, covered.summary!!.let { it.messages to it.newer }, "said at once, as no event will")
+        assertEquals("One more thing", covered.summary.sentences.single().cites.single().words)
         assertEquals(covered, read())
         assertEquals(1, models.asked.size)
     }
 
     @Test
-    fun `what came since is asked for in the whole conversation's language, whatever the notes from before are in`() {
-        put(1, "La cabane est réservée pour le week-end et nous avons les clés. Je peux prendre la voiture, mais il me faut une place pour les sacs. ".repeat(150))
+    fun `what came since is asked for in the whole conversation's language, whatever what came is in`() {
+        put(1, "La cabane est réservée pour le week-end et nous avons les clés. Je peux prendre la voiture, mais il me faut une place pour les sacs. ".repeat(300))
         for (n in 2..3) put(n)
         written()
-        val kept = store.summary(node().conversationOf)!!
-        store.saveSummary(kept.copy(notes = "The hut is booked for the weekend and you have the keys. Tess will drive, and she is to say if it is too small for all of the bags.")) { true }
-        put(4, "D'accord, merci")
+        put(4, "The hut is booked for the weekend and you have the keys. Tess will drive, and she is to say if it is too small for all of the bags.")
+        models.answer = { "Tess attend votre réponse pour les clés." }
         written()
-        assertTrue(models.asked.last().has("notes"))
-        assertTrue(models.sent.last().first().text.endsWith("Write all of it in French."))
+        assertTrue(models.sent.last().first().text.endsWith("Write every \"text\" in French."))
     }
 
     @Test
-    fun `one that is a single call is read again whole when more came, not added to notes`() {
+    fun `one that is a single call is read again whole when more came`() {
         for (n in 1..3) put(n)
         written()
         put(4, "One more thing")
         assertEquals(4, written().messages)
-        assertEquals(listOf(null, null), models.asked.map { it.get("notes") })
+        assertTrue(models.picks.isEmpty())
         assertEquals(4, models.asked.last().path("messages").size())
     }
 
@@ -273,9 +284,8 @@ class SummariesTest {
         put(1, long)
         for (n in 2..4) put(n)
         fun wholeRead() {
-            assertFalse(models.asked.first().has("notes"), "from the messages, not the notes")
-            assertTrue(models.asked.size > 1)
-            models.asked.clear()
+            assertTrue(models.picks.isNotEmpty(), "from the messages, not what was picked before")
+            models.picks.clear()
         }
         written()
         wholeRead()
@@ -289,8 +299,7 @@ class SummariesTest {
         for (n in 10 until 10 + Summaries.UPDATES) {
             put(n, "More $n")
             written()
-            assertTrue(models.asked.single().has("notes"))
-            models.asked.clear()
+            assertTrue(models.picks.isEmpty())
         }
         put(30, "The last")
         written()
@@ -303,7 +312,7 @@ class SummariesTest {
     fun `a busy model is tried again, and one that fails isn't asked again by itself until there is more`() {
         for (n in 1..3) put(n)
         var tries = 0
-        models.answer = { if (++tries < 3) throw ModelsException.Busy("now") else "n" to "At last." }
+        models.answer = { if (++tries < 3) throw ModelsException.Busy("now") else "At last." }
         assertEquals("At last.", written().text)
         models.answer = { throw ModelsException.Failed("no") }
         put(4, "More")
@@ -325,7 +334,7 @@ class SummariesTest {
         ask()
         await("let go") { !read().writing }
         assertEquals(1, models.asked.size)
-        models.answer = { "n" to "Back." }
+        models.answer = { "Back." }
         assertEquals("Back.", written().text)
     }
 
@@ -333,7 +342,7 @@ class SummariesTest {
     fun `only the one asked for last waits its turn`() {
         for ((i, t) in listOf("a", "b", "c", "d").withIndex()) for (n in 1..3) put(i * 10 + n, words("$t${n}x", 150), t)
         val gate = CountDownLatch(1)
-        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "s" }
         ask("a")
         await("a begun") { models.asked.size == 1 }
         ask("b"); ask("c")
@@ -350,7 +359,7 @@ class SummariesTest {
     @Test
     fun `asked for another while the model is busy, that one is written`() {
         for (t in listOf("a", "b")) for (n in 1..3) put((if (t == "a") 0 else 10) + n, words("$t${n}x", 150), t)
-        models.answer = { a -> if (a.path("messages")[0].path("text").asText().startsWith("a")) throw ModelsException.Busy("now") else "n" to "s" }
+        models.answer = { a -> if (a.path("messages")[0].path("text").asText().startsWith("a")) throw ModelsException.Busy("now") else "s" }
         ask("a")
         await("a tried") { models.asked.isNotEmpty() }
         ask("b")
@@ -368,7 +377,7 @@ class SummariesTest {
                 if (++a == ModelWork.BUSY_TRIES - 1) ask("b")
                 throw ModelsException.Busy("now")
             }
-            if (++b < 4) throw ModelsException.Busy("now") else "n" to "s"
+            if (++b < 4) throw ModelsException.Busy("now") else "s"
         }
         ask("a")
         await("b written") { read("b").summary != null }
@@ -384,7 +393,7 @@ class SummariesTest {
             for (drop in listOf({ summaries.set(false); summaries.set(true) }, { work.submit("other") {}; Unit })) {
                 val gate = CountDownLatch(1)
                 val asked = models.asked.size
-                models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+                models.answer = { gate.await(10, TimeUnit.SECONDS); "s" }
                 ask("a")
                 await("a begun") { models.asked.size == asked + 1 }
                 assertTrue(ask("b").writing)
@@ -408,13 +417,33 @@ class SummariesTest {
         assertEquals(listOf(words("two", 150), words("other", 60) + "\n" + words("three", 150)), sent.drop(1).map { it.path("text").asText() })
     }
 
+    /** What Mail's AI is given of a conversation ([Summaries.ownMessages]): what a summary would be written from, however short. */
+    @Test
+    fun `a conversation's own messages for Mail's AI - each once, oldest first, as a summary would read them, none where none would be`() {
+        put(2, "Thursday works.", from = "Ada <ada@example.org>", acct = ada)
+        put(1, "The plumber can come.", acct = ada)
+        put(1, "The plumber can come.", acct = bob)
+        put(3, "a draft", labels = listOf("DRAFT"))
+        put(4, "Shall we have a picnic?", thread = "one")
+        for (n in 5..6) put(n, thread = "quiet", labels = listOf("INBOX", "CATEGORY_PROMOTIONS"))
+        put(7, thread = "trash", labels = listOf("TRASH"))
+        val mine = setOf("ada@example.org")
+        val own = summaries.ownMessages(node(), setOf(ada, bob), mine)
+        assertEquals(listOf("1@x" to "Tess", "2@x" to "you"), own.map { it.key to it.from })
+        assertEquals(listOf("The plumber can come.", "Thursday works."), own.map { it.text })
+        assertEquals(listOf("Shall we have a picnic?"), summaries.ownMessages(node("one"), setOf(ada), mine).map { it.text }, "one message is enough")
+        for (t in listOf("quiet", "trash")) assertEquals(emptyList(), summaries.ownMessages(node(t), setOf(ada), mine), t)
+        summaries.set(false)
+        assertEquals(emptyList(), summaries.ownMessages(node(), setOf(ada, bob), mine), "summaries off")
+    }
+
     @Test
     fun `turned off, or signed out of, while it is written - it isn't kept`() {
         for (n in 1..3) put(n)
         for (stop in listOf({ summaries.set(false); summaries.set(true) }, { store.removeAccount(ada); Unit })) {
             val conversation = node().conversationOf
             val gate = CountDownLatch(1)
-            models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+            models.answer = { gate.await(10, TimeUnit.SECONDS); "s" }
             val asked = models.asked.size
             ask()
             await("begun") { models.asked.size == asked + 1 }
@@ -517,7 +546,7 @@ class SummariesTest {
         await("failed") { models.asked.size == 1 && !read().writing }
         assertFalse(ask().writing)
         put(4, "No, sorry")
-        models.answer = { "n" to "Now." }
+        models.answer = { "Now." }
         ask()
         await("written") { read().summary != null }
         assertEquals(2, models.asked.size)
@@ -529,7 +558,7 @@ class SummariesTest {
         models.answer = { throw ModelsException.Failed("no") }
         ask()
         await("failed") { models.asked.size == 1 && !read().writing }
-        models.answer = { "n" to "s" }
+        models.answer = { "s" }
         written(again = true)
         put(4, "More")
         written()
@@ -581,6 +610,26 @@ class SummariesTest {
         store.deleteMessages(listOf(Ids.message(ada, "m2")))
         assertEquals(1, store.sweepSummaries())
         assertNull(store.summary(kept.id))
-        assertFalse(store.saveSummary(SummaryNode("x", "x", "gmail:nobody@example.org", "x", emptyList(), emptyList(), 0, "", "", "", null, 0)))
+        assertFalse(store.saveSummary(SummaryNode("x", "x", "gmail:nobody@example.org", "x", emptyList(), emptyList(), 0, "", model = "", writtenAt = 0)))
+    }
+
+    @Test
+    fun `who each message went to, the reader as 'you', and the reader's names less one someone else has here (#783)`() {
+        val named = Summaries(store, files, models, work, preferences, { logs += it }, { now }, readers = { _, mine -> Reader.of(mine, listOf("Alex Blake")) })
+        put(1, to = "Ada <ada@example.org>")
+        put(2, from = "Alex Morgan <alexm@example.com>", to = "Tess <tess@example.com>", cc = "ada@example.org, Sam <sam@example.com>")
+        put(3, from = "ada@example.org", to = "Tess <tess@example.com>, Alex Morgan <alexm@example.com>")
+        assertTrue(models.beforeAnswering { named.ask(node(), setOf(ada, bob), setOf("ada@example.org")) }.writing)
+        await("written") { !named.read(node(), setOf(ada, bob), setOf("ada@example.org")).writing }
+        assertEquals(listOf("you", "Tess, cc: you, Sam", "Tess, Alex Morgan"), models.asked.single().path("messages").map { it.path("to").asText() })
+        val told = models.sent.single().first().text
+        assertTrue(Summariser.TO in told)
+        assertTrue(Summariser.named(listOf("Alex Blake")) in told, "\"Alex\" is someone else here: $told")
+    }
+
+    @Test
+    fun `a To whose names aren't one for each address gives none of them`() {
+        val m = MessageNode(id = "m", account = ada, providerId = "p", threadId = "t", toEmails = listOf("ada@example.org", "tess@example.com", "sam@example.com"), toNames = listOf("Tess", "Sam"))
+        assertEquals("you, tess@example.com, sam@example.com", Summaries.to(m, setOf("ada@example.org")))
     }
 }

@@ -41,7 +41,7 @@ import java.time.Instant
  *     current/bin/fornax, or ~/.local/bin/fornax): Mail names no launcher of its own (no serverCommand), and fornax-api
  *     never looks on PATH. FORNAX_SERVER_COMMAND, an operator's override that names any program, makes Mail start none.
  *     The server it starts is detached: it keeps running after Mail quits, for every app, until Fornax4j Studio's Stop
- *     server (or kill) ends it. A server stopped while Mail runs is not started again until someone asks, or Mail next opens.
+ *     server, `fornax server stop` (0.4.11 on) or a kill ends it. A server stopped while Mail runs is not started again until someone asks, or Mail next opens.
  *   - In a service run by Mail's own tests (mail.test) none is looked for unless FORNAX_DATA_DIR names a data directory:
  *     never the account's real one, which fornax-api finds from the OS whatever HOME the test gives.
  *
@@ -70,9 +70,22 @@ sealed interface Found {
      * No server: none running, none that proved itself, or none Mail could start ([why], for the log: never the key).
      * [stuck] is what someone could do about it, where that is known; [version], of a server running that is too old.
      */
-    data class NotRunning(val why: String, val stuck: Stuck? = null, val version: String? = null) : Found
+    data class NotRunning(val why: String, val stuck: Stuck? = null, val version: String? = null, val launcher: String? = null) : Found
     /** A server of a newer Fornax4j line than this Mail uses ([version]). */
     data class NeedsUpdate(val version: String) : Found
+}
+
+/** How a stop asked for went ([ServerDiscovery.stop]). */
+sealed interface Stopped {
+    /** Stopped, or none was running. */
+    data object Gone : Stopped
+    /**
+     * From before POST /v1/shutdown (0.4.10 and older), so it can't be asked to stop: the person stops it, by [pid], or by
+     * its login service [unit] where it runs under one. [process] is its program's name in the process list.
+     */
+    data class TooOld(val pid: Long, val process: String?, val unit: String?) : Stopped
+    /** It didn't stop: busy, still finishing, or refused; [why] in fornax-api's words, for the log. */
+    data class Failed(val why: String) : Stopped
 }
 
 /** Why Mail has no server though it tried to start one, as far as someone can do something about it ([json], for the app). */
@@ -84,6 +97,8 @@ enum class Stuck(val json: String) {
     NOT_STARTED("not-started"),
     /** fornax-api can't start one on this platform (Windows, so far). */
     NOT_HERE("not-here"),
+    /** Installed for all users ([Found.NotRunning.launcher]), where fornax-api doesn't look for a launcher to start. */
+    ALL_USERS("all-users"),
 }
 
 /**
@@ -103,6 +118,8 @@ class ServerDiscovery(
     private val tests: Boolean = System.getProperty("mail.test") == "true",
     /** Whether a look may start a server at all: never in Mail's own tests ([tests]), so they never run a real install's launcher. */
     private val mayStart: Boolean = !tests,
+    /** Where a Fornax4j installed for all users has its launcher ([FOR_ALL_USERS]): none in Mail's own tests, which never look at the real machine's. */
+    private val forAllUsers: List<Path> = if (tests) emptyList() else FOR_ALL_USERS,
 ) {
     /**
      * In Mail's own tests with no data directory named (here or by FORNAX_DATA_DIR), none is looked for: fornax-api
@@ -124,7 +141,19 @@ class ServerDiscovery(
      * running, started by the launcher Fornax4j's install names, then found the same way. Never writes or deletes
      * anything of Fornax4j's.
      */
-    fun find(start: Start = Start.NEVER): Found {
+    fun find(start: Start = Start.NEVER): Found = forAllUsers(look(start))
+
+    /**
+     * [found], or, where it is that Fornax4j isn't installed and one is installed for all users at a place fornax-api
+     * doesn't look ([FOR_ALL_USERS]), that: said with its launcher, looked for again at each look, never run.
+     */
+    private fun forAllUsers(found: Found): Found {
+        if (found !is Found.NotRunning || found.stuck != Stuck.NOT_INSTALLED) return found
+        val launcher = forAllUsers.firstOrNull(::runnable) ?: return found
+        return found.copy(stuck = Stuck.ALL_USERS, launcher = launcher.toString())
+    }
+
+    private fun look(start: Start): Found {
         if (ownTestsOnly) return Found.NotRunning(TESTS)
         // An operator's override names any program as the launcher, and fornax-api would run it first: then Mail starts none.
         val allowed = mayStart && (start == Start.ALLOWED || (start == Start.IF_CHANGED && failed?.let { installed() != it.before } == true))
@@ -171,8 +200,57 @@ class ServerDiscovery(
         Found.NotRunning(firstLine(e.message))
     }
 
-    private fun tooOld(version: String) =
-        Found.NotRunning("Fornax4j $version is running, older than Mail uses ($STARTS_FROM): update Fornax4j", Stuck.TOO_OLD, version)
+    /**
+     * A server running that is older than Mail uses: what to do about it is a restart when the version installed is one
+     * Mail uses (#752), else an update. Said as one thing: it runs, and is too old (never "none running").
+     */
+    private fun tooOld(version: String): Found.NotRunning {
+        val newer = installedVersion()?.takeIf { usable(it) && later(it, version) }
+        val todo = if (newer != null) "$newer is installed: restart Fornax4j to use it" else "update Fornax4j, then restart it"
+        return Found.NotRunning("Fornax4j $version is running, older than Mail uses ($STARTS_FROM); $todo", Stuck.TOO_OLD, version)
+    }
+
+    /**
+     * The version of Fornax4j installed: the install record's that fornax-api goes by, when the launcher it names is
+     * one fornax-api would run; null when none says.
+     *
+     * Spec gap (#752): this reads fornax-api's internal InstallRecord, which may change in any release, and only an
+     * install that wrote a record says its version. A package manager's install (dnf, apt) or one from before the record
+     * says none, so Mail can't offer a restart there. Wanted: a public `SharedServer.installed(Options)` giving the
+     * version the next start would run (the launcher connect would pick, and its version), and the running server's
+     * `GET /v1/info` saying the version installed beside its own.
+     */
+    fun installedVersion(): String? = if (ownTestsOnly) null else recorded()?.takeIf { it.version() != null && runnable(it.launcher()) }?.version()
+
+    /**
+     * The server running now, proved as fornax-api proves it, whatever its version: a server too old for Mail to use is
+     * still asked what it is doing before it is restarted. Null when none runs.
+     */
+    fun running(): FornaxServer? = if (ownTestsOnly) null else runCatching { proved()?.let(::server) }.getOrNull()
+
+    /** fornax-api's find, in this data directory: the server its discovery file names, once it has proved it holds its token. */
+    private fun proved(): RunningServer? = Fornax4jDiscovery.find((dataDir ?: Fornax4jDiscovery.dataDir()).toAbsolutePath()).orElse(null)
+
+    /**
+     * Asks the server running to stop, as fornax-api's SharedServer.stop does it (POST /v1/shutdown with the discovery
+     * token, once it has proved it holds it), and waits for it to be gone. Only when the person said yes to a restart
+     * (#752): Mail never stops it on its own. Never in Mail's own tests with no data directory named.
+     */
+    fun stop(within: Duration = startWithin): Stopped {
+        if (ownTestsOnly) return Stopped.Failed(TESTS)
+        val r = runCatching {
+            SharedServer.stop(SharedServer.Options.builder().versions(VERSIONS).dataDir(dataDir).timeout(within).build())
+        }.getOrElse { return Stopped.Failed(firstLine(it.message)) }
+        log("Models: ${firstLine(r.reason())}")
+        if (r.gone()) {
+            startedPid = null
+            return Stopped.Gone
+        }
+        // Spec gap (#752): StopResult says a server from before POST /v1/shutdown only in its words ("predates stop"),
+        // so Mail matches them. Wanted: an Outcome of its own (say PREDATES_STOP), with the server's version and pid.
+        if (PREDATES_STOP in r.reason() && r.pid() > 0) return Stopped.TooOld(r.pid(), processName(r.pid()), unitOf(r.pid()))
+        return Stopped.Failed(firstLine(r.reason()))
+    }
 
     /**
      * Starts one, none running, keeping why when it fails ([failed]). What was installed is noted before, so an install
@@ -238,6 +316,7 @@ class ServerDiscovery(
     /**
      * Whether fornax-api would run [launcher], which the install record names: a file that can be run, and that no one
      * else could change. One it wouldn't is passed over for a launcher at the other places, so its version says nothing.
+     * The same check makes a launcher for all users ([FOR_ALL_USERS]) count as installed.
      */
     private fun runnable(launcher: Path): Boolean = Files.isRegularFile(launcher) && Files.isExecutable(launcher) && runCatching {
         val me = StrictModes.processUid()
@@ -252,7 +331,7 @@ class ServerDiscovery(
      * token. Asked before every request that carries the key.
      */
     fun stillRunning(server: FornaxServer): Boolean = !ownTestsOnly && runCatching {
-        val now = Fornax4jDiscovery.find((dataDir ?: Fornax4jDiscovery.dataDir()).toAbsolutePath()).orElse(null) ?: return false
+        val now = proved() ?: return false
         now.url() == server.url && now.pid() == server.pid && server.key.sameAs(now.token().reveal())
     }.getOrDefault(false)
 
@@ -271,6 +350,14 @@ class ServerDiscovery(
         const val TESTS = "none looked for in Mail's own tests, as no FORNAX_DATA_DIR is set"
         const val OVERRIDDEN = "none running, and FORNAX_SERVER_COMMAND is set: Mail starts only the launcher Fornax4j's install names"
 
+        /**
+         * Where a Fornax4j installed for all users has its launcher, and fornax-api 0.4.11 doesn't look (#805): Fornax4j
+         * Studio's rpm and deb write /usr/bin/fornax, its Install fornax command on macOS /usr/local/bin/fornax, and
+         * neither writes an install record. Only said, never run: what is started is fornax-api's choice
+         * (fornax4j#1457, for fornax-api to find such an install and say where it looked).
+         */
+        val FOR_ALL_USERS: List<Path> = listOf(Path.of("/usr/bin/fornax"), Path.of("/usr/local/bin/fornax"))
+
         /** Whether [version] is past [VERSIONS]' line (a major above 0, or 0.y with y over 4); "dev" and the like are not. */
         internal fun newer(version: String): Boolean {
             val parts = Regex("^(\\d+)\\.(\\d+)").find(version)?.groupValues ?: return false
@@ -280,10 +367,61 @@ class ServerDiscovery(
         }
 
         /** Whether [version] is of [VERSIONS]' line and before [STARTS_FROM]; "dev" and the like are not. */
-        internal fun older(version: String): Boolean {
-            val patch = Regex("^0\\.4\\.(\\d+)").find(version)?.groupValues?.get(1)?.toLongOrNull() ?: return false
-            return patch < STARTS_FROM.substringAfterLast('.').toLong()
+        internal fun older(version: String): Boolean = ofLine(version) && below(version, STARTS_FROM)
+
+        /** Whether Mail uses [version]: of [VERSIONS]' line, from [STARTS_FROM]. */
+        internal fun usable(version: String): Boolean = ofLine(version) && !older(version)
+
+        /** Whether [version] is a release of [VERSIONS]' line, by its numbers. */
+        private fun ofLine(version: String): Boolean = release(version)?.let { it[0] == 0L && it[1] == 4L } == true
+
+        /** Whether [a] is a later release than [b], by their numbers (major, minor, patch); false when either has none. */
+        internal fun later(a: String, b: String): Boolean {
+            if (release(a) == null || release(b) == null || below(a, b)) return false
+            if (below(b, a)) return true
+            // The same numbers: a release is later than a pre-release of it ("0.4.11-rc.1"), and two pre-releases aren't ordered here.
+            return a.length == RELEASE.find(a)!!.value.length && b.length > RELEASE.find(b)!!.value.length
         }
+
+        /** Whether [a]'s numbers (major, minor, patch) are below [b]'s; false when either has none. */
+        private fun below(a: String, b: String): Boolean {
+            val x = release(a) ?: return false
+            val y = release(b) ?: return false
+            for (i in 0..2) if (x[i] != y[i]) return x[i] < y[i]
+            return false
+        }
+
+        private val RELEASE = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)")
+
+        /** [version]'s numbers (major, minor, patch); null when it has none ("dev"). */
+        private fun release(version: String): List<Long>? =
+            RELEASE.find(version)?.groupValues?.drop(1)?.map { it.toLongOrNull() ?: return null }
+
+        /** What fornax-api's stop says of a server from before POST /v1/shutdown. */
+        private const val PREDATES_STOP = "predates stop"
+
+        /** The name of process [pid]'s program, as the system's process list shows it ("java"); null where it can't be read. */
+        internal fun processName(pid: Long): String? = runCatching {
+            ProcessHandle.of(pid).flatMap { it.info().command() }.map { Path.of(it).fileName.toString() }.orElse(null)
+        }.getOrNull()
+
+        /**
+         * The login service [pid] runs under, on Linux: Fornax4j's systemd user unit (`fornax4j-0.4.service`), from the
+         * process's cgroup. Stopped through it, it isn't started again by it. Null for none, or elsewhere.
+         */
+        internal fun unitOf(pid: Long, cgroup: Path = Path.of("/proc/$pid/cgroup")): String? = runCatching {
+            // The process's own unit is the path's last part; under the user's service manager (user@<uid>.service), as
+            // `systemctl --user` stops only those. The name is shown as a command to run, so only one of Fornax4j's own,
+            // whole: the installed unit, or `fornax server --detach`'s transient one for a data directory.
+            Files.readAllLines(cgroup).firstNotNullOfOrNull { line ->
+                val parts = line.substringAfter("::", "").split('/')
+                parts.lastOrNull()?.takeIf { UNIT.matches(it) && parts.dropLast(1).any { p -> USER_MANAGER.matches(p) } }
+            }
+        }.getOrNull()
+
+        /** Fornax4j's units: `fornax4j-<line>.service` installed, `fornax4j-<line>-<8 hex>.service` started by `server --detach`. */
+        private val UNIT = Regex("fornax4j-[0-9]+\\.[0-9]+(-[0-9a-f]{8})?\\.service|fornax4j-dev-[0-9a-f]{8}\\.service")
+        private val USER_MANAGER = Regex("user@[0-9]+\\.service")
 
         /** A failure's first line: what fornax-api says, without a launcher's output after it. */
         internal fun firstLine(message: String?): String =
@@ -292,7 +430,8 @@ class ServerDiscovery(
         /** What was found, in the log's words: never the key. */
         fun words(f: Found): String = when (f) {
             is Found.Running -> "Models: ${f.server} on this computer${if (f.startedByMail) ", started by Mail" else ""}"
-            is Found.NotRunning -> "Models: no Fornax4j server running (${f.why})"
+            // One running that is too old is said as that, not as none running (#752).
+            is Found.NotRunning -> if (f.version != null) "Models: ${f.why}" else "Models: no Fornax4j server running (${f.why})"
             is Found.NeedsUpdate -> "Models: Mail needs an update for Fornax4j ${f.version}"
         }
     }

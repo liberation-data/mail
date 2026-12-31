@@ -19,9 +19,7 @@ plugins {
     application
 }
 
-repositories {
-    mavenCentral()
-}
+// Where dependencies come from: settings.gradle.kts.
 
 // The other databases' stacks drivine4j brings, which Mail, on SQLite only, never loads (#32): FalkorDB's client
 // (jfalkordb, and Jedis with its pool, JSON and Gson), and the Neo4j driver's transport (Bolt over Netty, its pooled
@@ -38,21 +36,44 @@ val otherDatabaseStacks = listOf(
     "org.neo4j.bolt:neo4j-bolt-connection-routed",
 )
 
+// What Embabel and Dice bring that Mail's AI never loads (#714): left out, and the start, Embabel's platform and a Dice
+// extraction checked to work without them (ai/PropositionsTest.kt). "group" leaves out the whole group, "group:module" one.
+//  - Spring AI's MCP client and the MCP SDK (spring-ai-starter-mcp-client, its autoconfiguration, spring-ai-mcp and its
+//    annotations): Mail calls no MCP server, and spring.ai.mcp.client.enabled is false (ai/AiPlatform.kt).
+//  - JTokkit, OpenAI's tokenizer: for counting an OpenAI model's tokens; Mail's models are Fornax4j's.
+//  - Logback, and Spring Boot's logging starter with it (and its bridges from Log4j and JUL): the service logs through
+//    slf4j-simple, and two providers would leave which one logs to chance.
+//  - tuProlog: Dice's Prolog reasoning over a store of propositions; Mail keeps none and only extracts.
+//  - commons-net and java-ipv6: Jinjava's filters for IP addresses, which no prompt of Dice's or Mail's uses.
+val aiLeftOut = listOf(
+    "org.springframework.ai:spring-ai-starter-mcp-client", "org.springframework.ai:spring-ai-autoconfigure-mcp-client-httpclient",
+    "org.springframework.ai:spring-ai-autoconfigure-mcp-client-common", "org.springframework.ai:spring-ai-mcp",
+    "org.springframework.ai:spring-ai-mcp-annotations", "io.modelcontextprotocol.sdk",
+    "com.knuddels:jtokkit",
+    "org.springframework.boot:spring-boot-starter-logging", "ch.qos.logback", "org.apache.logging.log4j:log4j-to-slf4j", "org.slf4j:jul-to-slf4j",
+    "it.unibo.tuprolog",
+    "commons-net:commons-net", "com.googlecode.java-ipv6:java-ipv6",
+    "com.networknt",
+)
+// Of otherDatabaseStacks, what Embabel's Spring AI needs: Reactor (ChatModel's stream gives a Flux).
+val aiNeeds = listOf("io.projectreactor", "org.reactivestreams")
+
 dependencies {
     // Drivine's POM gives Testcontainers' Neo4j module compile scope, and with it JUnit 4, Hamcrest and docker-java;
     // only Drivine's own test helpers (org.drivine.test) use them, and Mail runs no containers: left out (#9).
-    implementation("org.drivine:drivine4j:12.2.0") {
+    implementation("org.drivine:drivine4j:12.3.0") {
         exclude(group = "org.testcontainers")
         for (left in otherDatabaseStacks) {
             val (group, module) = left.split(":").let { it[0] to it.getOrNull(1) }
             if (module == null) exclude(group = group) else exclude(group = group, module = module)
         }
     }
-    // The SQLite backend: the version drivine4j 12.2.0 builds and tests against.
+    // The SQLite backend: the version drivine4j 12.3.0 builds and tests against.
     implementation("org.xerial:sqlite-jdbc:3.53.2.1")
     // drivine4j brings Jackson at runtime; the service uses it directly.
-    implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.19.2")
-    implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.19.2")
+    // 2.21, as Embabel's Spring Boot 4 has it (#714): the version that runs either way.
+    implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.21.7")
+    implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.21.7")
     // Mail's HTML, cleaned to what a sandboxed reader may show.
     implementation("org.jsoup:jsoup:1.22.2")
     // Each account's sign-in in the system keyring: Secret Service (Linux), Keychain (Mac), Credential Manager (Windows).
@@ -66,7 +87,37 @@ dependencies {
     implementation("com.twelvemonkeys.imageio:imageio-jpeg:3.15.3")
     // Finding (and, with its install's launcher, starting) the Fornax4j server this user's apps share: Fornax4j's own
     // client of its discovery file and its proof, SharedServer. No dependencies of its own. Built for Java 22.
-    implementation("org.fornax4j:fornax-api:0.4.11")
+    implementation("org.fornax4j:fornax-api:0.4.12")
+    // AI over the mail (#714): Embabel's agent platform, and Dice, which finds what a thread's messages say (its
+    // propositions). Loaded in the background once the window's first pages are out (ai/Ai.kt); models only through Mail's
+    // own client (ai/MailChatModel.kt). What they bring that Mail never loads is left out: aiLeftOut, below.
+    // rag-core: Dice's chunks (Chunk) are its, and Dice's POM has it provided. rag-graph, below.
+    for (ai in listOf("com.embabel.agent:embabel-agent-starter:1.5.6", "com.embabel.agent:embabel-agent-rag-core:1.5.6", "com.embabel.dice:dice:0.5.0")) {
+        implementation(ai) {
+            for (left in aiLeftOut) {
+                val (group, module) = left.split(":").let { it[0] to it.getOrNull(1) }
+                if (module == null) exclude(group = group) else exclude(group = group, module = module)
+            }
+        }
+    }
+    // rag-graph (#413): passages of the mail in a graph of their own, on Drivine and SQLite as the store is (ai/Passages.kt).
+    // A snapshot of 0.6.0, pinned to one build by its timestamp: 0.5.0, its newest release, has no SQLite. Moves to 0.6.0
+    // when embabel-agent-rag-graph#92 ships.
+    // Its Drivine comes as drivine4j's Spring Boot starter, which brings Drivine's own Spring autoconfiguration (that Embabel's
+    // context would pick up), Spring transactions and its code generator, none used by rag-graph's classes: left out, for
+    // drivine4j itself, above (this build of rag-graph names 12.2.0).
+    implementation("com.embabel.agent:embabel-agent-rag-graph:0.6.0-20261226.221552-26") {
+        exclude(group = "org.drivine", module = "drivine4j-spring-boot-starter")
+        exclude(group = "org.testcontainers")
+        for (left in aiLeftOut + otherDatabaseStacks - aiNeeds) {
+            val (group, module) = left.split(":").let { it[0] to it.getOrNull(1) }
+            if (module == null) exclude(group = group) else exclude(group = group, module = module)
+        }
+    }
+    constraints {
+        // rag-graph's own, which it asks for at Embabel 1.5.3: at the version of the rest of Embabel here.
+        implementation("com.embabel.agent:embabel-agent-rag-pipeline:1.5.6")
+    }
     runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
     testImplementation(kotlin("test-junit5"))
     // An IMAP server inside the tests: never a real mailbox. Its own copy of Angus is left out (angus-mail has the same classes).
@@ -102,7 +153,8 @@ val checkRuntimeClasspath by tasks.registering {
     // so it works with the configuration cache.
     val root = configurations.runtimeClasspath.flatMap { it.incoming.resolutionResult.rootComponent }
     val banned = testOnlyGroups.toSet()
-    val stacks = otherDatabaseStacks.toSet()
+    // Reactor is Spring AI's too (ChatModel.stream gives a Flux), which Mail's AI loads (#714): no longer the Neo4j driver's alone.
+    val stacks = (otherDatabaseStacks - aiNeeds).toSet()
     inputs.files(configurations.runtimeClasspath)
     doLast {
         val seen = mutableSetOf<ResolvedComponentResult>()
@@ -323,6 +375,15 @@ if (System.getenv("MAIL_SCALE_BENCH") != null || System.getenv("MAIL_SCALE_BENCH
 application {
     mainClass.set("org.liberationdata.mail.MainKt")
     applicationDefaultJvmArgs = memoryFlags + listOf("--enable-native-access=ALL-UNNAMED", "-Djava.awt.headless=true")
+}
+
+// The expectations of the standing check of how an address field is read (#776, AddressFuzz.kt): rewritten from what the
+// service reads now, after a change to the rule on both sides or to address-fuzz.json. docs/ARCHITECTURE.md, #776.
+tasks.register<JavaExec>("regenerateAddressFuzz") {
+    description = "Writes src/test/resources/address-fuzz-expected.json from the service's reading of each field."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("org.liberationdata.mail.gmail.AddressFuzzKt")
+    args(file("src/test/resources/address-fuzz-expected.json").path)
 }
 
 tasks.named<JavaExec>("run") {

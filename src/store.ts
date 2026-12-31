@@ -156,14 +156,16 @@ const nextStep = (): string => `${stepIds}-${++steps}`
 
 /**
  * What changed from one state of a thread to another, as Gmail keeps it. Quiet only when it changed within the Inbox:
- * leaving the Inbox clears it here, but Gmail keeps the category, so coming back (Undo of Archive) sends none. Out of
+ * leaving the Inbox clears it here, but Gmail keeps the category, so coming back in Quiet (Undo of Archive) sends none;
+ * or coming back to the Inbox with none (Move to Inbox, #803), when `none` goes, whatever this window knew of the
+ * category, else Gmail would file it in Quiet again (harmless where there is none: Primary). Out of
  * the Trash back to Sent or Drafts (Undo) counts as Archive: out of the Trash with no Inbox. An Undo's difference is
  * only what this window shows, and isn't sent: the service goes by the step ([StepOf]).
  */
 export function diff(from: Thread, to: Thread): Change {
   const kept = to.mailbox === 'inbox' || to.mailbox === 'archive' || to.mailbox === 'trash' ? to.mailbox : from.mailbox === 'trash' ? 'archive' : undefined
   const mailbox = to.mailbox !== from.mailbox ? kept : undefined
-  const quiet = from.mailbox === 'inbox' && to.mailbox === 'inbox' && (to.quiet ?? null) !== (from.quiet ?? null) ? (to.quiet ?? 'none') : undefined
+  const quiet = to.mailbox !== 'inbox' ? undefined : from.mailbox !== 'inbox' ? (to.quiet ? undefined : 'none') : (to.quiet ?? null) !== (from.quiet ?? null) ? (to.quiet ?? 'none') : undefined
   return {
     ...(to.unread !== from.unread ? { unread: to.unread } : {}),
     ...(to.flagged !== from.flagged ? { flagged: to.flagged } : {}),
@@ -255,8 +257,8 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
           known.set(id, asking())
         }
         // Each settled thread is loaded again, as Gmail now holds it: a change that failed part-way (out of the Trash,
-        // then not into the Inbox), or one Gmail made differently (an archived Promotions thread back to the Inbox
-        // lands in Quiet), whose event the window may have passed over while the thread was still `touched`.
+        // then not into the Inbox), or one Gmail made differently (a thread it files in Quiet again, by a category the
+        // window hadn't heard of), whose event the window may have passed over while the thread was still `touched`.
         if (settled.length > 0) reload?.(settled)
       })
     for (const id of ids) inFlight.set(id, done)
@@ -523,7 +525,46 @@ export const markRead = (id: string) => {
   save(unread.map(t => ({ from: t, to: { ...t, unread: false } })))
 }
 
-export const backToInbox = (ids: readonly string[]) => change('Move to Inbox', ids, t => ({ ...t, quiet: undefined }))
+/**
+ * Whether Move to Inbox can put [t] in the Inbox (#803): from Quiet (its reason gone), the Archive or the Trash, which
+ * every service moves back, out of any Gmail category too. Not from Sent or Drafts, which IMAP and Microsoft leave
+ * where they are, nor the Inbox.
+ */
+export const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 'archive' || t.mailbox === 'trash'
+
+/**
+ * Whether Archive can take [t] (#806): from the Inbox, Quiet or the Trash. Sent mail and drafts stay where they are, at
+ * every service.
+ */
+export const canArchive = (t: Thread) => t.mailbox === 'inbox' || t.mailbox === 'trash'
+
+/** Whether Move to Trash can take [t]: from anywhere else, Sent and Drafts too. */
+export const canTrash = (t: Thread) => t.mailbox !== 'trash'
+
+/**
+ * The threads of row [t] that an action can take, by its [can] ([canBackIn], [canArchive], [canTrash]): it is offered
+ * when there are any, and moves only those. The row is where its newest thread is, which may be a sent one (on IMAP a
+ * reply sent last), its conversation's older threads elsewhere.
+ */
+export const rowThreadsThat = (t: Thread, can: (t: Thread) => boolean): readonly string[] =>
+  t.members ? t.members.filter(id => { const x = threadById(id); return Boolean(x && can(x)) }) : can(t) ? [t.id] : []
+
+/**
+ * Move to Inbox, out of Quiet, the Archive or the Trash (#803): in the Inbox, and out of any Gmail category that would
+ * file it in Quiet. For threads that [canBackIn].
+ */
+export const backToInbox = (ids: readonly string[]) =>
+  change('Move to Inbox', ids, t => ({ ...t, mailbox: 'inbox', quiet: undefined }))
+
+/** Files each thread in Quiet, or out of it, as [quiet] says: by the person's rules (the made-up mail's in quietRules.tsx; real mail's until the service sends it so), not a step to undo. */
+export const sortQuiet = (quiet: (t: Thread) => Thread['quiet']) => {
+  const threads = state.threads.map(t => {
+    const q = quiet(t)
+    return q === t.quiet ? t : { ...t, quiet: q }
+  })
+  // Nothing moved, no one is told: it is sorted again on each change.
+  if (threads.some((t, i) => t !== state.threads[i])) set({ ...state, threads })
+}
 
 /** The sidebar place a thread is shown in: Quiet for quiet mail in the Inbox, else its mailbox. */
 export const placeOf = (t: Thread): ViewId => (t.quiet && t.mailbox === 'inbox' ? 'quiet' : t.mailbox)
@@ -554,7 +595,7 @@ export const conversationOf = (t: Thread): string => t.conversation ?? t.id
 
 /**
  * [rows] (thread ids, or the ids of rows standing for a conversation) as the loaded threads they reach: every thread in
- * the same conversation as one named, in every account. What reading a row marks read; an action changes `rowThreads`.
+ * the same conversation as one named, in every account. What reading a row marks read; an action stays within `rowThreads`.
  */
 export function withConversations(rows: readonly string[], threads: readonly Thread[] = state.threads): string[] {
   const wanted = new Set(rows)
@@ -642,7 +683,7 @@ export function conversationById(id: string | null, account: string | null = nul
 export function readerThread(row: Thread | undefined, account: string | null, threads: readonly Thread[] = state.threads): Thread | undefined {
   const c = row && conversationById(row.id, account, threads)
   // Read as the whole conversation, acted on as the row: its threads in this list (`members`), not copies elsewhere.
-  return c && row && { ...c, mailbox: row.mailbox, also: row.also, quiet: row.quiet, unread: row.unread, flagged: row.flagged, members: row.members ?? [row.id] }
+  return c && row && { ...c, mailbox: row.mailbox, also: row.also, quiet: row.quiet, quietFrom: row.quietFrom, unread: row.unread, flagged: row.flagged, members: row.members ?? [row.id] }
 }
 
 /**
@@ -685,7 +726,7 @@ export const accountHolding = (id: string): string | undefined => threadHolding(
  */
 export const threadsShowing = (t: Thread): string[] => [...new Set(t.messages.map(m => threadHolding(m.id)?.id ?? t.id))]
 
-/** The threads an action on row [t] changes: those it stands for in its list, or itself. */
+/** The threads row [t] stands for in its list, or itself: what Flag and read change. A move takes those it can ([rowThreadsThat]). */
 export const rowThreads = (t: Thread): readonly string[] => t.members ?? [t.id]
 
 /** How many threads [rows] stand for: a place's total from the service counts threads, not rows. */

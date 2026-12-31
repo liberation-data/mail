@@ -147,11 +147,15 @@ describe('appHandler', () => {
       expect(fetcher.mock.calls[n][0]).toBe('http://127.0.0.1:6123/api/models/install')
       expect(fetcher.mock.calls[n][1].headers['x-mail-secret']).toBe('the-secret')
     }
+    // Restarting Fornax4j to use the one installed, once the person said yes (#752): the same.
+    expect((await handle(new Request(`${ORIGIN}/api/models/restart`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[9][0]).toBe('http://127.0.0.1:6123/api/models/restart')
+    expect(fetcher.mock.calls[9][1].headers['x-mail-secret']).toBe('the-secret')
     // Any other write is refused here, before the service.
-    for (const [path, method] of [['/api/models/install', 'PUT'], ['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST'], ['/api/models/download/summary', 'PUT'], ['/api/models/download/a/b', 'POST']]) {
+    for (const [path, method] of [['/api/models/install', 'PUT'], ['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST'], ['/api/models/download/summary', 'PUT'], ['/api/models/download/a/b', 'POST'], ['/api/models/restart', 'DELETE']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(9)
+    expect(fetcher).toHaveBeenCalledTimes(10)
   })
 
   it('passes a file to attach on as it comes, with the secret, and only to the service’s own address for it', async () => {
@@ -201,6 +205,7 @@ describe('appHandler', () => {
       'conversationSummary.tsx': ['/api/threads/x/summary'],
       'drafts.ts': ['/api/drafts/x', '/api/drafts/x'],
       'models.ts': ['/api/models/download/x', '/api/models/download/x'], // the download, and stopping it
+      'revisedList.ts': [null], // revisedList, which puts its list whole
       'sendFiles.ts': [null], // post
       'source.ts': [null], // postJson
     }
@@ -230,6 +235,11 @@ describe('appHandler', () => {
       for (const m of text.matchAll(/\b(?:postJson\(\s*\w+,|post\()\s*/g)) {
         found(m.index, 'POST', new RegExp(`^${PATH}[,)]`).exec(text.slice(m.index + m[0].length))?.[1])
       }
+      for (const m of text.matchAll(/\brevisedList<\w+>\(\s*/g)) {
+        // Its own definition is not a call.
+        if (/function $/.test(text.slice(0, m.index))) continue
+        found(m.index, 'PUT', new RegExp(`^${PATH}[,)]`).exec(text.slice(m.index + m[0].length))?.[1])
+      }
     }
     for (const file of new Set([...Object.keys(unread), ...Object.keys(elsewhere)])) {
       const places = unread[file] ?? []
@@ -238,6 +248,8 @@ describe('appHandler', () => {
     }
     // Among them, one whose fetch isn't called fetcher.
     expect(writes).toContainEqual(['PUT', '/api/contacts/computer'])
+    expect(writes).toContainEqual(['PUT', '/api/smart-mailboxes'])
+    expect(writes).toContainEqual(['PUT', '/api/quiet-rules'])
     expect(writes).toContainEqual(['POST', '/api/conversations/split'])
     expect(writes).toContainEqual(['POST', '/api/conversations/rejoin'])
     expect(writes).toContainEqual(['DELETE', '/api/accounts/x'])
@@ -262,10 +274,14 @@ describe('appHandler', () => {
     expect(fetcher.mock.calls[1][1].headers['x-mail-secret']).toBe('the-secret')
     expect((await handle(new Request(`${ORIGIN}/api/contacts/computer`, { method: 'PUT', body: '{"on":false}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     expect(fetcher.mock.calls[2][1].headers['x-mail-secret']).toBe('the-secret')
-    for (const [path, method] of [['/api/contacts/computer', 'POST'], ['/api/contacts', 'PUT'], ['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/conversations/split', 'PUT'], ['/api/conversations/split/x', 'POST'], ['/api/conversations/rejoin', 'DELETE'], ['/api/conversations/rejoin/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE']]) {
+    expect((await handle(new Request(`${ORIGIN}/api/quiet-rules`, { method: 'PUT', body: '{"rev":0,"rules":[]}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    expect(fetcher.mock.calls[3][1].headers['x-mail-secret']).toBe('the-secret')
+    expect((await handle(new Request(`${ORIGIN}/api/quiet-rules/change`, { method: 'POST', body: '{"rules":[]}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    expect(fetcher.mock.calls[4][1].headers['x-mail-secret']).toBe('the-secret')
+    for (const [path, method] of [['/api/quiet-rules', 'POST'], ['/api/quiet-rules/change', 'PUT'], ['/api/quiet-rules/change/x', 'POST'], ['/api/quiet-rules/x', 'PUT'], ['/api/contacts/computer', 'POST'], ['/api/contacts', 'PUT'], ['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/conversations/split', 'PUT'], ['/api/conversations/split/x', 'POST'], ['/api/conversations/rejoin', 'DELETE'], ['/api/conversations/rejoin/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE'], ['/api/smart-mailboxes', 'POST'], ['/api/smart-mailboxes/x', 'PUT']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(fetcher).toHaveBeenCalledTimes(5)
   })
 
   it('asks for a conversation’s summary with the secret (#12), and changes nothing else of a thread by its id', async () => {

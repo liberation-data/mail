@@ -39,8 +39,8 @@ Center); older guides call it the OAuth consent screen.
 4. **Clients**: one OAuth client, type **Desktop app**, named `Liberation Mail desktop`. It is the client in the
    `MAIL_OAUTH_CLIENT_JSON` repository secret that release builds bundle. Delete any leftover web or test clients.
 5. **Data Access**: add exactly these two scopes, and no other:
-   - `https://www.googleapis.com/auth/gmail.modify`: paste [section 2](#2-scope-justification-gmailmodify)
-   - `https://www.googleapis.com/auth/contacts.readonly`: paste [section 3](#3-scope-justification-contactsreadonly)
+   - `https://www.googleapis.com/auth/gmail.modify`: paste the console text in [section 2](#2-scope-justification-gmailmodify)
+   - `https://www.googleapis.com/auth/contacts.readonly`: paste the console text in [section 3](#3-scope-justification-contactsreadonly)
 
    Check the category the console shows for `contacts.readonly` (expected: sensitive) and note it in the table below.
 6. **Audience**: user type **External**, status **In production** (step 0): verification is for apps in production.
@@ -48,8 +48,8 @@ Center); older guides call it the OAuth consent screen.
    upload it to YouTube as **Unlisted**.
 7. **Pages**: check that both pages load without signing in, name the app exactly as the consent screen does, and that
    the privacy policy has the Limited Use statement and says what [section 7](#7-privacy-policy-what-it-says) lists.
-8. **Verification Center**: submit, with [section 1](#1-app-description) as the description, sections 2 and 3 as the
-   justifications, the video link, and [section 4](#4-data-handling-and-the-security-assessment) where the form asks
+8. **Verification Center**: submit, with [section 1](#1-app-description) as the description, the console texts of sections 2 and 3
+   as the justifications, the video link, and [section 4](#4-data-handling-and-the-security-assessment) where the form asks
    about data handling and the security assessment. Answer Google's emails from the developer contact address; they
    often ask for a changed video or wording. Expect about six weeks for the restricted scope
    ([Google's FAQ](https://support.google.com/cloud/answer/13463817)), and reverification every 12 months.
@@ -122,14 +122,15 @@ Paste into the verification form's "What does your app do?":
 > meeting invitations they write. If the user turns it on for an account, it also reads that account's Google contacts
 > (names, organisations, email addresses and photos, read only) to suggest people as they address a message and to show
 > who wrote to them. If the user turns it on (in Settings › On-device AI, or by continuing with it on at first run), a language model on their own
-> computer summarises a long conversation they open; nothing is sent to a cloud model. It never deletes mail permanently
+> computer summarises long conversations: those from the last 90 days ahead of time, while Fornax4j is running, and older
+> ones when the user opens them; nothing is sent to a cloud model. It never deletes mail permanently
 > (only its own copies of the user's drafts, when they send or discard them) and never changes Gmail settings.
 >
 > Source code: https://github.com/liberation-data/mail (Apache 2.0).
 
 ## 2. Scope justification: gmail.modify
 
-Paste into the justification box for `gmail.modify`:
+The full reasoning for `gmail.modify` (the box takes the console text at the end of this section):
 
 > Liberation Mail is a full mail client: the user reads, writes, sends and organises their Gmail in it, and every change
 > they make in the app is made in Gmail too, so Gmail on the web and on their phone shows the same thing. That needs
@@ -177,7 +178,10 @@ Paste into the justification box for `gmail.modify`:
 >   `users.threads.untrash`. Gmail empties its Trash after 30 days as usual; Mail never deletes a message.
 > - **Quiet** (newsletters and notifications kept out of the Inbox, by Gmail's own tabs): moving a conversation out of
 >   Quiet puts it in Gmail's Primary tab (`users.threads.modify` adding `CATEGORY_PERSONAL` and removing the Promotions,
->   Social, Updates and Forums categories); its Undo puts it back the same way.
+>   Social, Updates and Forums categories), as Move to Inbox from the Archive or the Trash does too; its Undo puts it
+>   back the same way. **Always keep in Inbox…** makes a rule
+>   that does the same for all of a sender's mail in Quiet, and for what comes later; the user is asked first, with how
+>   many conversations that moves. Removing the rule puts back what it moved.
 > - **Move to a new conversation** (splitting a conversation): Gmail's own thread is never changed. Afterwards the actions
 >   above act message by message on the part the user split off, with `users.messages.modify`, `users.messages.trash`
 >   and `users.messages.untrash`, so only the messages the user sees change.
@@ -209,9 +213,16 @@ Paste into the justification box for `gmail.modify`:
 > (`GmailClient.WRITES`), and a test holds it to that list. The list is: `messages.send`; `drafts.create`,
 > `drafts.update`, `drafts.delete` and `drafts.send`; and `modify`, `trash` and `untrash` on threads and messages.
 
+**Console text (at most 1,000 characters):**
+
+> Liberation Mail is an open-source desktop mail client: users read, search, write, send and organise their Gmail in it, and their changes show in Gmail. It needs this scope to read messages and attachments, send mail and invitations, keep the draft being written in Gmail Drafts, and mark read, star, archive, move between tabs, trash and untrash. Mail is kept on the user's computer; we run no server. If turned on (off by default), a model on that computer summarises long conversations. Senders' domains are looked up in DNS for logos (can be turned off); Gravatar and DuckDuckGo are asked for pictures only if turned on. Narrower scopes don't work: gmail.readonly can't send or change mail; gmail.send can't read; gmail.compose can't read the mailbox; gmail.labels can't label messages; gmail.metadata has no bodies. Even combined, they can't change a message's labels or trash it. We don't ask for mail.google.com: Mail permanently deletes only its own copies of drafts.
+
+974 characters. Paste this into the console's box. The long text above is the full reasoning, for the reviewer's follow-up
+questions.
+
 ## 3. Scope justification: contacts.readonly
 
-Paste into the justification box for `contacts.readonly`:
+The full reasoning for `contacts.readonly` (the box takes the console text at the end of this section):
 
 > When the user addresses a message, Liberation Mail suggests people as they type. For a Gmail account it can also suggest
 > the people in that account's Google contacts, which the user turns on per account (Settings › Accounts › Suggest people
@@ -234,6 +245,13 @@ Paste into the justification box for `contacts.readonly`:
 >
 > The contacts are kept on the user's computer, with their mail, and nowhere else. Turning the switch off deletes that
 > copy; signing out deletes it and revokes the app's access.
+
+**Console text (at most 1,000 characters):**
+
+> Liberation Mail is an open-source desktop mail client. If the user turns on "Suggest people from this account's contacts" (Settings > Accounts, off by default), Mail asks for this scope and reads the contacts they saved. It uses them to suggest people as the user addresses a message, to find people in search, to show their photo beside their mail, and to show on their card the name the user gave them. Mail works fully without it. It calls one method, people.connections.list, for names, organisations, email addresses and photos only: no phone numbers, addresses or notes. It never changes a contact. Contacts are kept only on the user's own computer; we run no server. Turning the setting off deletes the copy; signing out also revokes access. Narrower scopes don't work: contacts.other.readonly covers only people Google adds automatically, and directory.readonly only an organisation's directory, not the contacts the user saved.
+
+936 characters. Paste this into the console's box. The long text above is the full reasoning, for the reviewer's follow-up
+questions.
 
 ## 4. Data handling and the security assessment
 
@@ -267,14 +285,14 @@ Paste where the verification form asks how the app stores, transmits and protect
 >   revokes the refresh token at Google (`oauth2.googleapis.com/revoke`).
 > - **AI on the user's computer**: one feature uses a language model, **Summarise long conversations** (Settings ›
 >   On-device AI; off until the user turns it on there, or presses Continue on the first-run screen, which shows it switched
->   on when this computer can run the model, with the description "Runs a model on this computer while
->   Fornax4j is running: recent conversations ahead of time, older ones when you open them. Your mail isn’t sent
->   anywhere. Turning it off deletes the summaries."). The model (by default `gemma4-e4b-q4`) runs in Fornax4j, an open-source model runtime on
+>   on when this computer can run the model; with the description "Recent conversations are summarised
+>   ahead of time, and older ones when you open them. Turning it off deletes the summaries.", on a page that says
+>   "Mail’s AI runs on this computer, and your mail isn’t sent anywhere to be read."). The model (by default `gemma4-e4b-q4`) runs in Fornax4j, an open-source model runtime on
 >   the same computer; Mail finds it through the file Fornax4j writes for this user and talks to it
 >   only on the loopback address (`127.0.0.1`), never through a proxy, after it has proved it holds that file's token.
 >   For a conversation of at least three messages and 400 words of their own (not in Quiet, Spam or Trash), when the
->   user opens it, or before that when it is from the last 90 days, Mail sends that model, for each message: the sender's name (or address, or "you"), its date, and its own new
->   text without the parts it quotes. The summary is kept on the computer with the mail, named with the model that wrote
+>   user opens it, or before that when it is from the last 90 days, Mail sends that model, for each message: the sender's name (or address, or "you"), whom it was sent to (the same way), its date, and its own words
+>   (what it quotes from earlier messages in the conversation, and its signature, are left out), and the names the user's mail calls the user by. The summary is kept on the computer with the mail, each sentence with the words of the emails it rests on, and for a long conversation the words picked from its emails, named with the model that wrote
 >   it, and deleted when the feature is turned off or the account is signed out. Nothing is sent to a cloud model: Mail
 >   has no cloud model and no setting for one. Mail uses the model as it is, to answer the user; it trains nothing.
 >   Downloading the model (from Settings › On-device AI, or by Continue on the first-run screen, which says so) is done by Fornax4j and sends nothing of the user's mail.
@@ -342,7 +360,7 @@ From the [Google API Services User Data Policy](https://developers.google.com/te
 
 | Rule | Mail |
 |---|---|
-| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail, sending invitations, and (if the user turns it on, or continues with it on at first run) summarising a long conversation they open; nothing else. |
+| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail, sending invitations, and (if the user turns it on, or continues with it on at first run) summarising long conversations, those from the last 90 days ahead of time and older ones when opened; nothing else. |
 | Transfer it only to provide those features, with the user's consent, for security, to comply with law, or in a merger with prior consent | Only for senders' pictures. By default, sender domains are looked up in DNS for verified logos (Look up sender pictures turns it off). Only with the user's opt-in: once they turn on Ask Gravatar and DuckDuckGo for pictures (off by default), Gravatar gets the SHA-256 hash of a sender's address and DuckDuckGo a sender's domain, to show that sender's picture. No other transfer, and none to us: there is no server. |
 | No humans read it, but with the user's explicit consent for specific messages, for security, to comply with law, or aggregated and anonymised for internal operations | No one at Liberation Data can see it: none of it is ever sent to us. |
 | No ads, no sale, no data brokers, no credit or lending decisions | None. |
@@ -356,7 +374,8 @@ Reviewers install the latest release of Liberation Mail from https://github.com/
 with a Google account of their own: the installers carry the submitted client (0.1.6 or later; GitHub's "Latest" is
 never a pre-release). Contacts: Settings › Accounts › Suggest people from this account's contacts. Summaries: with
 Fornax4j (https://fornax4j.org/) running on the computer, Settings › On-device AI › download the model and turn on Summarise long
-conversations, and open a conversation of three or more messages.
+conversations, and open a conversation of three or more messages and at least 400 words of
+their own.
 
 ## 6. Demo video
 
@@ -365,12 +384,15 @@ See [GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md).
 ## 7. Privacy policy: what it says
 
 The policy at https://liberation-data.com/mail/privacy/ (`src/pages/mail/privacy.astro` in the site's repository) was
-updated for Mail 0.1.6 on 30 December 2026 (liberation-data.github.io#59) and checked against the code on `main`:
+updated for Mail 0.1.6 on 30 December 2026 (liberation-data.github.io#59), and again on 31 December 2026 for summaries
+written ahead of time (#788), and checked against the code on `main`:
 
-- **AI**: if you turn on Summarise long conversations (Settings › On-device AI; off to begin with), a long conversation
-  you open goes, as each message's sender name, date and its own words (what it quotes from earlier messages in the
-  conversation, and its signature, are left out), to a model on the same computer through Fornax4j; the summary stays
-  on the computer, goes to no cloud model, trains no model, and is deleted when the setting is turned off.
+- **AI**: if you turn on Summarise long conversations (Settings › On-device AI; off to begin with), long conversations
+  go, as each message's sender name, date and its own words (what it quotes from earlier messages in the
+  conversation, and its signature, are left out), to a model on the same computer through Fornax4j: those from the last
+  90 days ahead of time, while Fornax4j is running, and older ones when you open them. The summary stays on the
+  computer, goes to no cloud model, trains no model, and is deleted when the setting is turned off. Mail's other AI
+  features come later, off until turned on.
 - **Everything stays on your computer** and the data folder include summaries.
 - **How Liberation Mail uses your Gmail data**: showing, searching, sending and organising your own mail, sending
   meeting invitations you make and counting the guests' replies, and, if turned on, summarising long conversations.

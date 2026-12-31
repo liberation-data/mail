@@ -1,5 +1,6 @@
 package org.liberationdata.mail.contacts
 
+import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.imap.SmtpAddress
 import org.liberationdata.mail.store.Changes
@@ -12,7 +13,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The people in the mail itself: those it was written to (To and Cc of what was sent), and those it came from. Not who is
- * only in Quiet or Spam, nor what no one reads ([Automated]), unless they were written to.
+ * only in Quiet or Spam, nor what no one reads ([Automated]), unless they were written to. Who a rule keeps in the Inbox
+ * ([MailStore.sendersKept]) is not only in Quiet.
  *
  * An account's people are read once, from those the store keeps counted by address as mail is stored
  * ([MailStore.correspondents], #360; before a store from an older Mail has them, from every message, which took 9 s at
@@ -29,7 +31,7 @@ class MailContacts(
     @Volatile private var joined: Pair<List<List<Named>>, List<Contact>>? = null
 
     private val listening = store.changes.listen { kind, threads ->
-        if (kind == Changes.Kind.MAIL) for (t in threads) Ids.accountOf(t)?.let(mailboxes::get)?.changed(t)
+        if (kind == Changes.Kind.MAIL || kind == Changes.Kind.PEOPLE) for (t in threads) Ids.accountOf(t)?.let(mailboxes::get)?.changed(t)
     }
 
     override fun close() = listening.close()
@@ -134,7 +136,11 @@ class MailContacts(
         private fun newPeople(): List<Named> {
             val messages = since.values.flatten()
             if (messages.isEmpty()) return emptyList()
-            val heard = messages.mapNotNull { m -> m.fromEmail?.let { Heard(it, m.fromName, m.labelIds.orEmpty(), 1, m.at ?: 0) } }
+            val kept = store.sendersKept()
+            val heard = messages.mapNotNull { m ->
+                val labels = m.labelIds.orEmpty()
+                m.fromEmail?.let { Heard(it, m.fromName, People.labelsHeard(it, labels, kept), 1, m.at ?: 0) }
+            }
             val sent = messages.filter { MailStore.isSent(it.labelIds.orEmpty()) }.flatMap { m ->
                 val given = MailStore.givenNames(m.toEmails.orEmpty(), m.toNames.orEmpty(), m.ccEmails.orEmpty(), m.ccNames.orEmpty())
                 (m.toEmails.orEmpty() + m.ccEmails.orEmpty()).distinct().map { WrittenTo(it, null, 1, m.at ?: 0, given[it]) }
@@ -153,7 +159,7 @@ class MailContacts(
         fun contactsOf(heard: List<Heard>, written: List<WrittenTo>): List<Named> {
             val from = heard.filter { People.heardCounts(it.labels) }.groupBy { it.email }
             val to = written.groupBy { it.email }
-            return (from.keys + to.keys).filter { (it in to || !Automated.address(it)) && usable(it) }.map { email ->
+            return (from.keys + to.keys).filter { (it in to || !Automated.address(it)) && Addresses.sendable(it) }.map { email ->
                 val h = from[email].orEmpty()
                 val w = to[email].orEmpty()
                 // As they sign themselves, the latest first; else as the mail sent to them last named them; else as anyone did.

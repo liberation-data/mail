@@ -110,18 +110,34 @@ fun SendRequest.recipients(): Recipients =
     addressed().also { if (it.to.isEmpty() && it.cc.isEmpty() && it.bcc.isEmpty()) throw SendRefusedException("Add someone to send this to, in To, Cc or Bcc.") }
 
 /**
+ * Refuses, in words, the first of [emails] that can't go into a header as it is ([Addresses.whole]): a control character
+ * pasted raw (NUL, U+0085), or half of a letter (#776). After [recipients], so a misread one is said as misread.
+ */
+fun unsendable(emails: List<String>) {
+    emails.firstOrNull { !Addresses.whole(it) }?.let {
+        throw SendRefusedException("The address ${it.filterNot(Char::isISOControl)} has a character Mail can't send, so nothing was sent. Type it again.")
+    }
+}
+
+/**
  * The To, Cc and Bcc of [this], each address checked as [recipients] checks them, perhaps no one: for an invitation,
  * whose guests are its To, and which says in its own words that it has no one to invite. [toNamed] is what the refusal
  * calls the To field: "Guests" for an invitation, which has no To (#245).
  */
 fun SendRequest.addressed(toNamed: String = "To"): Recipients {
+    fun misread(which: String, email: String): Nothing =
+        throw SendRefusedException("$which has an address whose letters Mail read wrongly, so nothing was sent: ${email.filterNot(Char::isISOControl)}. Type it again, or open the message it is from and reply once more.")
     fun read(field: String, which: String): List<Address> = try {
         Addresses.parse(field)
     } catch (e: IllegalArgumentException) {
-        throw SendRefusedException("$which has something that isn't an email address: ${e.message?.substringAfter(": ")}")
+        val entry = e.message?.substringAfter(": ")
+        // Misread letters may hold a mark that doesn't show (a soft hyphen, of the byte 0xAD), which makes it no address (#776): said as misread, as it is.
+        entry?.let { Headers.mailbox(it, copied = true) }?.takeIf { Misread.looksSo(it.email) }?.let { misread(which, it.email) }
+        entry?.let(Addresses::whyNot)?.let { throw SendRefusedException("$which has an address Mail can't send to, so nothing was sent: “$entry” $it") }
+        throw SendRefusedException("$which has something that isn't an email address: $entry")
     }.onEach {
         // From mail stored before its letters were read right (#599), or a draft or suggestion made from it.
-        if (Misread.looksSo(it.email)) throw SendRefusedException("$which has an address whose letters Mail read wrongly, so nothing was sent: ${it.email.filterNot(Char::isISOControl)}. Type it again, or open the message it is from and reply once more.")
+        if (Misread.looksSo(it.email)) misread(which, it.email)
     }
     return Recipients(read(to, toNamed), cc?.let { read(it, "Cc") }.orEmpty(), bcc?.let { read(it, "Bcc") }.orEmpty())
 }
@@ -253,6 +269,7 @@ class GmailOutbox(
         val started = System.nanoTime()
         val acct = store.account(account) ?: throw SendRefusedException("This account isn't set up yet.")
         val recipients = request.recipients()
+        unsendable(listOf(request.fromAddress ?: acct.email) + recipients.everyone.map { it.email })
         val files = filesOf(request.attachments)
         val total = files.sumOf { it.size }
         if (total > FILE_LIMIT) throw SendRefusedException("The files are ${megabytes(total)} together, and Gmail takes ${megabytes(FILE_LIMIT)} at most, so nothing was sent. Remove one, or send it another way.")

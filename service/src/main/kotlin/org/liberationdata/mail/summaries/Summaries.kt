@@ -1,5 +1,7 @@
 package org.liberationdata.mail.summaries
 
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.accounts.Preferences
 import org.liberationdata.mail.models.AtPriority
 import org.liberationdata.mail.models.Models
@@ -22,8 +24,8 @@ import org.liberationdata.mail.sync.ContentFetcher
 /** A conversation's summary, as GET /api/threads/<id>/summary gives it: null with none to show, and whether one is being written now. [due]: one would be, if it were asked for, as one only being prepared is. [id] is what a `summaries` event names it by. */
 data class SummaryView(val id: String, val summary: SummaryShown?, val writing: Boolean, val due: Boolean)
 
-/** A summary to show: plain text, the [model] that wrote it by name, when, from how many messages, and how many came since. */
-data class SummaryShown(val text: String, val model: String, val writtenAt: Long, val messages: Int, val newer: Int)
+/** A summary to show: plain text, its [sentences] with the words each rests on (#736), the [model] that wrote it by name, when, from how many messages, and how many came since. */
+data class SummaryShown(val text: String, val sentences: List<Sentence>, val model: String, val writtenAt: Long, val messages: Int, val newer: Int)
 
 /**
  * Summaries of long conversations by a local model (#12). One is written when the reader asks for it ([ask]: a conversation
@@ -34,7 +36,7 @@ data class SummaryShown(val text: String, val model: String, val writtenAt: Long
  *
  * A conversation is long with [MESSAGES] messages and [WORDS] words of their own ([OwnWords]); not one in Quiet, Spam or
  * the Trash, and drafts don't count. The summary is kept ([SummaryNode]). When it is asked for again and messages came
- * since, they are added to its notes if the whole is more than one call; else, and in any case, the whole is read again when a message it covers is gone, when an older one turned up,
+ * since, what was picked from the ones before stands for them if the whole is more than one call; else, and in any case, the whole is read again when a message it covers is gone, when an older one turned up,
  * after [UPDATES] times, and when the person asks.
  */
 class Summaries(
@@ -45,6 +47,8 @@ class Summaries(
     private val preferences: Preferences,
     private val log: (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Who reads the mail of the accounts shown, whose addresses are those given (#783): none of their names by default. */
+    private val readers: (shown: Set<String>, mine: Set<String>) -> Reader = { _, mine -> Reader(mine) },
 ) {
     /** What [prepare] did about a conversation. */
     enum class Prepared {
@@ -67,8 +71,8 @@ class Summaries(
         fun same(o: Want) = node.id == o.node.id && run == o.run && read == o.read && node.covers == o.node.covers && node.updates == o.node.updates
     }
 
-    /** What is asked about: [messages] of [thread]'s conversation, oldest first, and the [id] their summary is kept by. */
-    private class Asked(val thread: ThreadNode, val id: String, val messages: List<MessageNode>)
+    /** What is asked about: [messages] of [thread]'s conversation, oldest first, and the [id] their summary is kept by; [shown]: the accounts it is read in. */
+    private class Asked(val thread: ThreadNode, val id: String, val messages: List<MessageNode>, val shown: Set<String>)
 
     private val lock = Any()
     /** The one asked for last and not begun, and the one being written, kept while the server is busy. */
@@ -166,16 +170,23 @@ class Summaries(
     private fun view(asked: Asked, due: Boolean = false): SummaryView {
         // Before the summary is read: one kept in between would be neither there nor being written.
         val writing = synchronized(lock) { listOfNotNull(waiting, current).any { !it.ahead && it.node.id == asked.id && it.run == run } }
-        return SummaryView(asked.id, kept(asked)?.let { SummaryShown(it.node.text, it.node.modelTitle ?: it.node.model, it.node.writtenAt, it.node.covers.size, it.newer.size) }, writing, due && !writing)
+        return SummaryView(asked.id, kept(asked)?.let { SummaryShown(it.node.text, sentences(it.node), RoleModels.nameOf(it.node.model, it.node.modelTitle) ?: it.node.model, it.node.writtenAt, it.node.covers.size, it.newer.size) }, writing, due && !writing)
     }
 
     /** The one being prepared now, if it is [asked]'s, from these very messages. Call with [lock]. */
     private fun preparing(asked: Asked): Want? =
         current?.takeIf { it.ahead && it.run == run && it.node.id == asked.id && it.node.covers == asked.messages.map(::keyOf) }
 
+    /**
+     * The messages of [thread]'s conversation a summary would be written from, in their own words ([OwnWords]), oldest
+     * first: none where it wouldn't be (summaries off, Quiet, Spam, the Trash). For Mail's AI ([org.liberationdata.mail.ai.Ai]).
+     */
+    fun ownMessages(thread: ThreadNode, shown: Set<String>, mine: Set<String>, only: String? = null): List<OwnMessage> =
+        asked(thread, shown, only).messages.takeIf { it.isNotEmpty() }?.let { texts(it, mine) }.orEmpty()
+
     /** The messages read are each there once, however many accounts and folders hold them. A summary of one account's part of a conversation is kept beside the whole's. */
     private fun asked(thread: ThreadNode, shown: Set<String>, only: String?): Asked {
-        if (!preferences.get().wantsSummaries() || thread.quiet != null || thread.mailbox == "trash" || thread.mailbox == "spam") return Asked(thread, thread.conversationOf, emptyList())
+        if (!preferences.get().wantsSummaries() || thread.quiet != null || thread.mailbox == "trash" || thread.mailbox == "spam") return Asked(thread, thread.conversationOf, emptyList(), shown)
         val all = store.threadsById(store.conversationThreads(thread.id)).filter { it.account in shown }
         val threads = if (only == null) all else all.filter { it.account == only }
         val messages = store.messagesOf(threads.map { it.id })
@@ -183,7 +194,7 @@ class Summaries(
             .sortedWith(compareBy({ it.at ?: 0L }, { it.id }))
             // Of several copies, one whose body is here: opening the conversation has only the copy it shows fetched.
             .groupBy(::keyOf).values.map { copies -> copies.firstOrNull { it.bodyFetched == true } ?: copies.first() }
-        return Asked(thread, if (threads.size == all.size) thread.conversationOf else "$only|${thread.conversationOf}", messages)
+        return Asked(thread, if (threads.size == all.size) thread.conversationOf else "$only|${thread.conversationOf}", messages, shown)
     }
 
     /** A summary that can be shown, and the messages that came after it. */
@@ -214,20 +225,20 @@ class Summaries(
         if (!again && synchronized(lock) { settled[asked.id] == read }) return null
         val node = SummaryNode(
             id = asked.id, conversation = thread.conversationOf, account = thread.account, threadId = thread.id, accounts = messages.map { it.account }.distinct(),
-            covers = covers, coversTo = messages.last().at ?: 0, text = "", notes = "", model = "", writtenAt = 0, writtenWith = writtenWith(),
+            covers = covers, coversTo = messages.last().at ?: 0, text = "", model = "", writtenAt = 0, writtenWith = writtenWith(),
         )
         if (kept != null && !again && kept.node.updates < UPDATES && kept.newer.all { (it.at ?: 0) >= kept.node.coversTo }) {
             val newer = kept.newer.mapTo(HashSet(), ::keyOf)
             val added = texts.filter { it.key in newer && it.text.isNotEmpty() }
             if (added.isEmpty()) {
                 // They say nothing (a file alone, say): the summary stands for them too.
-                store.saveSummary(node.copy(text = kept.node.text, notes = kept.node.notes, model = kept.node.model, modelTitle = kept.node.modelTitle, writtenAt = kept.node.writtenAt, updates = kept.node.updates)) { wanted(started) }
+                store.saveSummary(node.copy(text = kept.node.text, sentences = kept.node.sentences, notes = kept.node.notes, model = kept.node.model, modelTitle = kept.node.modelTitle, writtenAt = kept.node.writtenAt, updates = kept.node.updates)) { wanted(started) }
                 return null
             }
-            if (!Summariser.oneCall(texts)) return Want(node.copy(updates = kept.node.updates + 1), Summariser(kept.node.notes, added, language = Language.of(texts.map { it.text })), started, read)
+            if (!Summariser.oneCall(texts)) return Want(node.copy(updates = kept.node.updates + 1), Summariser(kept.node.notes, texts, reader = readerIn(asked, mine)), started, read)
         }
         if (texts.sumOf { OwnWords.count(it.text) } < WORDS) return null
-        return Want(node, Summariser(null, texts.filter { it.text.isNotEmpty() }), started, read)
+        return Want(node, Summariser(null, texts, reader = readerIn(asked, mine)), started, read)
     }
 
     private fun texts(messages: List<MessageNode>, mine: Set<String>): List<OwnMessage> {
@@ -241,8 +252,15 @@ class Summaries(
             // Someone who calls themselves "you" goes by their address, as that name is the reader's.
             val name = m.fromName?.trim()?.takeIf { it.isNotEmpty() && !it.equals("you", ignoreCase = true) }
             val from = if (m.fromEmail?.lowercase() in mine) "you" else (name ?: m.fromEmail ?: "someone").take(80)
-            OwnMessage(keyOf(m), from, m.at ?: 0, own.of(body?.text.takeIf { html == null } ?: "", html, answersHeld = m.inReplyTo != null && m.inReplyTo in held).take(ContentFetcher.MAX_TEXT))
+            OwnMessage(keyOf(m), from, m.at ?: 0, own.of(body?.text.takeIf { html == null } ?: "", html, answersHeld = m.inReplyTo != null && m.inReplyTo in held).take(ContentFetcher.MAX_TEXT), to(m, mine))
         }
+    }
+
+    /** The reader's names that [asked]'s messages mean no one else by ([Reader.namesIn]). */
+    private fun readerIn(asked: Asked, mine: Set<String>): List<String> {
+        val others = asked.messages.flatMap { m -> listOf(m.fromEmail to m.fromName) + people(m.toEmails, m.toNames) + people(m.ccEmails, m.ccNames) }
+            .filter { (email, name) -> email?.lowercase() !in mine && !name.isNullOrBlank() }.map { it.second!! }
+        return readers(asked.shown, mine).namesIn(others)
     }
 
     private fun ready(): Boolean = models.status().let { s ->
@@ -293,7 +311,7 @@ class Summaries(
         try {
             val at = AtPriority(models) { if (want.ahead) Priority.BACKGROUND else Priority.INTERACTIVE }
             val done = want.summariser.write(at) { wanted(want) && !(want.ahead && synchronized(lock) { waiting != null }) } ?: return ended(madeWay = true)
-            val node = want.node.copy(text = done.text, notes = done.notes, model = done.model.id, modelTitle = done.model.title, writtenAt = clock())
+            val node = want.node.copy(text = done.text, sentences = json.writeValueAsString(done.sentences), notes = done.notes, model = done.model.id, modelTitle = done.model.title, writtenAt = clock())
             if (store.saveSummary(node) { wanted(want.run) }) {
                 synchronized(lock) { settled.remove(node.id) }
                 log("Summarised a conversation: ${node.covers.size} messages, ${want.summariser.calls} calls, the last run ${(clock() - begun) / 1000} s")
@@ -356,6 +374,36 @@ class Summaries(
         private const val REMEMBERED = 500
         /** Before the id in [settled] of one that failed or took too long as it was prepared: it isn't prepared again, but that doesn't count against it when it is asked for. */
         private const val PREPARING = "preparing "
+
+        private const val MOST_NAMED = 6
+
+        /** A message's To and Cc as [OwnMessage.to] has them: the reader as "you", someone else by name, else by address; null with neither. */
+        internal fun to(m: MessageNode, mine: Set<String>): String? {
+            fun named(emails: List<String>?, names: List<String>?) = people(emails, names).map { (e, n) ->
+                if (e.lowercase() in mine) "you" else n?.trim()?.takeIf { it.isNotEmpty() && !it.equals("you", ignoreCase = true) }?.take(80) ?: e
+            }
+            val to = shortened(named(m.toEmails, m.toNames))
+            val cc = shortened(named(m.ccEmails, m.ccNames))
+            if (to.isEmpty() && cc.isEmpty()) return null
+            return (to + listOfNotNull(cc.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "cc: "))).joinToString(", ")
+        }
+
+        /** Each of [emails] with its name in [names], where it has one ([MailStore.givenNames]: none where they aren't one for each). */
+        private fun people(emails: List<String>?, names: List<String>?): List<Pair<String, String?>> {
+            val given = MailStore.givenNames(emails.orEmpty(), names.orEmpty(), emptyList(), emptyList())
+            return emails.orEmpty().map { e -> e to given[e] }
+        }
+
+        /** At most [MOST_NAMED] of [names], "you" first among them, and how many more. */
+        private fun shortened(names: List<String>): List<String> {
+            if (names.size <= MOST_NAMED) return names
+            val shown = (names.filter { it == "you" } + names.filter { it != "you" }).take(MOST_NAMED)
+            return shown + "${names.size - shown.size} more"
+        }
+
+        private val json = jacksonObjectMapper()
+
+        private fun sentences(s: SummaryNode): List<Sentence> = s.sentences?.let { runCatching { json.readValue<List<Sentence>>(it) }.getOrNull() }.orEmpty()
 
         /** What a message is covered as ([SummaryNode.covers]). */
         internal fun keyOf(m: MessageNode): String = m.messageId ?: m.id

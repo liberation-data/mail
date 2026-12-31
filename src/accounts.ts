@@ -116,6 +116,8 @@ interface Native {
   /** Opens Microsoft's sign-in page in the browser; [again], an account's address, to sign in to it again. */
   readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
   readonly accountsChanged?: () => void
+  /** An account was signed out of, and the page has dropped what it kept of it: the desktop app writes that and drops its cache. */
+  readonly signedOut?: () => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
 
@@ -126,9 +128,27 @@ const keyringListeners = new Set<() => void>()
 const set = (next: AccountsJson) => {
   const opens = known !== null && keyringOpen(next) && !keyringOpen(known)
   known = next
+  for (const a of next.accounts) if (hasSignIn(a)) signedOutOf.delete(a.email.toLowerCase())
   heldWith ??= aliasesIn(next)
   listeners.forEach(l => l())
   if (opens) keyringListeners.forEach(l => l())
+}
+
+/** The addresses of the accounts signed out of from this page, lowercased, until one is signed in to again. */
+const signedOutOf = new Set<string>()
+const signOutListeners = new Set<(address: string) => void>()
+
+/**
+ * Whether [address] is an account signed out of since the page started, and not signed in to again: nothing of it is
+ * kept in the page's storage (a draft's copy, a message of the Outbox), as signing out erases the account's data from
+ * disk, not only from Mail's view.
+ */
+export const isSignedOutOf = (address: string | null | undefined): boolean => !!address && signedOutOf.has(address.toLowerCase())
+
+/** Told the address of each account signed out of, once it is: to drop what is kept of it in the page's storage at once. */
+export function whenSignedOut(listener: (address: string) => void): () => void {
+  signOutListeners.add(listener)
+  return () => void signOutListeners.delete(listener)
 }
 
 /** The accounts as last known: null until the service has answered. */
@@ -280,18 +300,19 @@ export async function signIn(
   return { error: 'The sign-in took too long. Try again.' }
 }
 
-/** A change the service makes: its answer, or an error in words. */
-async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<Response | string> {
+/** Asks the service for a change: its answer, or why not in words ([said]: by status, where the service says it another way). */
+export async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, said: Readonly<Record<number, string>> = {}): Promise<Response | string> {
   try {
+    const text = body === undefined ? undefined : JSON.stringify(body)
     const res = await fetcher(path, {
       method,
-      // A setting saved as the page goes (pagehide) still reaches the service, as a draft does.
-      ...(method === 'PUT' ? { keepalive: true } : {}),
-      ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      // A setting saved as the page goes (pagehide) still reaches the service, as a draft does; a long list can't be sent so.
+      ...(method === 'PUT' && (text?.length ?? 0) < 60_000 ? { keepalive: true } : {}),
+      ...(text === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: text }),
     })
     if (res.ok) return res
-    const said = (await res.json().catch(() => null)) as { error?: string } | null
-    return said?.error ?? `The Mail service said no (HTTP ${res.status}).`
+    const answer = (await res.json().catch(() => null)) as { error?: string } | null
+    return said[res.status] ?? answer?.error ?? `The Mail service said no (HTTP ${res.status}).`
   } catch {
     return 'Mail couldn’t reach its service.'
   }
@@ -343,7 +364,7 @@ export const COMPUTER_CONTACTS_HELP =
   'Mail reads names, organisations, email addresses and photos from this computer’s address books: those GNOME Contacts and Evolution show, your online accounts’ included. They are used in search and on sender cards too. Mail never changes them, and holds them only while it runs. Turning it off forgets them.'
 
 /** A setting as the service keeps it; null from one from before it. Throws when the service is away or starting (the app answers 502 or 503 for it). */
-async function askSetting<T>(path: string): Promise<T | null> {
+export async function askSetting<T>(path: string): Promise<T | null> {
   const res = await fetch(path)
   if (res.ok) return (await res.json()) as T
   if (res.status === 404) return null
@@ -475,6 +496,17 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
   forgetWhereLeft(id)
   forgetFold(id)
+  // What the page keeps of it in its own storage goes now, and none is kept again ([isSignedOutOf]).
+  const address = id.slice(id.indexOf(':') + 1).toLowerCase()
+  signedOutOf.add(address)
+  for (const l of signOutListeners) {
+    try {
+      l(address)
+    } catch {
+      // Storage refused: what is left is dropped at the next start, as its account is gone.
+    }
+  }
+  native()?.signedOut?.()
   forgetSavedPeople()
   dropPhotos()
   await changed(fetcher)

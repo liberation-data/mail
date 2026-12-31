@@ -8,7 +8,7 @@ import type { Change, Failed, StepOf, ViewId } from './store'
 import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
-import { matching } from './search'
+import { aroundMonth, matching } from './search'
 import { plainPreview } from './plainPreview'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
@@ -89,6 +89,8 @@ export interface ThreadJson {
   readonly inSent?: boolean
   readonly inDrafts?: boolean
   readonly quiet: 'newsletter' | 'notification' | null
+  /** Who the message that has it in Quiet is from: only there. */
+  readonly quietFrom?: PersonJson
   readonly unread: boolean
   readonly flagged: boolean
   readonly hasAttachments: boolean
@@ -242,6 +244,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         unread: t.unread,
         flagged: t.flagged,
         quiet: t.quiet ?? undefined,
+        ...(t.quietFrom ? { quietFrom: idOf(t.quietFrom) } : {}),
         ...(also.length ? { also } : {}),
         ...(t.account ? { account: t.account.toLowerCase() } : {}),
         ...(t.conversation && t.conversation !== t.id ? { conversation: t.conversation } : {}),
@@ -297,8 +300,8 @@ export const usePlaceLoaded = (place: ViewId): boolean =>
 export const placeFailed = (place: string): boolean => places[place]?.failed === true
 export const usePlaceFailed = (place: ViewId): boolean => useSyncExternalStore(subscribePlaces, () => placeFailed(place))
 
-async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
-  const res = await fetcher(url)
+async function getJson<T>(fetcher: typeof fetch, url: string, signal?: AbortSignal): Promise<T> {
+  const res = await (signal ? fetcher(url, { signal }) : fetcher(url))
   if (!res.ok) throw new Error(`${url.split('?')[0]}: HTTP ${res.status}`)
   return (await res.json()) as T
 }
@@ -850,16 +853,18 @@ const narrowing = (filters: Filters): string => {
     from: filters.topic.length && from.length > MOST_SENDERS ? '' : from.slice(0, MOST_SENDERS).join(','),
     since: since?.at.toISOString(),
     until: since?.until?.toISOString(),
+    names: since?.names?.join(','),
     unread: filters.unread && '1',
     flagged: filters.flagged && '1',
     kind: filters.has,
+    trash: filters.trash && '1',
   })
     .map(([name, value]) => (value ? `&${name}=${encodeURIComponent(value)}` : ''))
     .join('')
 }
 
-/** Whether there is anything to ask the service for: words, or what narrows a search. */
-export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing(filters) !== ''
+/** Whether there is anything to ask the service for: words, or what narrows a search (the Trash too is only more to look in). */
+export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing({ ...filters, trash: false }) !== ''
 
 /** A page of the service's search: its hits, and where the next page starts (null: no more). */
 export interface SearchPage {
@@ -887,7 +892,7 @@ export async function searchService(
   // More when anything narrows them: an older service ignores it, and the hits are narrowed here after it ranks them.
   const limit = narrowed || filters.from ? 200 : 60
   const asked = asking()
-  const page = after ? `&after=${encodeURIComponent(after)}` : ''
+  const page = `${filters.newest ? '&order=newest' : ''}${after ? `&after=${encodeURIComponent(after)}` : ''}`
   const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${narrowed}${page}`, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`/api/search: HTTP ${res.status}`)
   // An older service gives no `next`: its one page is all.
@@ -898,23 +903,46 @@ export async function searchService(
   return { hits: toHits(hits, filters, keep), next: next ?? null }
 }
 
+/** How many conversations a search finds in all the mail, 999 at most. */
+export async function countService(filters: Filters, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<number> {
+  const { count } = await getJson<{ count: number }>(fetcher, `/api/search?q=${encodeURIComponent(filters.topic.join(' '))}&count=1${filters.has ? '&files=1' : ''}${narrowing(filters)}`, signal)
+  return count
+}
+
 /** A search's hits with the next page's after them, each thread once (the first, ranked higher, stays). */
 export const withNextPage = (had: readonly Hit[], page: readonly Hit[]): Hit[] => {
   const ids = new Set(had.map(h => h.thread.id))
   return [...had, ...page.filter(h => !ids.has(h.thread.id))]
 }
 
+/**
+ * A smart mailbox's hits, its first page [found] again over what it [had]: what was read of an unread one stays ([keep]),
+ * and so do the pages below, with where they go on from. Those begin after the last row both have, not counting one that
+ * new mail moved up: one above it that isn't found now no longer matches. With none in both, there may be mail between
+ * them, so it is paged afresh.
+ */
+export function foundAgain(had: SearchPage, found: SearchPage, keep: ReadonlySet<string>): SearchPage {
+  const newest = (h: Hit) => h.thread.messages.at(-1)?.id
+  const was = new Map(had.hits.map(h => [h.thread.id, newest(h)]))
+  const last = found.next === null ? undefined : found.hits.findLast(h => was.has(h.thread.id) && was.get(h.thread.id) === newest(h))
+  const at = last ? had.hits.findIndex(h => h.thread.id === last.thread.id) + 1 : had.hits.length
+  const read = (h: Hit) => keep.has(h.thread.id) && threadById(h.thread.id)?.unread === false
+  const stay = had.hits.filter((h, i) => read(h) || (i >= at && threadById(h.thread.id)))
+  return { hits: withNextPage(found.hits, stay), next: had.hits.some((h, i) => i >= at && !read(h)) ? had.next : found.next }
+}
+
 /** The service's hits as the UI's, narrowed as `search` does: an older service doesn't, nor does one know what changed here since. */
 export function toHits(hits: readonly HitJson[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
   const out: Hit[] = []
+  const asked = aroundMonth(filters)
   for (const h of hits) {
     // As the store has it, which took the hits: not there, it is in no list, or gone since it was searched for.
     const thread = threadById(h.thread.id)
-    if (!thread || thread.mailbox === 'trash') continue
+    if (!thread || (thread.mailbox === 'trash' && !filters.trash)) continue
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const from = h.from ? ((h.from.email.toLowerCase() === me || mine.has(h.from.email.toLowerCase())) ? ME : h.from.email.toLowerCase()) : UNKNOWN
-    const messages = matching(thread, filters)
+    const messages = matching(thread, asked)
     if (!messages.length) continue
     const found = h.files ? new Set(h.files) : null
     const files = messages

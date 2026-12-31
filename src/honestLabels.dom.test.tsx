@@ -59,7 +59,8 @@ const quietTip = () => {
   fireEvent.click(screen.getByRole('button', { name: 'Why are these in Quiet?' }))
   return document.body.textContent!
 }
-const A_MODEL = /Qwen|on this computer/
+// A model's name (each of models.json's), or where it runs, said of work no model does with real mail.
+const A_MODEL = /Qwen|Gemma|on this computer/
 
 describe('what Mail says a model did', () => {
   beforeEach(() => {
@@ -125,7 +126,11 @@ describe('what Mail says a model did', () => {
     expect(reading.textContent).toContain('Show the newest message first')
     expect(reading.textContent).not.toMatch(/Summarise|Group messages|Mark as read/)
     expect(reading.textContent).toContain('On-device AI')
-    expect(within(reading).queryByText('Quiet')).toBeNull()
+    // Quiet has the person's rules (#428), and no switch: Gmail sorts it.
+    const quiet = await page('quiet')
+    expect(within(quiet).queryAllByRole('switch')).toHaveLength(0)
+    expect(quiet.textContent).toContain('Gmail files newsletters and notifications')
+    expect(quiet.textContent).not.toMatch(A_MODEL)
   })
 
   it('real mail: Summarise long conversations is on On-device AI, beside its model, off until turned on, and not on Reading (#663, #719)', async () => {
@@ -154,15 +159,19 @@ describe('what Mail says a model did', () => {
     const toggle = switchOn(models)!
     expect(on(toggle)).toBe('false')
     expect(within(models).queryByRole('button', { name: 'Write summaries again' })).toBeNull()
-    // Said plainly what it costs: a model run here, for recent conversations before they are opened.
-    expect(models.textContent).toContain('Runs a model on this computer while Fornax4j is running')
-    // Grouped with the model it runs: the switch comes right before the Summaries row.
-    expect(models.textContent).toMatch(/Turning it off deletes the summaries\.\s*Summaries\s*qwen3-4b/)
+    // Said plainly what it costs: recent conversations summarised before they are opened. Where, once, for all of Mail's AI (#782).
+    expect(models.textContent).toContain('Recent conversations are summarised ahead of time, and older ones when you open them.')
+    expect(models.textContent!.match(/on this computer/g)).toHaveLength(1)
+    // In its own section, with the model it runs: the switch comes right before its Model row.
+    const section = within(models).getByRole('region', { name: 'Summaries' })
+    expect(section.textContent).toMatch(/Turning it off deletes the summaries\.\s*Model\s*Qwen3 4B/)
     await act(async () => toggle.click())
     await waitFor(() => expect(summaries).toBe(true))
     await waitFor(() => expect(on(switchOn(models)!)).toBe('true'))
     // Write summaries again (#739): only while they are on; why not, when it can't be, and then what happens.
+    // On the section's title line, as it acts on all of them.
     const all = () => within(models).getByRole<HTMLButtonElement>('button', { name: 'Write summaries again' })
+    expect(within(section).getByRole('heading', { name: 'Summaries' }).parentElement!.contains(all())).toBe(true)
     await act(async () => all().click())
     await waitFor(() => expect(within(models).getByRole('alert').textContent).toBe('Fornax4j isn’t running.'))
     expect(models.textContent).not.toContain('The old summaries were deleted')
@@ -190,7 +199,7 @@ describe('what Mail says a model did', () => {
     vi.stubGlobal('fetch', asked)
     const { page } = await open('service')
     const models = await page('models')
-    await waitFor(() => expect(models.textContent).toContain('is running on this computer'))
+    await waitFor(() => expect(models.textContent).toContain('Fornax4j 0.4.5 is running.'))
     expect(asked.mock.calls.some(([url]) => url === '/api/preferences')).toBe(true)
     await act(async () => {})
     expect(within(models).queryByRole('switch', { name: /Summarise long conversations/ })).toBeNull()
@@ -215,15 +224,21 @@ describe('what Mail says a model did', () => {
 
   it('the made-up mailbox still shows what is planned', async () => {
     const { page, compose } = await open('fake')
-    expect(quietTip()).toContain('Qwen3 4B, on this computer, moves mail that a sender sends to many people')
+    // Each line names the model that does the work, and not where: Settings › On-device AI says that once (#782).
+    expect(quietTip()).toContain('Qwen3 4B moves mail that a sender sends to many people')
     ask('where are we meeting saturday?')
-    expect(screen.getByRole('complementary', { name: 'Answer' }).textContent).toContain('Answered by Qwen3 4B, on this computer')
-    expect(document.body.textContent).toContain('Understood by Qwen3 4B, on this computer')
+    expect(screen.getByRole('complementary', { name: 'Answer' }).textContent).toContain('Answered by Qwen3 4B')
+    expect(document.body.textContent).toContain('Understood by Qwen3 4B')
+    expect(document.body.textContent).not.toContain('on this computer')
     expect(within(compose('reply:t-ride')).getByRole('button', { name: 'Draft a reply' })).toBeTruthy()
     const reading = await page('reading')
     expect(reading.textContent).toMatch(/Group messages into conversations.*Mark as read when shown/s)
     expect(reading.textContent).not.toContain('Summarise long conversations')
-    expect((await page('models')).textContent).toContain('Summarise long conversations')
-    expect((await page('quiet')).textContent).toContain('Move newsletters and notifications to Quiet')
+    const models = await page('models')
+    expect(models.textContent).toContain('Summarise long conversations')
+    // The summaries' model as with real mail: the one list, models.json.
+    expect(within(models).getByRole('region', { name: 'Summaries' }).textContent).toMatch(/Model\s*Gemma 4 E4B/)
+    expect(models.textContent!.match(/on this computer/g)).toHaveLength(1)
+    expect((await page('quiet')).textContent).toContain('Qwen3 4B finds newsletters and notifications')
   })
 })

@@ -3,6 +3,7 @@
  * run (firstLook.tsx). One component each, so both say and do the same.
  */
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import { Button, SoundsToggle, Toggle } from '@liberation-data/desk/react'
 import { summariesAgain, usePreferences, watchPreferences } from './accounts'
 import { setLoadImages, useLoadImages } from './readingPrefs'
@@ -70,62 +71,86 @@ export function ServicePictureLookups() {
   )
 }
 
-/** Settings › On-device AI › Summarise long conversations: the real switch, kept by the Mail service, which has them written. */
-export function ServiceSummaries({ offer }: { /** On first run's screen only: what it offers. */ readonly offer?: SummariesOffer }) {
+/** Summarise long conversations as Settings › On-device AI shows it: the switch, and Write summaries again for its section's title line. */
+export interface SummariesSetting {
+  /** The switch, and what came of a change: shown in the section. */
+  readonly setting: ReactNode
+  /** Write summaries again, while they are on: on the section's title line, as it acts on all of them (HIG §2). */
+  readonly actions: ReactNode | null
+}
+
+/** What the switch does, under its section in Settings › On-device AI, which says where Mail's AI runs. */
+const IN_SETTINGS = 'Recent conversations are summarised ahead of time, and older ones when you open them. Turning it off deletes the summaries.'
+/** The same, on the first look, where nothing else says where. */
+const FIRST_LOOK = 'Summaries are written on this computer, and your mail doesn’t leave it. Recent conversations get one ahead of time while Fornax4j is running, and older ones when you open them. Turning it off deletes the summaries.'
+
+/**
+ * Settings › On-device AI › Summarise long conversations: the real switch, kept by the Mail service, which has them
+ * written, and Write summaries again (#739). Null from a service from before the setting, which has none to change.
+ */
+export function useServiceSummaries(description = IN_SETTINGS, offer?: SummariesOffer): SummariesSetting | null {
   const [prefs, save] = usePreferences()
   const [error, setError] = useState<string | null>(null)
   const kept = prefs?.summaries
   const [again, setAgain] = useState<'asking' | 'done' | null>(null)
-  // A service from before the setting has none to change.
   if (!prefs || kept === undefined) return null
-  return (
-    <>
-      <div className="setting-with-note">
-        <Toggle
-          checked={kept || (offer?.on ?? false)}
-          onChange={(on: boolean) => {
-            setAgain(null)
-            offer?.touched()
-            // Shown on by the offer, and never kept so: nothing to change.
-            if (on === kept) return
-            void save({ summaries: on }).then(said => {
-              setError(said)
-              // The conversation open shows its summary, or none, from now.
-              summariesChanged(null)
-            })
-          }}
-          label="Summarise long conversations"
-          description="Runs a model on this computer while Fornax4j is running: recent conversations ahead of time, older ones when you open them. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
-        />
-        {/* There from the start, empty, as a screen reader speaks only what changes in it: the switch may go on by itself, late. */}
-        {offer && (
-          <p className="desk-text-small desk-text-muted" role="status">
-            {offer.on && <span className="visually-hidden">Summarise long conversations is on. </span>}
-            {offer.line}
-          </p>
-        )}
-      </div>
-      {kept && !offer && (
-        <div className="models-check">
-          <Button
-            disabled={again === 'asking'}
-            onClick={() => {
-              setAgain('asking')
-              void summariesAgain().then(said => {
+  return {
+    setting: (
+      <>
+        <div className="setting-with-note">
+          <Toggle
+            checked={kept || (offer?.on ?? false)}
+            onChange={(on: boolean) => {
+              setAgain(null)
+              offer?.touched()
+              // Shown on by the offer, and never kept so: nothing to change.
+              if (on === kept) return
+              void save({ summaries: on }).then(said => {
                 setError(said)
-                setAgain(said ? null : 'done')
+                // The conversation open shows its summary, or none, from now.
                 summariesChanged(null)
               })
             }}
-          >
-            Write summaries again
-          </Button>
+            label="Summarise long conversations"
+            description={description}
+          />
+          {/* There from the start, empty, as a screen reader speaks only what changes in it: the switch may go on by itself, late. */}
+          {offer && (
+            <p className="desk-text-small desk-text-muted" role="status">
+              {offer.on && <span className="visually-hidden">Summarise long conversations is on. </span>}
+              {offer.line}
+            </p>
+          )}
         </div>
-      )}
-      {kept && again === 'done' && <p className="desk-text-small desk-text-muted" role="status">The old summaries were deleted. Recent conversations get new ones in the background, and others when you open them.</p>}
-      {error && <p className="signin-status bad" role="alert">{error}</p>}
-    </>
-  )
+        {kept && again === 'done' && <p className="desk-text-small desk-text-muted" role="status">The old summaries were deleted. Recent conversations get new ones in the background, and others when you open them.</p>}
+        {error && <p className="signin-status bad" role="alert">{error}</p>}
+      </>
+    ),
+    actions: kept ? (
+      <Button
+        size="small"
+        disabled={again === 'asking'}
+        onClick={() => {
+          setAgain('asking')
+          void summariesAgain().then(said => {
+            setError(said)
+            setAgain(said ? null : 'done')
+            summariesChanged(null)
+          })
+        }}
+      >
+        Write summaries again
+      </Button>
+    ) : null,
+  }
+}
+
+/**
+ * The switch on the first look (#719), with no section round it: there it says where summaries are written, as
+ * Settings › On-device AI says once for all of Mail's AI; and what it [offer]s of them there (#706).
+ */
+export function ServiceSummaries({ offer }: { readonly offer?: SummariesOffer }) {
+  return useServiceSummaries(FIRST_LOOK, offer)?.setting ?? null
 }
 
 /** Settings › Sounds. */

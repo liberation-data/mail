@@ -8,6 +8,7 @@ import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.accounts.SignedIn
+import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
@@ -24,6 +25,8 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.FolderNode
 import org.liberationdata.mail.store.FolderRole
+import org.liberationdata.mail.search.SmartMailboxes
+import org.liberationdata.mail.store.QuietRules
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import java.net.InetSocketAddress
@@ -53,7 +56,7 @@ class ApiAccountsTest {
     private val secrets = MemorySecrets()
     private val accounts = Accounts(
         store, secrets, AccountList(dir.resolve("accounts.json")), files, null,
-        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, quietRules = { rules.get() },
         pictureSources = listOf(org.liberationdata.mail.pictures.Gravatar(connect = { _, _ -> error("never asked") }), org.liberationdata.mail.pictures.DomainIcons(connect = { _, _ -> error("never asked") })),
         outboxFor = { _, _, _ ->
             object : Outbox {
@@ -68,7 +71,8 @@ class ApiAccountsTest {
     private val port = ServerSocket(0).use { it.localPort }
     /** How often the service was asked to stop. */
     private val stops = java.util.concurrent.atomic.AtomicInteger()
-    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts, stopService = { stops.incrementAndGet() })
+    private val rules = QuietRules(null).also { r -> store.quietRules = { r.get().rules } }
+    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts, smartMailboxes = SmartMailboxes(null), quietRules = rules, stopService = { stops.incrementAndGet() })
 
     init {
         accounts.migrate(dir.resolve("no-token.json"))
@@ -96,6 +100,97 @@ class ApiAccountsTest {
         if (withSecret) req.header("X-Mail-Secret", secret)
         val res = http.send(req.build(), HttpResponse.BodyHandlers.ofString())
         return res.statusCode() to json.readValue(res.body())
+    }
+
+    @Test
+    fun `smart mailboxes are kept as put, by the app alone, and not over another window's change (#7)`() {
+        val path = "/api/smart-mailboxes"
+        assertEquals(200 to mapOf<String, Any?>("rev" to 0, "mailboxes" to emptyList<Any>()), call("GET", path, withSecret = false))
+        val one = """{"rev":0,"mailboxes":[{"id":"a","name":"Receipts","words":"receipts from this year"}]}"""
+        assertEquals(403, call("PUT", path, one, withSecret = false).first)
+        for (bad in listOf("[]", "{}", """{"rev":0}""", """{"rev":0,"mailboxes":[{"id":"a"}]}""", """{"rev":0,"mailboxes":[null]}""", """{"rev":0,"mailboxes":[{"id":"a","name":null,"words":"x"}]}""", """{"rev":"0","mailboxes":[]}""", one.replace("Receipts", " "))) assertEquals(400, call("PUT", path, bad).first, bad)
+        val kept = mapOf<String, Any?>("rev" to 1, "mailboxes" to listOf(mapOf("id" to "a", "name" to "Receipts", "words" to "receipts from this year", "trash" to false)))
+        assertEquals(200 to kept, call("PUT", path, one))
+        assertEquals(409 to kept, call("PUT", path, """{"rev":0,"mailboxes":[]}"""))
+        assertEquals(200 to kept, call("GET", path))
+        val too = call("PUT", path, one.replace("\"rev\":0", "\"rev\":1").replace("}]", ",\"trash\":true}]")).second
+        @Suppress("UNCHECKED_CAST") assertEquals(listOf(true), (too["mailboxes"] as List<Map<String, Any?>>).map { it["trash"] })
+    }
+
+    @Test
+    fun `a rule made or removed has each Gmail account's filing look at once, with no sync between (#428)`() {
+        val looked = java.util.concurrent.LinkedBlockingQueue<String>()
+        val workers = listOf(ada, bob).map { id ->
+            // Stopped before it asks Gmail anything.
+            Thread.ofPlatform().daemon().start {
+                runCatching { accounts.run(id)!!.quiet!!.run { looked += id; throw org.liberationdata.mail.sync.SyncStoppedException() } }
+            }
+        }
+        assertEquals(200, call("POST", "/api/quiet-rules/change", "{\"rules\":[]}").first)
+        assertNull(looked.poll(300, java.util.concurrent.TimeUnit.MILLISECONDS), "asking what a change would do starts nothing")
+        assertEquals(200, call("PUT", "/api/quiet-rules", "{\"rev\":0,\"rules\":[{\"id\":\"a\",\"from\":\"tess@example.org\",\"gmail\":true}]}").first)
+        assertEquals(setOf(ada, bob), List(2) { looked.poll(10, java.util.concurrent.TimeUnit.SECONDS) }.toSet())
+        workers.forEach { it.join(10_000) }
+    }
+
+    @Test
+    fun `a rule made after the others were lost doesn't have what they moved put back (#428)`() {
+        // Moved by a rule, whose file was found damaged only after the start: none were ever made, by what there is.
+        accounts.quietMoved.done(ada, Ids.thread(ada, "t1"), Ids.message(ada, "m1"))
+        assertEquals(200, call("PUT", "/api/quiet-rules", "{\"rev\":0,\"rules\":[{\"id\":\"a\",\"from\":\"@shop.example\",\"gmail\":true}]}").first)
+        assertEquals(emptyList(), accounts.quietMoved.all())
+        // Made by a rule there is, it stays.
+        accounts.quietMoved.done(ada, Ids.thread(ada, "t1"), Ids.message(ada, "m1"))
+        assertEquals(200, call("PUT", "/api/quiet-rules", "{\"rev\":1,\"rules\":[]}").first)
+        assertEquals(1, accounts.quietMoved.all().size)
+    }
+
+    @Test
+    fun `rules over Quiet are kept as put, by the app alone, and the lists sorted by them as it answers (#428)`() {
+        val path = "/api/quiet-rules"
+        val tess = "tess@example.org"
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("q1", "tq", listOf("INBOX", "CATEGORY_UPDATES"), "hi", 3000L, 100, "text/plain", mapOf("from" to tess, "to" to "ada@example.org", "subject" to "Accounts", "message-id" to "<q1@example.org>")))))
+        @Suppress("UNCHECKED_CAST") fun inbox() = (call("GET", "/api/threads?place=inbox").second["threads"] as List<Map<String, Any?>>).map { it["id"] }
+        assertEquals(200 to mapOf<String, Any?>("rev" to 0, "back" to 0, "rules" to emptyList<Any>()), call("GET", path, withSecret = false))
+        val one = "{\"rev\":0,\"rules\":[{\"id\":\"a\",\"from\":\"$tess\",\"madeAt\":7,\"gmail\":true}]}"
+        // Asked about before it is kept: that changes nothing.
+        assertEquals(403, call("POST", "$path/change", one, withSecret = false).first)
+        for (bad in listOf("{}", "{\"rules\":[{\"id\":\"a\"}]}", "{\"rules\":[null]}")) assertEquals(400, call("POST", "$path/change", bad).first, bad)
+        assertEquals(200 to mapOf<String, Any?>("moves" to 1, "back" to 0, "kept" to 0), call("POST", "$path/change", one))
+        assertEquals(200 to mapOf<String, Any?>("moves" to 0, "back" to 0, "kept" to 0), call("POST", "$path/change", one.replace(tess, "@shop.example")))
+        // As many and as long as may be kept.
+        val most = (1..500).joinToString(",") { "{\"id\":\"$it\",\"from\":\"n$it@shop.example\",\"subject\":\"${"x".repeat(200)}\",\"madeAt\":7,\"gmail\":true}" }
+        assertEquals(200, call("POST", "$path/change", "{\"rules\":[$most]}").first)
+        assertEquals(0, call("GET", path).second["rev"])
+        assertEquals(403, call("PUT", path, one, withSecret = false).first)
+        for (bad in listOf("{}", "{\"rev\":0}", "{\"rev\":0,\"rules\":[{\"id\":\"a\"}]}", one.replace(tess, "tess"))) assertEquals(400, call("PUT", path, bad).first, bad)
+        assertEquals(false, Ids.thread(ada, "tq") in inbox())
+        val kept = mapOf<String, Any?>("rev" to 1, "back" to 0, "rules" to listOf(mapOf("id" to "a", "from" to tess, "subject" to "", "madeAt" to 7, "gmail" to true, "keeps" to 1, "waiting" to 1)))
+        assertEquals(200 to kept, call("PUT", path, one))
+        assertEquals(true, Ids.thread(ada, "tq") in inbox())
+        assertEquals(409 to kept, call("PUT", path, "{\"rev\":0,\"rules\":[]}"))
+        assertEquals(200 to kept, call("GET", path))
+        assertEquals(200 to mapOf<String, Any?>("rev" to 2, "back" to 0, "rules" to emptyList<Any>()), call("PUT", path, "{\"rev\":1,\"rules\":[]}"))
+        assertEquals(false, Ids.thread(ada, "tq") in inbox())
+    }
+
+    @Test
+    fun `rules kept that the mail couldn't be sorted by are said to be, and a later change sorts it (#428)`() {
+        val path = "/api/quiet-rules"
+        fun mail(id: String, from: String, at: Long, vararg labels: String) = Mapping.parse(ada, GmailMessage(id, "tq", labels.toList(), "hi", at, 100, "text/plain", mapOf("from" to from, "to" to "ada@example.org", "subject" to "Accounts", "message-id" to "<$id@example.org>")))
+        // The newest is archived: the one in the Inbox says it is in Quiet, and is who a rule is about.
+        store.saveFetched(ada, listOf(mail("q1", "tess@example.org", 3000L, "INBOX", "CATEGORY_UPDATES"), mail("q2", "bob@example.org", 4000L, "CATEGORY_UPDATES")))
+        @Suppress("UNCHECKED_CAST") fun thread() = (call("GET", "/api/threads?ids=${Ids.thread(ada, "tq")}").second["threads"] as List<Map<String, Any?>>).single()
+        assertEquals("tess@example.org", (thread()["quietFrom"] as Map<*, *>)["email"])
+        store.quietRules = { error("no room") }
+        val (status, said) = call("PUT", path, "{\"rev\":0,\"rules\":[{\"id\":\"a\",\"from\":\"tess@example.org\"}]}")
+        assertEquals(500, status)
+        assertTrue("Your rules are saved" in said["error"].toString(), "$said")
+        store.quietRules = { rules.get().rules }
+        assertEquals(1, call("GET", path).second["rev"])
+        assertEquals(200, call("PUT", path, "{\"rev\":1,\"rules\":[{\"id\":\"a\",\"from\":\"tess@example.org\"}]}").first)
+        assertEquals(null, thread()["quiet"])
+        assertEquals(false, "quietFrom" in thread())
     }
 
     @Test
@@ -286,9 +381,11 @@ class ApiAccountsTest {
         assertEquals(200, call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":["shop@example.net","cy.b@example.net"]}""").first)
         assertEquals(1, told.size, "nothing changed")
         assertTrue("shop@example.net" in call("GET", "/api/threads?place=inbox").second["mine"] as List<*>)
-        for (bad in listOf("""{"aliases":"shop@example.net"}""", """{"aliases":[1]}""", """{"aliases":["shop"]}""", """{"aliases":[${(1..51).joinToString(",") { "\"a$it@example.net\"" }}]}""")) {
+        for (bad in listOf("""{"aliases":"shop@example.net"}""", """{"aliases":[1]}""", """{"aliases":["shop"]}""", """{"aliases":["sh\u0085op@example.net"]}""", """{"aliases":["sh\ud83dop@example.net"]}""", """{"aliases":[${(1..51).joinToString(",") { "\"a$it@example.net\"" }}]}""")) {
             assertEquals(400, call("PUT", "/api/accounts/${enc(cy)}", bad).first, bad.take(40))
         }
+        assertEquals("“shop” isn’t an email address.", call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":["shop"]}""").second["error"])
+        assertEquals("“sh\uE000op@example.net” ${Addresses.whyNot("sh\uE000op@example.net")}", call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":["sh\ue000op@example.net"]}""").second["error"])
         assertEquals(listOf("shop@example.net", "cy.b@example.net"), accounts.aliasesOf(cy))
         // Gmail says its own.
         assertEquals(404, call("PUT", "/api/accounts/${enc(ada)}", """{"aliases":["ada.l@example.net"]}""").first)

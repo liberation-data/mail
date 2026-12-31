@@ -30,7 +30,7 @@ class SmtpAddressTest {
 
     @Test
     fun `half a letter or a control character can't go`() {
-        assertTrue(SmtpAddress.whole("田中@example.net"))
-        for (bad in listOf("\u0001tess@example.com", "te\u0085ss@example.com", "te\uD83Dss@example.com")) assertFalse(SmtpAddress.whole(bad))
+        assertTrue(org.liberationdata.mail.gmail.Addresses.whole("田中@example.net"))
+        for (bad in listOf("\u0001tess@example.com", "te\u0085ss@example.com", "te\uD83Dss@example.com")) assertFalse(org.liberationdata.mail.gmail.Addresses.whole(bad))
     }
 }
