@@ -62,6 +62,9 @@ import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.QuietMoved
+import org.liberationdata.mail.store.QuietRule
+import org.liberationdata.mail.store.QuietRuleList
 import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
@@ -72,6 +75,7 @@ import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.NewMail
+import org.liberationdata.mail.sync.QuietAtGmail
 import org.liberationdata.mail.sync.HeadersAgain
 import org.liberationdata.mail.sync.SendersAgain
 import org.liberationdata.mail.sync.SyncEngine
@@ -215,6 +219,8 @@ class AccountRun(
     private val names: NamesAgain? = null,
     /** A Gmail account's older mail, its sender checked again, or an IMAP one's, its addresses read again, on threads of its own: while the sync rests, and as it is opened. */
     private val senders: HeadersAgain<*>? = null,
+    /** A Gmail account's: its mail filed there by the rules over Quiet (#428), on a thread of its own while the sync rests. */
+    internal val quiet: QuietAtGmail? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -333,6 +339,7 @@ class AccountRun(
             if (stopped) throw SyncStoppedException()
         }
         names?.let { threads += worker("names") { it.run({ stopped }, rest) } }
+        quiet?.let { threads += worker("quiet rules") { it.run(rest) } }
         senders?.let {
             threads += worker("senders") { it.run({ stopped }, rest) }
             threads += worker("senders opened") { it.whenOpened { stopped } }
@@ -522,6 +529,10 @@ class Accounts(
     },
     /** The user's settings that the service acts on. */
     val preferences: Preferences = Preferences(null),
+    /** What the rules over Quiet moved in Gmail, to put back. */
+    val quietMoved: QuietMoved = QuietMoved(null),
+    /** The rules over Quiet, for what is changed in Gmail: throws where the disk doesn't give them, as none would have all of it put back. Its rev is 0 where none were ever made. */
+    private val quietRules: () -> QuietRuleList = { QuietRuleList(1, store.quietRules()) },
     /**
      * Withdraws Mail's access at Google on signing out, given the saved token ([GoogleRevoke]); true when done. Null:
      * none (tests, which never reach Google). Main gives the real one.
@@ -880,7 +891,8 @@ class Accounts(
         val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
+        val quiet = QuietAtGmail(store, id, ThreadChanges(store, gmail, waited = false), quietMoved, ::rulesForGmail, log)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, quiet = quiet, afterSync = { stop -> quiet.wake(); aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
         replaceWork(entry, run)
     }
 
@@ -1157,6 +1169,21 @@ class Accounts(
 
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
     fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
+
+    /** What the rules over Quiet moved is kept for the accounts signed in to, or whose mail is here, alone. After signing out of one, at each start, as that may have been cut short, and before the first rule is made, as those before may have been lost since ([rulesLost]). */
+    fun forgetQuietMoves() = quietMoved.keepOnly(if (rulesLost()) emptySet() else store.accounts().mapTo(HashSet()) { it.id } + list.all().map { it.id })
+
+    /**
+     * Whether the file of the rules was lost or damaged: something was moved by one, and none was ever made. Nobody removed
+     * them, so Gmail stays as it is: what was noted is forgotten, or the next rule made would have it all put back.
+     */
+    private fun rulesLost(): Boolean = quietMoved.all().isNotEmpty() && runCatching { quietRules().rev == 0L }.getOrDefault(false)
+
+    /** @throws IllegalStateException they were lost, and what they moved isn't forgotten yet ([forgetQuietMoves]) */
+    private fun rulesForGmail(): List<QuietRule> = quietRules().also { check(it.rev > 0 || !rulesLost()) { "The rules over Quiet were lost" } }.rules
+
+    /** The rules over Quiet changed: each Gmail account is changed as they say now. */
+    fun quietRulesChanged() = runs.values.forEach { it.quiet?.wake() }
 
     /**
      * The Bcc of [message], a draft made elsewhere, read from its server now ([DraftUploader.bccOf], #254): null when it
@@ -1578,6 +1605,7 @@ class Accounts(
                 list.update { now -> now.filterNot { it.email == entry.email } }
             }
             // Off the list: what else is kept of it goes, outside the store's lock (the AI's passages are written apart).
+            runCatching { forgetQuietMoves() }.onFailure { log("What Mail noted of its changes in Gmail couldn't be removed (${it.javaClass.simpleName}): removed at the next start") }
             runCatching { signedOut(entry.id) }.onFailure { log("What Mail's AI kept of an account couldn't be removed (${it.javaClass.simpleName}): removed at the next start") }
         } finally {
             // Also when the index or the list couldn't be written, and the account stays in the list: the store has forgotten these.

@@ -2126,13 +2126,7 @@ class MailStore(
             val rules = quietRules()
             if (held.isEmpty() || (rules.isEmpty() && held.values.all { it.second == null })) continue
             val off = held.keys.sorted().chunked(batch).flatMap { some ->
-                val facts = rows(MESSAGES_TO_SORT, mapOf("ids" to some)).groupBy({ it["t"] as String }) { m ->
-                    MessageFacts(
-                        id = m["id"] as String, at = (m["at"] as Number?)?.toLong() ?: 0, labelIds = (m["l"] as List<*>?).orEmpty().mapTo(HashSet()) { it as String },
-                        subject = m["s"] as String?, fromEmail = m["e"] as String?, fromName = null, toEmails = emptyList(), snippet = null, hasAttachments = false,
-                    )
-                }
-                facts.filter { (t, ms) -> summarise(ms, rules)?.let { it.quiet to it.keptBy } != held[t] }.keys
+                factsToSort(some).filter { (t, ms) -> summarise(ms, rules)?.let { it.quiet to it.keptBy } != held[t] }.keys
             }
             // Few of those looked at move: together, not some with each batch read.
             off.chunked(batch).forEach { refreshThreads(it.toSet()) }
@@ -2141,9 +2135,32 @@ class MailStore(
         return moved
     }
 
-    /** How many conversations of [accounts] each rule keeps in the Inbox now, by its id: none for one that keeps none. */
-    fun keptByRules(accounts: Collection<String>): Map<String, Int> =
-        accounts.flatMap { rows(KEPT_BY_RULES, mapOf("a" to it)) }.groupingBy { it["k"] as String }.fold(0) { n, r -> n + (r["n"] as Number).toInt() }
+    /** What says whether [threadIds] are in Quiet, of their messages. */
+    private fun factsToSort(threadIds: Collection<String>): Map<String, List<MessageFacts>> =
+        rows(MESSAGES_TO_SORT, mapOf("ids" to threadIds.toList())).groupBy({ it["t"] as String }) { m ->
+            MessageFacts(
+                id = m["id"] as String, at = (m["at"] as Number?)?.toLong() ?: 0, labelIds = (m["l"] as List<*>?).orEmpty().mapTo(HashSet()) { it as String },
+                subject = m["s"] as String?, fromEmail = m["e"] as String?, fromName = null, toEmails = emptyList(), snippet = null, hasAttachments = false,
+            )
+        }
+
+    /** The conversations of [account] in its Inbox that a provider's category would put in Quiet, whether or not a rule keeps them out. */
+    fun sortedByQuiet(account: String): List<String> = rows(SORTED_BY_QUIET, mapOf("a" to account)).map { it["id"] as String }
+
+    /** The conversations of [account] a rule keeps in the Inbox though its category would put them in Quiet, each with the rule's id. */
+    fun keptIn(account: String): Map<String, String> = rows(KEPT_BY_RULES, mapOf("a" to account)).associate { it["id"] as String to it["k"] as String }
+
+    /** The message of each of [threadIds] that says whether it is in Quiet ([sortedBy]); none for one no longer in the Inbox. */
+    fun filedBy(threadIds: Collection<String>): Map<String, MessageFacts> = threadIds.chunked(PASS).flatMap { some ->
+        factsToSort(some).mapNotNull { (t, ms) -> sortedBy(ms)?.let { t to it } }
+    }.toMap()
+
+    /** Which conversation each of [threadIds] is shown in: its own, where it is joined to none. */
+    fun conversationsOf(threadIds: Collection<String>): Map<String, String> =
+        threadIds.associateWith { it } + threadIds.chunked(500).flatMap { pairs("UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}", it) }
+
+    /** Those of [threadIds] shown in the Inbox, not in Quiet. */
+    fun inInbox(threadIds: Collection<String>): Set<String> = threadIds.chunked(500).flatMap { rows(IN_INBOX, mapOf("ids" to it)) }.mapTo(HashSet()) { it["id"] as String }
 
     // ---- who the mail is from and to (#360) -------------------------------------------------------------------------
     //
@@ -3391,8 +3408,10 @@ class MailStore(
         internal const val SORTED_BY_QUIET = "MATCH (t:Thread {account: \$a, mailbox: 'inbox'}) WHERE t.quiet IS NOT NULL OR t.keptBy IS NOT NULL RETURN {id: t.id, q: t.quiet, k: t.keptBy}"
         /** What says whether the threads `$ids` are in Quiet, as [messagesOf] reads them. */
         internal const val MESSAGES_TO_SORT = "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) WHERE m.fetched = true RETURN {id: m.id, t: m.threadId, at: m.at, l: m.labelIds, e: m.fromEmail, s: m.subject}"
-        /** [keptByRules]. */
-        internal const val KEPT_BY_RULES = "MATCH (t:Thread {account: \$a, mailbox: 'inbox'}) WHERE t.keptBy IS NOT NULL WITH t.keptBy AS k, count(t) AS n RETURN {k: k, n: n}"
+        /** [keptIn]. */
+        internal const val KEPT_BY_RULES = "MATCH (t:Thread {account: \$a, mailbox: 'inbox'}) WHERE t.keptBy IS NOT NULL RETURN {id: t.id, k: t.keptBy}"
+        /** [inInbox]. */
+        internal const val IN_INBOX = "UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.mailbox = 'inbox' AND t.quiet IS NULL RETURN {id: t.id}"
 
         /** [messageIdsIn]. */
         internal const val MESSAGE_IDS_IN = "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) RETURN m.id"

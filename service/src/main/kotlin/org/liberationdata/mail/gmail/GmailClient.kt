@@ -466,9 +466,9 @@ class GmailClient(
      * Here and in the label changes below, [deadline] (System.nanoTime) is as for [send]: no try starts after it
      * ([SendTooSlowException]), so nothing is still being changed after the app has stopped waiting and put it back.
      */
-    fun threadLabels(id: String, deadline: Long? = null): Map<String, Set<String>>? {
+    fun threadLabels(id: String, deadline: Long? = null, waited: Boolean = true): Map<String, Set<String>>? {
         val n = try {
-            request("GET", "/threads/${enc(id)}${query("format" to "minimal", "fields" to "messages(id,labelIds)")}", GmailCall.THREADS_GET_MINIMAL, URGENT, deadline = deadline)
+            request("GET", "/threads/${enc(id)}${query("format" to "minimal", "fields" to "messages(id,labelIds)")}", GmailCall.THREADS_GET_MINIMAL, if (waited) URGENT else BACKGROUND, deadline = deadline)
         } catch (e: GmailException) {
             if (e.status == 404) return null
             throw e
@@ -476,14 +476,14 @@ class GmailClient(
         return n.path("messages").associate { m -> m.path("id").asText() to m.path("labelIds").map { it.asText() }.toSet() }
     }
 
-    /** Adds and removes labels on every message of a thread (threads.modify). */
-    fun modifyThread(id: String, add: Collection<String> = emptyList(), remove: Collection<String> = emptyList(), deadline: Long? = null) {
-        labelWrite("/threads/${enc(id)}/modify", GmailCall.THREADS_MODIFY, add, remove, deadline)
+    /** Adds and removes labels on every message of a thread (threads.modify); with nobody [waited] for, behind whoever is. */
+    fun modifyThread(id: String, add: Collection<String> = emptyList(), remove: Collection<String> = emptyList(), deadline: Long? = null, waited: Boolean = true) {
+        labelWrite("/threads/${enc(id)}/modify", GmailCall.THREADS_MODIFY, add, remove, deadline, waited)
     }
 
     /** Adds and removes labels on one message (messages.modify): Mark as Unread and Flag act on the latest only. */
-    fun modifyMessage(id: String, add: Collection<String> = emptyList(), remove: Collection<String> = emptyList(), deadline: Long? = null) {
-        labelWrite("/messages/${enc(id)}/modify", GmailCall.MESSAGES_MODIFY, add, remove, deadline)
+    fun modifyMessage(id: String, add: Collection<String> = emptyList(), remove: Collection<String> = emptyList(), deadline: Long? = null, waited: Boolean = true) {
+        labelWrite("/messages/${enc(id)}/modify", GmailCall.MESSAGES_MODIFY, add, remove, deadline, waited)
     }
 
     /** Moves a thread to the Trash (threads.trash): Gmail empties it after 30 days, as it does any Trash. */
@@ -506,10 +506,10 @@ class GmailClient(
         request("POST", "/messages/${enc(id)}/untrash", GmailCall.MESSAGES_UNTRASH, URGENT, body = "", deadline = deadline, idempotent = true)
     }
 
-    private fun labelWrite(path: String, call: GmailCall, add: Collection<String>, remove: Collection<String>, deadline: Long?) {
+    private fun labelWrite(path: String, call: GmailCall, add: Collection<String>, remove: Collection<String>, deadline: Long?, waited: Boolean) {
         if (add.isEmpty() && remove.isEmpty()) return
         val body = json.writeValueAsString(mapOf("addLabelIds" to add.toList(), "removeLabelIds" to remove.toList()))
-        request("POST", path, call, URGENT, body = body, deadline = deadline, idempotent = true)
+        request("POST", path, call, if (waited) URGENT else BACKGROUND, body = body, deadline = deadline, idempotent = true)
     }
 
     private fun get(path: String, call: GmailCall, urgent: () -> Boolean = BACKGROUND): JsonNode = request("GET", path, call, urgent)

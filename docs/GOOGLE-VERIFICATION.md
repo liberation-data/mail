@@ -178,7 +178,10 @@ The full reasoning for `gmail.modify` (the box takes the console text at the end
 >   `users.threads.untrash`. Gmail empties its Trash after 30 days as usual; Mail never deletes a message.
 > - **Quiet** (newsletters and notifications kept out of the Inbox, by Gmail's own tabs): moving a conversation out of
 >   Quiet puts it in Gmail's Primary tab (`users.threads.modify` adding `CATEGORY_PERSONAL` and removing the Promotions,
->   Social, Updates and Forums categories); its Undo puts it back the same way.
+>   Social, Updates and Forums categories), as Move to Inbox from the Archive or the Trash does too; its Undo puts it
+>   back the same way. **Always keep in Inbox…** makes a rule
+>   that does the same for all of a sender's mail in Quiet, and for what comes later; the user is asked first, with how
+>   many conversations that moves. Removing the rule puts back what it moved.
 > - **Move to a new conversation** (splitting a conversation): Gmail's own thread is never changed. Afterwards the actions
 >   above act message by message on the part the user split off, with `users.messages.modify`, `users.messages.trash`
 >   and `users.messages.untrash`, so only the messages the user sees change.

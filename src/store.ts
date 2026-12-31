@@ -156,14 +156,16 @@ const nextStep = (): string => `${stepIds}-${++steps}`
 
 /**
  * What changed from one state of a thread to another, as Gmail keeps it. Quiet only when it changed within the Inbox:
- * leaving the Inbox clears it here, but Gmail keeps the category, so coming back (Undo of Archive) sends none. Out of
+ * leaving the Inbox clears it here, but Gmail keeps the category, so coming back in Quiet (Undo of Archive) sends none;
+ * or coming back to the Inbox with none (Move to Inbox, #803), when `none` goes, whatever this window knew of the
+ * category, else Gmail would file it in Quiet again (harmless where there is none: Primary). Out of
  * the Trash back to Sent or Drafts (Undo) counts as Archive: out of the Trash with no Inbox. An Undo's difference is
  * only what this window shows, and isn't sent: the service goes by the step ([StepOf]).
  */
 export function diff(from: Thread, to: Thread): Change {
   const kept = to.mailbox === 'inbox' || to.mailbox === 'archive' || to.mailbox === 'trash' ? to.mailbox : from.mailbox === 'trash' ? 'archive' : undefined
   const mailbox = to.mailbox !== from.mailbox ? kept : undefined
-  const quiet = from.mailbox === 'inbox' && to.mailbox === 'inbox' && (to.quiet ?? null) !== (from.quiet ?? null) ? (to.quiet ?? 'none') : undefined
+  const quiet = to.mailbox !== 'inbox' ? undefined : from.mailbox !== 'inbox' ? (to.quiet ? undefined : 'none') : (to.quiet ?? null) !== (from.quiet ?? null) ? (to.quiet ?? 'none') : undefined
   return {
     ...(to.unread !== from.unread ? { unread: to.unread } : {}),
     ...(to.flagged !== from.flagged ? { flagged: to.flagged } : {}),
@@ -255,8 +257,8 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
           known.set(id, asking())
         }
         // Each settled thread is loaded again, as Gmail now holds it: a change that failed part-way (out of the Trash,
-        // then not into the Inbox), or one Gmail made differently (an archived Promotions thread back to the Inbox
-        // lands in Quiet), whose event the window may have passed over while the thread was still `touched`.
+        // then not into the Inbox), or one Gmail made differently (a thread it files in Quiet again, by a category the
+        // window hadn't heard of), whose event the window may have passed over while the thread was still `touched`.
         if (settled.length > 0) reload?.(settled)
       })
     for (const id of ids) inFlight.set(id, done)
@@ -523,7 +525,25 @@ export const markRead = (id: string) => {
   save(unread.map(t => ({ from: t, to: { ...t, unread: false } })))
 }
 
-export const backToInbox = (ids: readonly string[]) => change('Move to Inbox', ids, t => ({ ...t, quiet: undefined }))
+/**
+ * Whether Move to Inbox can put [t] in the Inbox (#803): from Quiet (its reason gone), the Archive or the Trash, which
+ * every service moves back, out of any Gmail category too. Not from Sent or Drafts, which IMAP and Microsoft leave
+ * where they are, nor the Inbox.
+ */
+export const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 'archive' || t.mailbox === 'trash'
+
+/**
+ * Whether Move to Inbox can put any thread of row [t] in the Inbox: the row is where its newest thread is, which may be a
+ * sent one (on IMAP a reply sent last), its conversation's older threads archived.
+ */
+export const rowCanBackIn = (t: Thread) => canBackIn(t) || rowThreads(t).some(id => { const x = threadById(id); return Boolean(x && canBackIn(x)) })
+
+/**
+ * Move to Inbox, out of Quiet, the Archive or the Trash (#803): in the Inbox, and out of any Gmail category that would
+ * file it in Quiet. Only the threads of [ids] that [canBackIn]: a conversation's row may hold a sent one too, left as it is.
+ */
+export const backToInbox = (ids: readonly string[]) =>
+  change('Move to Inbox', state.threads.filter(t => ids.includes(t.id) && canBackIn(t)).map(t => t.id), t => ({ ...t, mailbox: 'inbox', quiet: undefined }))
 
 /** Files each thread in Quiet, or out of it, as [quiet] says: by the person's rules (the made-up mail's in quietRules.tsx; real mail's until the service sends it so), not a step to undo. */
 export const sortQuiet = (quiet: (t: Thread) => Thread['quiet']) => {
