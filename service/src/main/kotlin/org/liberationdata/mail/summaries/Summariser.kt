@@ -25,7 +25,7 @@ import java.time.ZoneId
  *
  * Who each message went to is marked ([OwnMessage.to]), "you" among them, and [reader] are the names the reader goes by in
  * these emails ([Reader.namesIn]): the model is told both, then a sentence that still names the reader as someone else
- * ([ThirdPerson]) is written again once, with what is wrong, then said with "you" where that is safe, else left out (#783).
+ * ([ThirdPerson]) is written again once, with what is wrong, then said with "you" where it is one simple sentence ([ThirdPerson.asYou]), else left out (#783).
  * Told neither, it is told what it was before.
  */
 class Summariser(
@@ -149,7 +149,7 @@ class Summariser(
 
     /**
      * [written], each of its sentences that names the reader as someone else ([ThirdPerson]) written again once, told
-     * what is wrong; one that still does is said with "you" where that is safe ([ThirdPerson.asYou]), else left out.
+     * what is wrong; one that still does is said with "you" where it is one simple sentence ([ThirdPerson.asYou]), else left out.
      */
     private fun checked(models: Models, written: Written, notes: List<String>, part: List<OwnMessage>, goOn: () -> Boolean): Written? {
         if (reader.isEmpty()) return written
@@ -168,7 +168,8 @@ class Summariser(
 
     /**
      * [sentence], which calls the reader [name], written again: null when the answer is empty, or in another language, or
-     * the model says it is too long (the summary itself fitted: it isn't asked for again in halves for one sentence).
+     * the call fails in any way but being interrupted (a sentence too long, Fornax4j busy or gone: the summary itself was
+     * written, and isn't lost, nor asked for again in halves, for one sentence).
      */
     private fun askAgain(models: Models, notes: List<String>, part: List<OwnMessage>, sentence: String, name: String, others: List<String>): String? {
         calls++
@@ -181,7 +182,8 @@ class Summariser(
         }
         val answer = try {
             models.chat(Role.SUMMARY, listOf(Message.system(told() + "\n" + AGAIN), Message.user(sent(data))), SENTENCE, "sentence", maxTokens = ANSWER / 3)
-        } catch (_: ModelsException.TooLong) {
+        } catch (e: Exception) {
+            if (e is InterruptedException) throw e
             return null
         }
         val again = line(answer.value.path("sentence").takeIf { it.isTextual }?.asText().orEmpty(), MOST_SHOWN)
