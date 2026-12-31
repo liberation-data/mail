@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { CITED, COMING_MS, showWords, wordsIn } from './citedWords'
+import { PlainBody } from './plainView'
 
 /* Where the words a summary's sentence rests on are in a message (#736). What is drawn where is the browser's: stood in for here. */
 
@@ -48,6 +51,15 @@ describe('the words a sentence rests on', () => {
     const root = page('<div class="pre">Come on Friday</div><p>Come on Friday</p>')
     for (const e of root.children) Object.assign(e, { checkVisibility: () => e.className !== 'pre' })
     expect(wordsIn(root, 'come on friday')!.startContainer.parentElement!.tagName).toBe('P')
+  })
+
+  it('are found in a list written in plain text, whose numbers the page draws by itself', () => {
+    const list = renderToStaticMarkup(createElement(PlainBody, { text: 'To do:\n1. Bring the keys\n2. Pay Ada' }))
+    expect(list).toContain('<ol')
+    expect(found(list, '2. Pay Ada')).toBe('Pay Ada')
+    expect(found(list, '1. Bring the keys 2. Pay Ada')).toBe('Bring the keysPay Ada')
+    // A number the page has as text is one of the words.
+    expect(found('<p>Pay on 2. May</p><p>Pay on 3. May</p>', 'on 3. May')).toBe('on 3. May')
   })
 
   it('are the longest of their lines where the page doesn’t have them as one', () => {

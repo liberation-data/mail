@@ -43,6 +43,8 @@ const QUOTED = 'blockquote, .gmail_quote'
 const LEAST = 3
 /** Of a part of the words, where the whole isn't there as one. */
 const LEAST_PART = 12
+/** The number of an item of a list written in plain text ("2. ", "2) "): the page draws a list there (plainText.ts), whose numbers aren't text of its own. */
+const NUMBERED = /(?<!\S)\d{1,9}[.)](?!\S)/g
 
 /**
  * Where [words] are in [root], as drawn: spaces and marks aside, as a page has its own between its parts. Not in a quote
@@ -73,7 +75,7 @@ export function wordsIn(root: Element, words: string, drawn: (r: Range) => boole
     return quoted
   }
   const parts = words.split(/\n+|\S*:\/\/\S*/).sort((a, b) => b.length - a.length)
-  return find(words, LEAST) ?? parts.reduce<Range | null>((found, p) => found ?? find(p, LEAST_PART), null)
+  return find(words, LEAST) ?? find(words.replace(NUMBERED, ' '), LEAST) ?? parts.reduce<Range | null>((found, p) => found ?? find(p, LEAST_PART), null)
 }
 
 /** Not in what a newsletter hides, as the line it has a list show: some of it has a size all the same. */
