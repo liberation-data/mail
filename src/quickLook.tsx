@@ -25,10 +25,10 @@ export function openQuickLook(desk: Pick<Desk, 'open' | 'setRoute'>, files: read
   desk.setRoute(QUICK_LOOK, route)
 }
 
-/** Tells, as Mail starts and as an account is signed out of, which files opened from it were changed although read-only, and kept (#819). Stays until it is read: it is said once. */
+/** Tells, as Mail starts and as an account is signed out of, which files opened from it were changed although read-only, and kept (#819). Stays until it is read, beside one said before: it is said once. */
 export function KeptFiles() {
   const toast = useToast()
-  useEffect(() => watchKeptFiles(message => toast.show({ id: 'files:kept', message, duration: 0 })), [toast])
+  useEffect(() => watchKeptFiles(message => toast.show({ message, duration: 0 })), [toast])
   return null
 }
 

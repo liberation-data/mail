@@ -64,7 +64,12 @@ function createClearer({ note, session, logError = () => {} }) {
   async function clearLeft() {
     if (cutOff.length) await clear(...cutOff);
   }
-  return { noted, clear, cutOff, clearLeft };
+  /**
+   * Those of [cutOff] that are signed out of, by the service's [accounts] (GET /api/accounts; not an array when it didn't
+   * say): one signed in failed to be, or was signed in to again since, and an editor may have its files open.
+   */
+  const signedOut = accounts => cutOff.filter(id => !Array.isArray(accounts) || !accounts.some(a => a?.id === id && a.state !== 'signed-out'));
+  return { noted, clear, signedOut, clearLeft };
 }
 
 module.exports = { createClearer, signsOut };

@@ -28,13 +28,13 @@ describe('what Chromium keeps of an account signed out of (#819)', () => {
     expect(notedThen).toEqual([true])
     // Stopped here: the page never said it was done.
     const next = createClearer({ note, session: () => ses })
-    expect(next.cutOff).toEqual(['imap:ada@example.org'])
+    expect(next.signedOut(null)).toEqual(['imap:ada@example.org'])
     await next.clearLeft()
     expect(ses.clearCache).toHaveBeenCalledTimes(1)
     expect(ses.clearStorageData).toHaveBeenCalledWith({ storages: ['cookies'] })
     expect(existsSync(note)).toBe(false)
     const after = createClearer({ note, session: () => ses })
-    expect(after.cutOff).toEqual([])
+    expect(after.signedOut(null)).toEqual([])
     await after.clearLeft()
     expect(ses.clearCache).toHaveBeenCalledTimes(1)
   })
@@ -72,10 +72,20 @@ describe('what Chromium keeps of an account signed out of (#819)', () => {
     clearer.noted('gmail:bo@example.org')
     ses.clearCache.mockImplementationOnce(async () => clearer.noted('imap:cy@example.org'))
     await clearer.clear('imap:ada@example.org')
-    expect(createClearer({ note, session: chromium }).cutOff).toEqual(['gmail:bo@example.org', 'imap:cy@example.org'])
+    expect(createClearer({ note, session: chromium }).signedOut(null)).toEqual(['gmail:bo@example.org', 'imap:cy@example.org'])
     await clearer.clear('gmail:bo@example.org')
     await clearer.clear('imap:cy@example.org')
     expect(existsSync(note)).toBe(false)
+  })
+
+  it('tells the accounts signed out of from those whose sign-out failed, or that were signed in to again', () => {
+    const note = join(tmp(), 'signing-out')
+    const [gone, half, still] = ['imap:ada@example.org', 'gmail:bo@example.org', 'imap:cy@example.org']
+    for (const account of [gone, half, still]) createClearer({ note, session: chromium }).noted(account)
+    const { signedOut } = createClearer({ note, session: chromium })
+    expect(signedOut([{ id: half, state: 'signed-out' }, { id: still, state: 'signed-in' }])).toEqual([gone, half])
+    // The service didn't say.
+    expect(signedOut(null)).toEqual([gone, half, still])
   })
 
   it('has the cache cleared for a note that isn’t whole', async () => {

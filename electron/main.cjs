@@ -206,12 +206,15 @@ function tellSignIn() {
   });
 }
 
+/** The service's accounts as last read; null until they are. */
+let accountsRead = null;
 /** Signed in or out, as the service's accounts say (svc.signInFromAccounts). */
 async function readAccounts() {
   if (!service.url) return;
   try {
     const res = await fetch(`${service.url}/api/accounts`, { signal: AbortSignal.timeout(5000) });
     const { accounts } = await res.json();
+    accountsRead = accounts;
     const found = svc.mailElsewhere(accounts);
     if (found && !elsewhere) log(`No account in ${svc.paths().db} yet, and there is mail in ${found.db}, the account's own home folder: MAIL_DB opens that`);
     elsewhere = found;
@@ -969,7 +972,7 @@ async function start() {
   watchSignIn();
   // What earlier runs' Open left in the temp folder.
   try {
-    keptFiles.add(opener.clean({ signedOut: clearer.cutOff }));
+    keptFiles.add(opener.clean({ signedOut: clearer.signedOut(accountsRead) }));
   } catch (error) {
     logError('Clearing opened files:', error);
   }
