@@ -164,6 +164,20 @@ class ReaderTest {
     }
 
     @Test
+    fun `with no company named, the first word of each name of theirs is one, as a longer form of it (#792)`() {
+        val names = Reader.of(mine, listOf("Elizabeth (Liz) Blake"), listOf("Liz Blake")).names
+        for (n in listOf("Elizabeth", "Liz")) assertTrue(n in names, "$n in $names")
+    }
+
+    @Test
+    fun `each address's account name is asked for once, however much was sent (#792)`() {
+        teamMail("alex@example.org", "Acme Support")
+        val asked = mutableListOf<String>()
+        Reader.learn(store, setOf(alex), mine) { asked += it; if (it == "alex@example.org") "Acme Support" else null }
+        assertEquals(mine.toList(), asked)
+    }
+
+    @Test
     fun `only a team's names, and an address used as one, leave colleagues out without the store too (#792)`() {
         assertEquals(listOf("Acme Support"), Reader.of(mine, listOf("alex@example.org", "Acme Support", "Sam at Acme")).names)
     }

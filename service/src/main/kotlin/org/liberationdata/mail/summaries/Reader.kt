@@ -71,8 +71,10 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
                 else -> displayNames.filter(::isName).take(1)
             }
             val shown = (accountNames + sent).map(::oneLine).map(::turned).filter(::isName)
-            // The first word after any title ("Dr Alex Blake" is "Alex", never "Dr"), if a first name of theirs ("Acme - Alex" gives no "Acme").
-            val first = shown.mapNotNull { n -> n.split(' ').dropWhile(Names::isTitle).takeIf { it.size > 1 }?.first() }.filter { Names.words(it).firstOrNull() in firstNames }
+            // The first word after any title ("Dr Alex Blake" is "Alex", never "Dr"); with a company or a team named too, only a
+            // first name of theirs ("Acme - Alex" gives no "Acme"). With none, "Elizabeth (Liz) Blake" gives "Elizabeth" as well.
+            val company = (accountNames + displayNames).any(::isOrganisation)
+            val first = shown.mapNotNull { n -> n.split(' ').dropWhile(Names::isTitle).takeIf { it.size > 1 }?.first() }.filter { !company || Names.words(it).firstOrNull() in firstNames }
             val surnames = people.map(::oneLine).map(::turned).filter(::isName).mapNotNull { n -> n.split(' ').takeIf { it.size > 1 }?.last() }
                 .flatMap { s -> TITLES.map { "$it $s" } }
             // The first names of others who send from the reader's addresses: a greeting or sign-off with one of them is theirs.
@@ -93,11 +95,13 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
             fun namesOn(from: (String) -> Boolean) = sent.filter { from(it.email.lowercase()) }.groupBy { it.name!! }.map { (name, rows) -> Triple(name, rows.sumOf { it.count }, rows.maxOf { it.last }) }
                 .sortedWith(compareByDescending<Triple<String, Int, Long>> { it.second }.thenByDescending { it.third }.thenBy { it.first }).map { it.first }
             val sentNames = namesOn { true }
-            val accountNames = mine.mapNotNull(accountName)
+            // Asked for once an address: each reads the accounts' file.
+            val named = mine.associateWith(accountName)
+            val accountNames = named.values.filterNotNull()
             // Beside a team's account, a person's own may have no name set: the sent mail of the others says it.
-            val firstNames = firstNames(accountNames, sentNames).ifEmpty { firstNames(emptyList(), namesOn { a -> accountName(a)?.let(::isOrganisation) != true }) }
+            val firstNames = firstNames(accountNames, sentNames).ifEmpty { firstNames(emptyList(), namesOn { a -> named[a]?.let(::isOrganisation) != true }) }
             if (companiesOnly(firstNames, accountNames, sentNames)) return of(mine, sentNames, accountNames, firstNames = firstNames)
-            val teams = mine.filterTo(HashSet()) { a -> (accountName(a)?.takeIf(::isName) ?: namesOn { it == a }.firstOrNull(::isName))?.let(::isOrganisation) == true }
+            val teams = mine.filterTo(HashSet()) { a -> (named[a]?.takeIf(::isName) ?: namesOn { it == a }.firstOrNull(::isName))?.let(::isOrganisation) == true }
             // Signed by the reader: sent, under no name or under theirs.
             val own = store.messages(store.newestMessageIds(accounts, mine, null, null, OWN).map { it.first })
                 .filter { m -> MailStore.isSent(m.labelIds.orEmpty()) && (if (m.fromName.isNullOrBlank()) m.fromEmail?.lowercase() !in teams else theirs(m.fromName, firstNames)) }
