@@ -70,7 +70,7 @@ sealed interface Found {
      * No server: none running, none that proved itself, or none Mail could start ([why], for the log: never the key).
      * [stuck] is what someone could do about it, where that is known; [version], of a server running that is too old.
      */
-    data class NotRunning(val why: String, val stuck: Stuck? = null, val version: String? = null) : Found
+    data class NotRunning(val why: String, val stuck: Stuck? = null, val version: String? = null, val launcher: String? = null) : Found
     /** A server of a newer Fornax4j line than this Mail uses ([version]). */
     data class NeedsUpdate(val version: String) : Found
 }
@@ -97,6 +97,8 @@ enum class Stuck(val json: String) {
     NOT_STARTED("not-started"),
     /** fornax-api can't start one on this platform (Windows, so far). */
     NOT_HERE("not-here"),
+    /** Installed for all users ([Found.NotRunning.launcher]), where fornax-api doesn't look for a launcher to start. */
+    ALL_USERS("all-users"),
 }
 
 /**
@@ -116,6 +118,8 @@ class ServerDiscovery(
     private val tests: Boolean = System.getProperty("mail.test") == "true",
     /** Whether a look may start a server at all: never in Mail's own tests ([tests]), so they never run a real install's launcher. */
     private val mayStart: Boolean = !tests,
+    /** Where a Fornax4j installed for all users has its launcher ([FOR_ALL_USERS]): none in Mail's own tests, which never look at the real machine's. */
+    private val forAllUsers: List<Path> = if (tests) emptyList() else FOR_ALL_USERS,
 ) {
     /**
      * In Mail's own tests with no data directory named (here or by FORNAX_DATA_DIR), none is looked for: fornax-api
@@ -137,7 +141,19 @@ class ServerDiscovery(
      * running, started by the launcher Fornax4j's install names, then found the same way. Never writes or deletes
      * anything of Fornax4j's.
      */
-    fun find(start: Start = Start.NEVER): Found {
+    fun find(start: Start = Start.NEVER): Found = forAllUsers(look(start))
+
+    /**
+     * [found], or, where it is that Fornax4j isn't installed and one is installed for all users at a place fornax-api
+     * doesn't look ([FOR_ALL_USERS]), that: said with its launcher, looked for again at each look, never run.
+     */
+    private fun forAllUsers(found: Found): Found {
+        if (found !is Found.NotRunning || found.stuck != Stuck.NOT_INSTALLED) return found
+        val launcher = forAllUsers.firstOrNull(::runnable) ?: return found
+        return found.copy(stuck = Stuck.ALL_USERS, launcher = launcher.toString())
+    }
+
+    private fun look(start: Start): Found {
         if (ownTestsOnly) return Found.NotRunning(TESTS)
         // An operator's override names any program as the launcher, and fornax-api would run it first: then Mail starts none.
         val allowed = mayStart && (start == Start.ALLOWED || (start == Start.IF_CHANGED && failed?.let { installed() != it.before } == true))
@@ -300,6 +316,7 @@ class ServerDiscovery(
     /**
      * Whether fornax-api would run [launcher], which the install record names: a file that can be run, and that no one
      * else could change. One it wouldn't is passed over for a launcher at the other places, so its version says nothing.
+     * The same check makes a launcher for all users ([FOR_ALL_USERS]) count as installed.
      */
     private fun runnable(launcher: Path): Boolean = Files.isRegularFile(launcher) && Files.isExecutable(launcher) && runCatching {
         val me = StrictModes.processUid()
@@ -332,6 +349,14 @@ class ServerDiscovery(
         const val NOT_RUNNING = "none running"
         const val TESTS = "none looked for in Mail's own tests, as no FORNAX_DATA_DIR is set"
         const val OVERRIDDEN = "none running, and FORNAX_SERVER_COMMAND is set: Mail starts only the launcher Fornax4j's install names"
+
+        /**
+         * Where a Fornax4j installed for all users has its launcher, and fornax-api 0.4.11 doesn't look (#805): Fornax4j
+         * Studio's rpm and deb write /usr/bin/fornax, its Install fornax command on macOS /usr/local/bin/fornax, and
+         * neither writes an install record. Only said, never run: what is started is fornax-api's choice
+         * (fornax4j#1457, for fornax-api to find such an install and say where it looked).
+         */
+        val FOR_ALL_USERS: List<Path> = listOf(Path.of("/usr/bin/fornax"), Path.of("/usr/local/bin/fornax"))
 
         /** Whether [version] is past [VERSIONS]' line (a major above 0, or 0.y with y over 4); "dev" and the like are not. */
         internal fun newer(version: String): Boolean {

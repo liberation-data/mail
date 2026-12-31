@@ -101,7 +101,7 @@ data class ModelsStatus(
     val checked: Long,
     /** Whether Mail started the server (its install's launcher, run by Mail): Settings says so. */
     val startedByMail: Boolean = false,
-    /** Not running, and what someone can do about it is known ([Stuck.json]): `not-installed`, `too-old`, `not-started` or `not-here`. */
+    /** Not running, and what someone can do about it is known ([Stuck.json]): `not-installed`, `too-old`, `not-started`, `not-here` or `all-users`. */
     val stuck: String? = null,
     /** When `too-old`: the oldest Fornax4j that will do. */
     val needs: String? = null,
@@ -112,6 +112,8 @@ data class ModelsStatus(
      * ([installed]), too old for Mail or just older (#752). Settings offers Restart Fornax4j then.
      */
     val restart: Boolean = false,
+    /** When `all-users`: the launcher of the Fornax4j installed for all users, which Mail can't start yet (#805). */
+    val launcher: String? = null,
 ) {
     /** How `mail-service models` says it, on its first line: with a later one installed, to restart, as Settings says (#752). */
     fun said(): String {
@@ -119,7 +121,9 @@ data class ModelsStatus(
         return when (state) {
             RUNNING -> "Fornax4j ${version ?: ""} is running on this computer$newer"
             NEEDS_UPDATE -> "Mail needs an update for this Fornax4j"
-            else -> if (version != null) "Fornax4j $version is running on this computer, and Mail needs $needs or newer$newer"
+            // By the launcher's own path, as fornax-api never looks on PATH, where another fornax could come first.
+            else -> if (stuck == Stuck.ALL_USERS.json) "Fornax4j's fornax command is ${launcher?.let { "at $it" } ?: "installed for all users"}, but Mail can't start that one yet: run ${launcher ?: "fornax"} server"
+                else if (version != null) "Fornax4j $version is running on this computer, and Mail needs $needs or newer$newer"
                 else "No Fornax4j running on this computer: Mail starts it as it opens, or run fornax server"
         }
     }

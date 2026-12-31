@@ -99,8 +99,8 @@ class ServerDiscoveryTest {
         assertTrue(asked.filter { it.first == "/health" }.all { it.second == null }, "the token was sent to /health")
     }
 
-    private fun discovery(env: Map<String, String> = emptyMap()) =
-        ServerDiscovery(dataDir = dir, env = env::get, startWithin = Duration.ofSeconds(10), log = { logs += it }, mayStart = true)
+    private fun discovery(env: Map<String, String> = emptyMap(), forAllUsers: List<Path> = emptyList()) =
+        ServerDiscovery(dataDir = dir, env = env::get, startWithin = Duration.ofSeconds(10), log = { logs += it }, mayStart = true, forAllUsers = forAllUsers)
 
     /** The discovery file's path, as fornax-api has it for this machine. */
     private val file: Path get() = Fornax4jDiscovery.file(dir)
@@ -278,6 +278,56 @@ class ServerDiscoveryTest {
         // It looked only in this run's account home: install.json, then where install.sh puts the launcher.
         assertTrue(home.resolve(".local/share/fornax/install.json").toString() in found.why, found.why)
         assertFalse(Path.of(System.getProperty("user.home"), ".local").toString() + "/" in found.why, found.why)
+    }
+
+    @Test
+    fun `Fornax4j installed for all users, where fornax-api doesn't look, is said with its launcher, and never run (#805)`() {
+        // As Fornax4j Studio's rpm and deb put it at /usr/bin/fornax: here, a made-up one in this run's account home.
+        val bin = Files.createDirectories(home.resolve(".local/usr/bin"))
+        val shared = Files.writeString(bin.resolve("fornax"), "#!/bin/sh\necho shared >> '$launched'\n")
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"))
+        val d = discovery(forAllUsers = listOf(dir.resolve("none/fornax"), shared))
+        val found = assertIs<Found.NotRunning>(d.find(Start.ALLOWED))
+        assertEquals(Stuck.ALL_USERS to shared.toString(), found.stuck to found.launcher)
+        // fornax-api's words still go to the log, as it looked only at the account's own places.
+        assertTrue(found.why.startsWith("Mail can't start Fornax4j: Fornax4j isn't installed"), found.why)
+        // Later looks say it too, and none runs it.
+        assertEquals(Stuck.ALL_USERS, assertIs<Found.NotRunning>(d.find(Start.IF_CHANGED)).stuck)
+        assertEquals(Stuck.ALL_USERS, assertIs<Found.NotRunning>(d.find()).stuck)
+        assertEquals(emptyList(), runs())
+        // One others could change isn't taken for an install, nor one gone.
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwxrwxrwx"))
+        assertEquals(Found.NotRunning(found.why, Stuck.NOT_INSTALLED), d.find(Start.ALLOWED))
+        Files.delete(shared)
+        assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        // The account's own install, which fornax-api starts, comes first.
+        Files.writeString(shared, "#!/bin/sh\n")
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"))
+        installLauncher()
+        assertTrue(assertIs<Found.Running>(d.find(Start.ALLOWED)).startedByMail)
+        assertEquals(1, runs().size)
+    }
+
+    @Test
+    fun `a link for all users is followed as fornax-api follows one, into no folder others could write (#805)`() {
+        // As update-alternatives makes /usr/bin/fornax a link: to a launcher no one else could change, it is said by the link's name.
+        val safe = Files.createDirectories(home.resolve(".local/opt/fornax"))
+        val launcher = Files.writeString(safe.resolve("fornax"), "#!/bin/sh\necho linked >> '$launched'\n")
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwx------"))
+        val link = Files.createSymbolicLink(Files.createDirectories(home.resolve(".local/usr/bin")).resolve("fornax"), launcher)
+        val d = discovery(forAllUsers = listOf(link))
+        assertEquals(Stuck.ALL_USERS to link.toString(), assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).let { it.stuck to it.launcher })
+        // In a folder its group could write, someone else could put their own in its place: not taken for an install.
+        Files.setPosixFilePermissions(safe, PosixFilePermissions.fromString("rwxrwx---"))
+        assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        assertEquals(emptyList(), runs())
+    }
+
+    @Test
+    fun `Mail's own tests never look for an install for all users on the real machine (#805)`() {
+        val d = ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, startWithin = Duration.ofSeconds(10), mayStart = true)
+        assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        assertEquals(listOf(Path.of("/usr/bin/fornax"), Path.of("/usr/local/bin/fornax")), ServerDiscovery.FOR_ALL_USERS)
     }
 
     @Test

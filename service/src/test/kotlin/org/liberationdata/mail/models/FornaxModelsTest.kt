@@ -550,4 +550,21 @@ class FornaxModelsTest {
             TestAccountHome.HOME.resolve(".local").toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `a Fornax4j installed for all users that Mail can't start is said with its launcher, and Settings is told where (#805)`() {
+        val shared = Files.createDirectories(TestAccountHome.HOME.resolve(".local/usr/bin")).resolve("fornax")
+        Files.writeString(shared, "#!/bin/sh\nexit 1\n")
+        Files.setPosixFilePermissions(shared, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+        try {
+            val m = FornaxModels(
+                ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, log = { logs += it }, mayStart = true, forAllUsers = listOf(shared)),
+                roles = { RoleModels.DEFAULT }, log = { logs += it },
+            )
+            val s = m.status(check = true, start = Start.ALLOWED)
+            assertEquals(listOf(ModelsStatus.NOT_RUNNING, "all-users", shared.toString(), null), listOf(s.state, s.stuck, s.launcher, s.version))
+        } finally {
+            TestAccountHome.HOME.resolve(".local").toFile().deleteRecursively()
+        }
+    }
 }

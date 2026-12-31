@@ -45,7 +45,7 @@ export interface ModelsStatus {
   readonly roles: readonly RoleStatus[]
   readonly checked: number
   /** Not running, and why, as far as someone can do something about it (absent from a service from before). */
-  readonly stuck?: 'not-installed' | 'too-old' | 'not-started' | 'not-here' | null
+  readonly stuck?: 'not-installed' | 'too-old' | 'not-started' | 'not-here' | 'all-users' | null
   /** Too old: the oldest Fornax4j that will do. */
   readonly needs?: string | null
   /** Mail started the server, with the launcher Fornax4j's install names (absent from a service from before). */
@@ -54,7 +54,15 @@ export interface ModelsStatus {
   readonly installed?: string | null
   /** The one running is older than the one installed, which Mail uses: Settings offers Restart Fornax4j (#752). */
   readonly restart?: boolean
+  /** When `all-users`: the launcher of the Fornax4j installed for all users, which Mail can't start yet (#805). */
+  readonly launcher?: string | null
 }
+
+/**
+ * The command that starts Fornax4j's server from [launcher], the one installed for all users (#805): by its own path,
+ * as fornax-api never looks on PATH, where another fornax could come first. Without one, the command's name.
+ */
+export const serverCommand = (launcher: string | null | undefined): string => `${launcher || 'fornax'} server`
 
 /** What each role does, in Settings' words, in the order shown. */
 export const ROLE_LABELS: readonly (readonly [ModelJob, string])[] = [
