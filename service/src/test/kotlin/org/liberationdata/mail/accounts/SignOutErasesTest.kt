@@ -4,18 +4,38 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import org.liberationdata.mail.ai.Passages
+import org.liberationdata.mail.contacts.AccountContacts
+import org.liberationdata.mail.contacts.AddressBooks
+import org.liberationdata.mail.contacts.Card
+import org.liberationdata.mail.contacts.KeptBook
+import org.liberationdata.mail.contacts.KeptCard
+import org.liberationdata.mail.contacts.PhotoKeeper
+import org.liberationdata.mail.gmail.Did
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Parts
 import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.search.SearchIndex
+import org.liberationdata.mail.search.SmartMailbox
+import org.liberationdata.mail.search.SmartMailboxes
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
+import org.liberationdata.mail.store.EventTryNode
+import org.liberationdata.mail.store.FolderNode
+import org.liberationdata.mail.store.InviteAnswerNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.OrganisedEventNode
+import org.liberationdata.mail.store.OutgoingFiles
+import org.liberationdata.mail.store.PictureNode
 import org.liberationdata.mail.store.QuietMoved
+import org.liberationdata.mail.store.QuietRule
+import org.liberationdata.mail.store.QuietRules
+import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.SummaryNode
+import org.liberationdata.mail.store.WebPictureNode
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.summaries.OwnMessage
 import java.net.InetSocketAddress
@@ -26,9 +46,12 @@ import java.util.concurrent.Executors
 import java.util.zip.GZIPInputStream
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.isRegularFile
+import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -54,21 +77,29 @@ class SignOutErasesTest {
     private class Words(
         val owner: String, val sender: String, val senderName: String, val written: String, val subject: String, val body: String,
         val fileName: String, val fileText: String, val bigFile: String, val summary: String, val notes: String, val draft: String, val passage: String,
+        /** What its mail calls the person both accounts have mail from. */
+        val sharedName: String,
+        /** Kept of it only where the other account's data meets it ([cross]): a summary of a conversation of both, an invitation, a contact, a file to send. */
+        val spanning: String, val invite: String, val contact: String, val outgoing: String,
     ) {
-        val all get() = listOf(owner, sender, senderName, written, subject, body, fileName, fileText, bigFile, summary, notes, draft, passage)
+        val all get() = listOf(owner, sender, senderName, written, subject, body, fileName, fileText, bigFile, summary, notes, draft, passage, sharedName)
+        val cross get() = listOf(spanning, invite, contact, outgoing)
         val email get() = "$owner@example.com"
     }
 
     private val ada = Words(
         owner = "qajvorlund", sender = "zibwettlan", senderName = "xuplomarck", written = "vekdrossin", subject = "jormquastel", body = "wyxtrombal",
         fileName = "fizquandrel", fileText = "ghulvetrask", bigFile = "kribblonzet", summary = "yalmistrok", notes = "plorvanduk", draft = "drumquivel", passage = "nebzorlath",
+        sharedName = "osquabelt", spanning = "brimtolsek", invite = "glanvoshet", contact = "hepwintrol", outgoing = "kostrumvel",
     )
     private val bea = Words(
-        owner = "obstrevlin", sender = "huntzibrol", senderName = "ixmortlung", written = "unkvelostra", subject = "ezquarnith", body = "ryvoltashp",
+        // After the first's in the alphabet, so a conversation of both is named by the first's thread.
+        owner = "tobstrevlin", sender = "huntzibrol", senderName = "ixmortlung", written = "unkvelostra", subject = "ezquarnith", body = "ryvoltashp",
         fileName = "taflunorki", fileText = "smivergolt", bigFile = "lepzondrik", summary = "corvathnil", notes = "mipstrolve", draft = "bevunkrast", passage = "aklewtrozy",
+        sharedName = "duvrelpisk", spanning = "ewtrimbol", invite = "fopselgurn", contact = "yuntrapelk", outgoing = "zovkleptar",
     )
-    /** Someone both accounts have mail from. */
-    private val shared = "Shared Person <shared@example.org>"
+    /** Someone both accounts have mail from, each calling them by a name of its own; one message of theirs came to both. */
+    private val shared = "shared@example.org"
 
     private val accountsByEmail = mapOf(ada.email to ada, bea.email to bea)
 
@@ -80,7 +111,10 @@ class SignOutErasesTest {
         dir.deleteRecursively()
     }
 
-    /** Six messages for each account: four received, from its own correspondent and from the shared one, and two it sent. */
+    /**
+     * Six messages for each account: four received, from its own correspondent and from the shared one, and two it sent.
+     * The shared one's first (m1) came to both: one Message-ID, so each account's first conversation is one of both.
+     */
     private fun handle(ex: HttpExchange) {
         val path = ex.requestURI.path.removePrefix("/gmail")
         val parts = path.split('/').filter { it.isNotEmpty() }
@@ -92,10 +126,11 @@ class SignOutErasesTest {
             val from = when {
                 n >= 4 -> "Owner Self <${w.email}>"
                 n % 2 == 0 -> "${w.senderName} Correspondent <${w.sender}@example.net>"
-                else -> shared
+                else -> "${w.sharedName} Shared <$shared>"
             }
             val to = if (n >= 4) "Written To <${w.written}@example.net>" else w.email
-            return listOf("From" to from, "To" to to, "Subject" to "About ${w.subject} today", "Message-ID" to "<$id.${w.owner}@example.com>")
+            val messageId = if (n == 1) "<both-$id@example.org>" else "<$id.${w.owner}@example.com>"
+            return listOf("From" to from, "To" to to, "Subject" to "About ${w.subject} today", "Message-ID" to messageId)
         }
         fun whole(id: String) = mapOf("id" to id, "payload" to Parts.part("", "multipart/mixed", headers = headersOf(id).toMap(), parts = listOf(
             Parts.part("0", "text/html", data = "<p>Hello ${w.body} there</p>"),
@@ -129,10 +164,14 @@ class SignOutErasesTest {
         val index = SearchIndex(data.resolve("search.db"))
         val passages = Passages(data.resolve(Passages.FILE))
         val files = ContentFiles(data)
+        val preferences = Preferences(data.resolve("preferences.json"))
+        val quietMoved = QuietMoved(data.resolve(QuietMoved.FILE))
+        val addressBooks = AddressBooks(data.resolve("contacts"))
+        val outgoing = OutgoingFiles(store, data, freeSpace = { Long.MAX_VALUE })
         val accounts = Accounts(
             store, MemorySecrets(), AccountList(data.resolve("accounts.json")), files, index,
             gmailFor = { GmailClient(OAuthToken(it), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail") },
-            signIn = null, log = {}, preferences = Preferences(data.resolve("preferences.json")), quietMoved = QuietMoved(data.resolve(QuietMoved.FILE)),
+            signIn = null, log = {}, preferences = preferences, quietMoved = quietMoved, addressBooks = addressBooks,
             signedOut = { passages.forgetAccount(it) },
         )
 
@@ -147,7 +186,8 @@ class SignOutErasesTest {
                 accounts.run(id)?.content?.wake()
                 store.counts(id).fetched == 6L && store.contentCounts(id).let { it.bodies == 6L && it.files == 12L } && index.search(w.body, 100).size == 6
             }
-            val thread = Ids.thread(id, "t0")
+            // Of its second conversation: its first may be one of both accounts.
+            val thread = Ids.thread(id, "t1")
             val conversation = store.thread(thread)!!.conversationOf
             assertTrue(store.saveSummary(SummaryNode(conversation, conversation, id, thread, listOf(id), listOf("m0"), now, "They talk of ${w.summary}.", "Notes: ${w.notes}", "made-up", writtenAt = now)))
             store.saveDraftIfNewer(DraftNode(id = "kept-${w.owner}", rev = 1, account = id, kind = "new", route = "new", to = "${w.draft}@example.net", subject = "Re ${w.draft}", html = "<p>${w.draft}</p>", modifiedAt = 1))
@@ -158,6 +198,7 @@ class SignOutErasesTest {
         }
 
         override fun close() {
+            accounts.ids().forEach(addressBooks::stop)
             accounts.runs().forEach { it.stop() }
             passages.close()
             index.close()
@@ -174,7 +215,9 @@ class SignOutErasesTest {
     }
 
     /** Each of [w]'s words found in a file under [data], whole or its end, with the file: as `word in file`. */
-    private fun found(w: Words): List<String> {
+    private fun found(w: Words): List<String> = found(w.all)
+
+    private fun found(words: List<String>): List<String> {
         val files = Files.walk(data).use { s -> s.filter { it.isRegularFile() }.toList() }
         return files.flatMap { f ->
             val raw = Files.readAllBytes(f)
@@ -183,8 +226,34 @@ class SignOutErasesTest {
             val all = listOfNotNull(raw, unzipped)
             // In UTF-8 and UTF-16 (a SQLite file may keep its text in either).
             fun has(word: String) = listOf(Charsets.UTF_8, Charsets.UTF_16LE, Charsets.UTF_16BE).any { cs -> all.any { contains(it, word.toByteArray(cs)) } }
-            w.all.filter { word -> has(word) || has(word.drop(3)) }.map { "$it in ${data.relativize(f)}" }
+            words.filter { word -> has(word) || has(word.drop(3)) }.map { "$it in ${data.relativize(f)}" }
         }
+    }
+
+    /**
+     * Where in the store each of [words] is, whole or its end: as `Label.property` of the nodes that hold it. Read from the
+     * store's file itself, with a connection of its own, so nothing the store would leave out of a read is missed.
+     */
+    private fun nodesWith(words: List<String>): Map<String, Set<String>> {
+        val found = LinkedHashMap<String, MutableSet<String>>()
+        DriverManager.getConnection("jdbc:sqlite:${data.resolve("mail.db")}").use { c ->
+            val table = c.createStatement().use { st ->
+                st.executeQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%labels%' AND sql LIKE '%props%'").use { it.next(); it.getString(1) }
+            }
+            c.createStatement().use { st ->
+                st.executeQuery("SELECT labels, props FROM \"$table\"").use { rs ->
+                    while (rs.next()) {
+                        val label = json.readValue(rs.getString(1), List::class.java).joinToString(":")
+                        val props = json.readValue(rs.getString(2), Map::class.java)
+                        for ((key, value) in props) {
+                            val text = json.writeValueAsString(value)
+                            for (word in words) if (word in text || word.drop(3) in text) found.getOrPut(word) { HashSet() } += "$label.$key"
+                        }
+                    }
+                }
+            }
+        }
+        return found
     }
 
     private fun contains(hay: ByteArray, needle: ByteArray): Boolean {
@@ -221,47 +290,158 @@ class SignOutErasesTest {
         assertEquals(emptyList(), found(ada), "once the stores are closed")
     }
 
+    /** A contact of [w]'s, in an address book of its own: as a provider's would be read. */
+    private fun contactsOf(w: Words) = object : AccountContacts {
+        override val name = "made-up"
+        override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit, photos: PhotoKeeper) =
+            mapOf("book" to KeptBook(ctag = "1", cards = mapOf("card" to KeptCard("e1", Card(name = "${w.contact} Person", emails = listOf("${w.contact}@example.net"))))))
+    }
+
+    /**
+     * Everywhere the data of [a] (signed in as [ada]) can come to be kept beside that of [b] ([bea]), as the inventory in
+     * docs/ARCHITECTURE.md (Signing out) lists them, each with [ada]'s words: what is the other's own stays, and the
+     * rest goes as [a] is signed out of ([CROSS_LEFT] says which of [ada]'s words stay, and where).
+     */
+    private fun Mail.meet(a: String, b: String) {
+        val mA0 = Ids.message(a, "m0")
+        val tA0 = Ids.thread(a, "t0")
+        // The first's own kinds the mail doesn't make here: a sender's logos looked up, an IMAP folder, a version of a draft made elsewhere.
+        store.savePicture(PictureNode("$a|${ada.sender}.example", a, "${ada.sender}.example", checkedAt = now, expiresAt = now))
+        store.saveWebPicture(WebPictureNode("$a|w|${ada.sender}", a, "gravatar", "${ada.sender}@example.net", checkedAt = now, expiresAt = now))
+        store.saveFolder(FolderNode("$a:f:box", a, "inbox", "${ada.subject} folder", 1))
+        store.noteDraftVersion(a, Ids.message(a, "m2"), Ids.message(a, "m3"))
+        // A file to send of each, on a draft of each.
+        val fileA = outgoing.keep("${ada.outgoing}.txt", "words ${ada.outgoing} inside".byteInputStream())
+        val fileB = outgoing.keep("${bea.outgoing}.txt", "words ${bea.outgoing} inside".byteInputStream())
+        store.saveDraftIfNewer(DraftNode(id = "files-${ada.owner}", rev = 1, account = a, kind = "new", route = "new", html = "<p>Files</p>", attachments = listOf(fileA.id), modifiedAt = 1))
+        // The other's reply to the first's message (From changed to the other's), quoting it, from the first's mailbox,
+        // with a file of the message it answers still to be fetched: what it says is the other's own, its links to the
+        // first's mail aren't.
+        store.saveDraftIfNewer(DraftNode(
+            id = "reply-${bea.owner}", rev = 1, account = b, kind = "reply", route = "reply@${ada.email}:$tA0", threadId = tA0, inReplyTo = mA0,
+            to = shared, subject = "Re: a word", html = "<p>${bea.draft} answers</p><blockquote>${ada.body}</blockquote>",
+            attachments = listOf("received:$mA0:a:1", fileB.id), modifiedAt = 1,
+        ))
+        // Sent from the first, as far as is known, before From was changed: kept as the other's, naming the first (Outcomes.forget).
+        store.saveSend(SendNode(SendNode.idOf(a, "send-moved"), a, "send-moved", SendNode.LEFT, draft = "reply-${bea.owner}", at = now, digest = "x"))
+        // The other's draft opened from the first's Drafts, its copy there found gone and likely sent from its Sent; and
+        // a copy in each account's Drafts.
+        val mA2 = Ids.message(a, "m2")
+        store.saveDraftIfNewer(DraftNode(
+            id = "opened-${bea.owner}", rev = 1, account = b, kind = "new", route = "server-draft:$mA2", html = "<p>${bea.draft} opened</p>",
+            adopt = mA2, adopted = DraftNode.TAKEN, changedTo = "m2-later", bccFrom = mA2, tookFiles = true, modifiedAt = 1,
+        ))
+        store.noteGone("opened-${bea.owner}", a, from = 1, at = 2)
+        store.noteSentAs("opened-${bea.owner}", Ids.message(a, "m4"))
+        store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf("opened-${bea.owner}", a), "opened-${bea.owner}", a, messageId = "<copy.${ada.owner}@example.com>", serverId = "r-a", rev = 1))
+        store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf("opened-${bea.owner}", b), "opened-${bea.owner}", b, messageId = "<copy.${bea.owner}@example.com>", serverId = "r-b", rev = 1))
+        // A draft of no account opened from the first's, and one of the other's opened from it, then discarded.
+        store.saveDraftIfNewer(DraftNode(id = "loose-open", rev = 1, kind = "new", route = "server-draft:$mA0", html = "<p>Loose</p>", adopt = mA0, adopted = DraftNode.LEFT, modifiedAt = 1))
+        store.saveDraftIfNewer(DraftNode(id = "dropped-${bea.owner}", rev = 1, account = b, kind = "new", route = "server-draft:$mA2", html = "<p>Dropped</p>", adopt = mA2, adopted = DraftNode.TAKEN, modifiedAt = 1))
+        store.removeDraft("dropped-${bea.owner}", DraftTombstoneNode.DISCARDED, rev = 1)
+        // A summary of the conversation of both, and one of the other's part of it.
+        val both = store.thread(tA0)!!.conversationOf
+        val tB0 = Ids.thread(b, "t0")
+        assertEquals(both, store.thread(tB0)!!.conversationOf, "one conversation of both")
+        assertTrue(store.saveSummary(SummaryNode(both, both, b, tB0, listOf(a, b), listOf("m0"), now, "Both of ${ada.spanning}.", "Notes", "made-up", writtenAt = now)))
+        assertTrue(store.saveSummary(SummaryNode("$b|$both", both, b, tB0, listOf(b), listOf("m0"), now, "Its part.", "Notes", "made-up", writtenAt = now)))
+        // Invitations between the two: each organised one, each answered the other's; and a try of the first's.
+        val eventA = OrganisedEventNode.idOf(a, "uid-a@example.org")
+        store.saveOrganisedEvent(OrganisedEventNode(eventA, a, "uid-a@example.org", 0, "BEGIN:VCALENDAR\r\nSUMMARY:${ada.invite}\r\nATTENDEE:mailto:${bea.email}\r\nEND:VCALENDAR", """[{"email":"${bea.email}"}]""", "send-a", now))
+        store.saveEventTry(EventTryNode(EventTryNode.idOf(eventA, 1), eventA, a, 1, "press-a", "send-a2", """{"about":"${ada.invite}"}""", "{}"))
+        store.saveInviteAnswer(InviteAnswerNode(InviteAnswerNode.idOf(a, "uid-b@example.org", null), a, "uid-b@example.org", null, 0, "accepted", mA0, now))
+        store.saveOrganisedEvent(OrganisedEventNode(OrganisedEventNode.idOf(b, "uid-b@example.org"), b, "uid-b@example.org", 0, "BEGIN:VCALENDAR\r\nSUMMARY:${bea.invite}\r\nATTENDEE:mailto:${ada.email}\r\nEND:VCALENDAR", """[{"email":"${ada.email}"}]""", "send-b", now))
+        store.saveInviteAnswer(InviteAnswerNode(InviteAnswerNode.idOf(b, "uid-a@example.org", null), b, "uid-a@example.org", null, 0, "accepted", Ids.message(b, "m0"), now))
+        // A rule over Quiet naming the first's correspondent, what it moved in each, and a smart mailbox of the first's words: the person's own.
+        QuietRules(data.resolve(QuietRules.FILE)).put(0, listOf(QuietRule("rule", "${ada.sender}@example.net", madeAt = now)))
+        quietMoved.note(a, tA0, mA0, Did(mA0, "m0", added = setOf("INBOX")))
+        quietMoved.note(b, tB0, Ids.message(b, "m0"), Did(Ids.message(b, "m0"), "m0", added = setOf("INBOX")))
+        SmartMailboxes(data.resolve(SmartMailboxes.FILE)).put(0, listOf(SmartMailbox("box", "Box", ada.subject)))
+        // Each one's contacts, and what the settings say of each.
+        for ((id, w) in listOf(a to ada, b to bea)) addressBooks.start(id, contactsOf(w))
+        until("their contacts are kept") { Files.isDirectory(data.resolve("contacts")) && Files.list(data.resolve("contacts")).use { l -> l.filter { it.toString().endsWith(".json") }.count() } == 2L }
+        preferences.update { it.copy(contactsOff = setOf(a, b), aliasesRead = setOf(a, b)) }
+    }
+
     @Test
     fun `signing out of one account erases its data from disk, and another's stays`() {
         server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
         server.start()
         Mail().use { mail ->
-            val a = mail.signIn(ada)
+            // The other first: what the first's mail calls the person both have mail from is the name kept then.
             val b = mail.signIn(bea)
+            val a = mail.signIn(ada)
+            mail.meet(a, b)
+            assertEquals("${ada.sharedName} Shared", mail.store.people(listOf(shared)).values.single().name)
+            val words = ada.all + ada.cross
+            assertEquals(words.toSet(), found(words).map { it.substringBefore(" in ") }.toSet(), "every word is somewhere before")
+            assertEquals(emptySet(), filesIn(data) - KNOWN_FILES - TRANSIENT_FILES, "every file under the data folder is named by the inventory")
             val peopleOfBea = 4L
             assertTrue(mail.accounts.remove(a))
             // The shared person stays, named by the other's mail, as do its owner, its correspondent and the one it wrote
-            // to; the other's discarded draft is still known; and none of the first's words is anywhere, as a quit leaves the files.
-            assertEquals(Left(peopleOfBea, 1, emptyList()), Left(people(mail.store), tombstones(mail.store), found(ada)))
-            assertTrue(mail.store.people(listOf("shared@example.org")).isNotEmpty())
+            // to; the other's discarded draft is still known; and none of the first's words is anywhere, as a quit leaves
+            // the files, but those that are the other's own, or the person's, each where it is said to be.
+            assertEquals(CROSS_LEFT.nodes(ada), nodesWith(words))
+            assertEquals(Left(peopleOfBea, 2, CROSS_LEFT.files(ada)), Left(people(mail.store), tombstones(mail.store), found(words).sorted()))
+            assertEquals("${bea.sharedName} Shared", mail.store.people(listOf(shared)).values.single().name, "as the other's mail calls them")
             assertEquals(6, mail.index.search(bea.body, 100).size)
             assertEquals(1, mail.passages.search(bea.passage, 10).size)
-            assertTrue(mail.store.summary(mail.store.thread(Ids.thread(b, "t0"))!!.conversationOf) != null)
-            assertEquals(bea.all.toSet(), found(bea).map { it.substringBefore(" in ") }.toSet(), "the other's words are all still there")
+            assertTrue(mail.store.summary(mail.store.thread(Ids.thread(b, "t1"))!!.conversationOf) != null)
+            // Its first conversation is its own again; and what was kept of the first's in its drafts, sends and notes is
+            // gone, what it wrote and the first's address the message may have gone from staying.
+            assertNull(mail.store.thread(Ids.thread(b, "t0"))!!.conversation)
+            val reply = assertNotNull(mail.store.draft("reply-${bea.owner}"))
+            assertEquals(listOf(null, null, "new", "new"), listOf(reply.threadId, reply.inReplyTo, reply.route, reply.kind))
+            assertEquals(1, reply.attachments.size)
+            assertEquals(a, mail.store.sends("send-moved").single().wentFrom)
+            // Saved again as the window that was open had it, or from a copy the page kept: what it named of the first's mail stays out.
+            mail.store.saveDraftIfNewer(reply.copy(rev = 2, kind = "reply", route = "reply@${ada.email}:${Ids.thread(a, "t0")}", threadId = Ids.thread(a, "t0"), inReplyTo = Ids.message(a, "m0")))
+            assertEquals(listOf(null, null, "new"), mail.store.draft("reply-${bea.owner}")!!.let { listOf(it.threadId, it.inReplyTo, it.route) })
+            val opened = assertNotNull(mail.store.draft("opened-${bea.owner}"))
+            assertEquals(listOf(null, null, null, "", null, null), listOf(opened.adopt, opened.adopted, opened.changedTo, opened.bccFrom, opened.goneIn, opened.sentAs))
+            assertNull(mail.store.draft("loose-open")!!.adopt)
+            assertNull(mail.store.draftTombstone("dropped-${bea.owner}")!!.adopt)
+            assertNotNull(mail.quietMoved.of(Ids.message(b, "m0")))
+            assertEquals(setOf(b), mail.preferences.get().contactsOff)
+            assertEquals(setOf(b), mail.preferences.get().aliasesRead)
+            assertEquals(bea.all.toSet() + bea.invite + bea.contact + bea.outgoing, found(bea.all + bea.cross).map { it.substringBefore(" in ") }.toSet(), "the other's words are all still there")
         }
-        assertEquals(emptyList(), found(ada), "once the stores are closed")
+        assertEquals(CROSS_LEFT.files(ada), found(ada.all + ada.cross).sorted(), "once the stores are closed")
     }
 
+    /** The node types the store and the AI's passages keep: each is in the inventory, which says what signing out does with it. */
     @Test
-    fun `a store from before, which gives back no free pages in steps, is rewritten whole once, and gives them back in steps after`() {
-        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
-        server.start()
-        // As SQLite makes a file of itself, without auto_vacuum.
-        DriverManager.getConnection("jdbc:sqlite:${data.resolve("mail.db")}").use { c -> c.createStatement().use { it.execute("PRAGMA journal_mode=WAL") } }
-        fun autoVacuum() = DriverManager.getConnection("jdbc:sqlite:${data.resolve("mail.db")}").use { c -> c.createStatement().use { st -> st.executeQuery("PRAGMA auto_vacuum").use { it.next(); it.getInt(1) } } }
-        Mail().use { mail ->
-            assertEquals(0, autoVacuum())
-            val a = mail.signIn(ada)
-            mail.signIn(bea)
-            assertTrue(mail.accounts.remove(a))
-            assertEquals(emptyList(), found(ada))
-            assertEquals(2, autoVacuum(), "incremental from then on")
-            val again = mail.signIn(ada)
-            assertTrue(mail.accounts.remove(again))
-            assertEquals(emptyList(), found(ada))
-            assertEquals(bea.all.toSet(), found(bea).map { it.substringBefore(" in ") }.toSet(), "the other's words are all still there")
+    fun `every kind of node kept is named by the inventory`() {
+        val main = Path.of("src/main/kotlin")
+        val labels = Files.walk(main).use { s -> s.filter { it.toString().endsWith(".kt") }.toList() }
+            .flatMap { f -> Regex("""@NodeFragment\(labels = \["(\w+)"]""").findAll(Files.readString(f)).map { it.groupValues[1] }.toList() }.toSet()
+        assertEquals(KNOWN_NODES, labels)
+        // And each file beside the store that a name in the code makes.
+        val named = Files.walk(main).use { s -> s.filter { it.toString().endsWith(".kt") }.toList() }
+            .flatMap { f -> Regex("""const val (?:FILE|BODIES|FILES|PICTURES|OUTGOING|SIGNING_OUT|ERASING|LEFT_IN_KEYRING) = "([^"]+)"|dataDir\.resolve\("([^"]+)"\)""").findAll(Files.readString(f)).map { it.groupValues[1].ifEmpty { it.groupValues[2] } }.toList() }.toSet()
+        assertEquals(emptySet(), named.filterNot { it in KNOWN_FILES || "$it/" in KNOWN_FILES || it in TRANSIENT_FILES }.toSet(), "a file the inventory doesn't name")
+    }
+
+    /**
+     * Rows moved between pages before they are deleted (pages split as mail comes, rows change size as it is changed) leave
+     * copies in the unused part of pages still used, which deleting never overwrites, however SQLite is set to delete: so
+     * the store is written again whole as it is erased.
+     */
+    @Test
+    fun `rows moved within the store before they are deleted leave no copy once it is erased`() {
+        MailStore(data.resolve("mail.db")).use { store ->
+            val rnd = Random(1)
+            for (batch in (0 until 3000).chunked(50)) {
+                val rows = batch.map { i -> mapOf("id" to "b$i", "a" to if (i % 3 == 0) "gone" else "stays", "t" to (if (i % 3 == 0) "${ada.body} " else "kept ").repeat(rnd.nextInt(5, 60))) }
+                store.execForTest("UNWIND \$rows AS r CREATE (b:Body {id: r.id, account: r.a, text: r.t})", mapOf("rows" to rows))
+            }
+            for (i in 1 until 3000 step 7) store.execForTest("MATCH (b:Body {id: \$id}) SET b.text = \$t", mapOf("id" to "b$i", "t" to "y".repeat(rnd.nextInt(1, 300))))
+            store.execForTest("MATCH (b:Body) WHERE b.account = 'gone' DETACH DELETE b")
+            DriverManager.getConnection("jdbc:sqlite:${data.resolve("mail.db")}").use { c -> c.createStatement().use { it.execute("PRAGMA wal_checkpoint(TRUNCATE)") } }
+            assertTrue(found(listOf(ada.body)).isNotEmpty(), "deleted, copies of them are still in the file")
+            assertTrue(store.erase())
+            assertEquals(emptyList(), found(listOf(ada.body)))
         }
-        assertEquals(emptyList(), found(ada), "once the stores are closed")
     }
 
     @Test
@@ -294,5 +474,47 @@ class SignOutErasesTest {
             stopped.close()
         }
         assertEquals(emptyList(), found(ada), "once the stores are closed")
+    }
+
+    /** The files and folders directly under [dir], a folder's name ending with a slash. */
+    private fun filesIn(dir: Path): Set<String> = Files.list(dir).use { l -> l.map { if (Files.isDirectory(it)) "${it.fileName}/" else "${it.fileName}" }.toList().toSet() }
+
+    /** Of an account signed out of, what stays because it is another's own or the person's, as the inventory says. */
+    private object CROSS_LEFT {
+        /** As `word in file`, sorted. */
+        fun files(w: Words) = listOf("${w.body} in mail.db", "${w.owner} in mail.db", "${w.sender} in ${QuietRules.FILE}", "${w.subject} in ${SmartMailboxes.FILE}").sorted()
+
+        /** As [nodesWith] finds them. */
+        fun nodes(w: Words) = mapOf(
+            // The other's reply quoting its message: what the other wrote.
+            w.body to setOf("Draft.html"),
+            // Its address, in the other's invitation to it, and as where the other's message may have gone from.
+            w.owner to setOf("OrganisedEvent.calendar", "OrganisedEvent.guests", "Send.wentFrom"),
+        )
+    }
+
+    private companion object {
+        /**
+         * The node types of the inventory (docs/ARCHITECTURE.md, Signing out). One that isn't here is a new kind of data: what
+         * signing out does with it is to be decided, put in the inventory and here, and driven in [meet] if another account's
+         * data can name the one signed out of.
+         */
+        val KNOWN_NODES = setOf(
+            "Account", "Message", "MessageId", "Thread", "Listing", "ListingSpan", "ListingsKept", "ThreadPeople", "Correspondent",
+            "TimeSpansKept", "PeopleKept", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan", "Summary", "ReadsKept",
+            "Split", "Person", "Label", "Attachment", "Body", "ImapFolder", "Picture", "WebPicture", "Draft", "DraftCopy",
+            "DraftVersion", "DraftTombstone", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "OutgoingFile",
+        )
+
+        /** The files and folders under the data folder the inventory names, as [filesIn] gives them. */
+        val KNOWN_FILES = setOf(
+            "mail.db", "mail.db-wal", "mail.db-shm", "mail.db.lock", "search.db", "search.db-wal", "search.db-shm",
+            Passages.FILE, "${Passages.FILE}-wal", "${Passages.FILE}-shm", "accounts.json", "sign-ins.json", "preferences.json",
+            QuietMoved.FILE, QuietRules.FILE, SmartMailboxes.FILE,
+            "${ContentFiles.BODIES}/", "${ContentFiles.FILES}/", "${ContentFiles.PICTURES}/", "${ContentFiles.OUTGOING}/", "contacts/",
+        )
+
+        /** Those there only while an account is signed out of, or after one that couldn't all be done. */
+        val TRANSIENT_FILES = setOf(Accounts.SIGNING_OUT, Accounts.ERASING, Accounts.LEFT_IN_KEYRING, "${Passages.FILE}-erasing")
     }
 }

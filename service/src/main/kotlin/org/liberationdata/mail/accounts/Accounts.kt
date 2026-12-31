@@ -1626,7 +1626,7 @@ class Accounts(
      */
     private fun erase() {
         val people = runCatching { store.forgetUnnamedPeople() }.onFailure { log("Who only an account's mail named couldn't all be removed (${it.javaClass.simpleName})") }.isSuccess
-        val kept = runCatching { store.erase().also { if (!it) log("What was deleted from the store isn't all erased from the disk yet (a read kept it in its log, or writes went on freeing space): done again at the next start") } }
+        val kept = runCatching { store.erase().also { if (!it) log("What was deleted from the store isn't all erased from the disk yet (a read kept it in its log): done again at the next start") } }
             .onFailure { log("What was deleted from the store couldn't be erased from the disk (${it.javaClass.simpleName})") }.getOrDefault(false)
         val words = runCatching { (index?.erase() ?: true).also { if (!it) log("What was deleted from the search index is still in its log: a search kept it there") } }
             .onFailure { log("What was deleted from the search index couldn't be erased from the disk (${it.javaClass.simpleName})") }.getOrDefault(false)

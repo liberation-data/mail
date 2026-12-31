@@ -11,8 +11,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 
 /**
- * Not part of the normal run: `MAIL_BENCH_ERASE=1100 ./gradlew test --tests '*SignOutEraseBench*'` (MAIL_BENCH_ERASE_WHOLE=1: a store from
- * before, rewritten whole). Builds a store of
+ * Not part of the normal run: `MAIL_BENCH_ERASE=1100 ./gradlew test --tests '*SignOutEraseBench*'`. Builds a store of
  * about that many MB (made-up bodies, two accounts, one a tenth of it), deletes the small account's, then times
  * [MailStore.erase] on it while another thread writes to the other account's mail every 50 ms, as the window marking
  * mail read or moving it does: how long the store's lock is held, and the longest any of those writes waited.
@@ -26,8 +25,6 @@ class SignOutEraseBench {
         val dir = Files.createTempDirectory("erase-bench")
         try {
             val file = dir.resolve("mail.db")
-            // A store from before, which isn't made to give back its free pages in steps.
-            if (System.getenv("MAIL_BENCH_ERASE_WHOLE") != null) DriverManager.getConnection("jdbc:sqlite:$file").use { c -> c.createStatement().use { it.execute("PRAGMA journal_mode=WAL") } }
             MailStore(file).use { store ->
                 val rnd = Random(5)
                 val alphabet = "abcdefghijklmnopqrstuvwxyz     "
@@ -64,8 +61,8 @@ class SignOutEraseBench {
                 going.set(false)
                 writer.join()
                 val longest = synchronized(waits) { waits.max() }
-                val free = DriverManager.getConnection("jdbc:sqlite:${Checkpoints.name(file)}").use { c -> c.createStatement().use { st -> listOf("auto_vacuum", "freelist_count").map { p -> st.executeQuery("PRAGMA $p").use { it.next(); it.getLong(1) } } } }
-                println("BENCH erase: $held ms, done $cut, ${file.fileSize() / 1_000_000} MB after (auto_vacuum ${free[0]}, ${free[1]} pages free); ${waits.size} writes, the longest waited $longest ms")
+                val free = DriverManager.getConnection("jdbc:sqlite:${Checkpoints.name(file)}").use { c -> c.createStatement().use { st -> st.executeQuery("PRAGMA freelist_count").use { it.next(); it.getLong(1) } } }
+                println("BENCH erase: $held ms, done $cut, ${file.fileSize() / 1_000_000} MB after ($free pages free); ${waits.size} writes, the longest waited $longest ms")
             }
         } finally {
             dir.deleteRecursively()

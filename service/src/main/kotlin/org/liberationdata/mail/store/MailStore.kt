@@ -48,8 +48,7 @@ class MailStore(
     checkpointMillis: Long = Checkpoints.WAIT,
 ) : AutoCloseable {
 
-    // A new store is made to give back its free pages in steps, so signing out erases with the others writing between ([erase]).
-    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.name(file.also(Checkpoints::paced))))))
+    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.name(file)))))
     private val gom = TimedSaves(drivine.graphObjectManager(DB), writeTimes)
     private val pm = writeTimes.timing(readTimes.timing(drivine.persistenceManager(DB)))
 
@@ -220,7 +219,9 @@ class MailStore(
     /**
      * Everything of one account gone (signing out): its messages, threads, labels, bodies, files' records and the
      * account itself, its discarded drafts' tombstones (a sent one's stays, without its account, as does a draft of no account's: without what they noted of this account's mail), and Message-IDs no other account's
-     * message holds or points at ([dropUnheldMessageIds]). People stay while other accounts' mail names them ([forgetUnnamedPeople]); with no account left, they all go. The files its drafts and sends
+     * message holds or points at ([dropUnheldMessageIds]). People stay while other accounts' mail names them ([forgetUnnamedPeople]); with no account left, they all go.
+     * The other accounts' drafts, and those of none, forget its mail ([forgetInDrafts]); their threads, a conversation named by
+     * one of its own ([renameConversations]); and summaries of a conversation with it go. The files its drafts and sends
      * named go too, unless another account's do. Gives the paths of its kept files (bodies' HTML, fetched files, files to send), for [ContentFiles] to delete.
      */
     fun removeAccount(id: String): List<String> = transaction {
@@ -260,10 +261,13 @@ class MailStore(
         // A draft of no account outlasts it, and so does its tombstone, which keeps one sent from going again, as do those of
         // the other accounts' drafts: but not what they noted of this account's mail.
         forgetInTombstones(id)
+        forgetInDrafts(id)
+        renameConversations(id)
         // The last account gone, nobody's mail is left to name anyone. With others left, the people no message names go
         // after ([forgetUnnamedPeople]).
         if (accounts().isEmpty()) exec("MATCH (n:Person) DETACH DELETE n", emptyMap())
-        removeSummaries(summaries().filter { id == it.account || id in it.accounts })
+        // And those of another's part of a conversation named by a thread of this one's: named otherwise now, they'd go at the next sweep.
+        removeSummaries(summaries().filter { id == it.account || id in it.accounts || Ids.accountOf(it.conversation) == id })
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
         val free = if (toSend.isEmpty()) emptyList() else outgoing(toSend).map { it.id } - namedOutgoing()
@@ -293,9 +297,67 @@ class MailStore(
     }
 
     /**
+     * What the drafts left (another account's, or of no account) kept of [account]'s mail, forgotten: the conversation and
+     * message one answers or forwards, and what of it Compose was still to quote or fetch; the draft made there it was
+     * opened from, and what became of that; that its copy was in [account]'s Drafts, and the message in its Sent it was
+     * likely sent as. What was written in it stays, as it is the other's own: one that answered [account]'s mail opens
+     * again as a new message, with all it said.
+     */
+    private fun forgetInDrafts(account: String) {
+        for (d in draftsAndGone()) d.withoutMailOf(account).takeIf { it != d }?.let { gom.save(it, nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /** This draft without what it kept of [account]'s mail ([forgetInDrafts]). */
+    private fun DraftNode.withoutMailOf(account: String): DraftNode {
+        fun its(id: String?) = id != null && Ids.accountOf(id) == account
+        val opened = its(adopt)
+        val answers = its(inReplyTo)
+        // A route names [account]'s conversation, the draft made there, or its mailbox, by its address ("reply@<address>:<thread>").
+        val routed = Ids.emailOf(account) in route || its(threadId)
+        val left = goneIn?.filter { it != account }?.takeIf { it.isNotEmpty() }
+        // Found gone from its own Drafts, or another's still: what is known of that stays.
+        val gone = left != null || goneIn == null
+        return copy(
+            kind = if (routed) "new" else kind, route = if (routed) "new" else route, threadId = threadId.takeUnless(::its),
+            inReplyTo = inReplyTo.takeUnless { answers }, answersMessageId = answersMessageId.takeUnless { answers },
+            answersReferences = answersReferences.takeUnless { answers }, answersThread = answersThread.takeUnless { answers },
+            attachments = attachments.filterNot { it.startsWith(RECEIVED) && its(it.removePrefix(RECEIVED)) },
+            adopt = adopt.takeUnless { opened }, adopted = adopted.takeUnless { opened }, changedTo = changedTo.takeUnless { opened },
+            tookFiles = tookFiles.takeUnless { opened },
+            // Nothing is left to read its Bcc from.
+            bccFrom = if (its(bccFrom)) "" else bccFrom,
+            sentAs = sentAs.takeUnless(::its), goneIn = left, goneFrom = goneFrom.takeIf { gone }, goneAt = goneAt.takeIf { gone },
+        )
+    }
+
+    /**
+     * This draft without what it names of the mail of accounts signed out of ([withoutMailOf]): a save from a window open
+     * as one was signed out of, or a copy the page kept, doesn't bring that back. Call in a transaction.
+     */
+    private fun DraftNode.withoutMailOfGone(): DraftNode =
+        (listOfNotNull(threadId, inReplyTo, adopt, bccFrom, sentAs) + attachments.filter { it.startsWith(RECEIVED) }.map { it.removePrefix(RECEIVED) })
+            .mapNotNull(Ids::accountOf).distinct().filter { account(it) == null }.fold(this) { d, gone -> d.withoutMailOf(gone) }
+
+    /**
+     * The conversations named by a thread of [account]'s (by the smallest id of the threads joined: [mergeThreads]), its threads
+     * gone, named again by the smallest of those left in each, or none where one is left alone: no other account's thread
+     * names one of [account]'s. Those moved are published, as [mergeThreads] does. Call in a transaction.
+     */
+    private fun renameConversations(account: String) {
+        val named = pairs("MATCH (t:Thread) WHERE t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}", emptyMap()).filter { Ids.accountOf(it.second) == account }
+        if (named.isEmpty()) return
+        val (alone, joined) = named.groupBy({ it.second }, { it.first }).values.partition { it.size == 1 }
+        for (batch in alone.flatten().chunked(500)) exec("UNWIND \$ids AS id MATCH (t:Thread {id: id}) SET t.conversation = null, t.inConversation = null", mapOf("ids" to batch))
+        val rows = joined.flatMap { ts -> ts.map { mapOf("t" to it, "c" to ts.min()) } }
+        for (batch in rows.chunked(500)) exec("UNWIND \$rows AS r MATCH (t:Thread {id: r.t}) SET t.conversation = r.c, t.inConversation = true", mapOf("rows" to batch))
+        changed(Changes.Kind.CONTENT, named.map { it.first })
+    }
+
+    /**
      * People no message names any more, gone (signing out: those only the account's mail named, its owner among them, and
      * any whose mail went before): [batch] at a time, each in a write of its own, so other writes go between (#678). One a
-     * message names as it is looked at stays, as the look is in the write. How many.
+     * message names as it is looked at stays, as the look is in the write. One that stays keeps a name only as the mail
+     * left calls them: the newest that gives one, else none, as what the account's mail called them goes with it. How many went.
      */
     fun forgetUnnamedPeople(batch: Int = 500): Int {
         val all = pm.query(QuerySpecification.withStatement("MATCH (p:Person) RETURN p.id").transform(String::class.java))
@@ -304,21 +366,43 @@ class MailStore(
                 val named = ids("UNWIND \$ids AS id MATCH (p:Person {id: id})-[e]-(:Message) WHERE type(e) IN ['SENT', 'TO', 'CC'] RETURN DISTINCT p.id", some).toHashSet()
                 val unnamed = some.filter { it !in named }
                 if (unnamed.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (p:Person {id: id}) DETACH DELETE p", mapOf("ids" to unnamed))
+                renamePeople(named.toList())
                 unnamed.size
             }
         }
     }
 
+    /** Of [ids], people the mail names, those whose name no message they are in gives: named as the newest that gives one does, else not. Call in a transaction. */
+    private fun renamePeople(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val given = ids(
+            "UNWIND \$ids AS id MATCH (p:Person {id: id})-[e]-(m:Message) WHERE type(e) IN ['SENT', 'TO', 'CC'] AND p.name IS NOT NULL " +
+                "AND (m.fromName = p.name OR p.name IN coalesce(m.toNames, []) OR p.name IN coalesce(m.ccNames, [])) RETURN DISTINCT p.id",
+            ids,
+        ).toHashSet()
+        val named = ids(PERSON_NAMED, ids).toHashSet()
+        for (id in named - given) {
+            @Suppress("UNCHECKED_CAST")
+            val rows = pm.query(QuerySpecification.withStatement(PERSON_IN).bind(mapOf("id" to id)).transform(Map::class.java)) as List<Map<String, Any?>>
+            fun names(emails: Any?, names: Any?): String? = (emails as List<*>?).orEmpty().indexOfFirst { (it as String?)?.lowercase() == id }.takeIf { it >= 0 }
+                ?.let { (names as List<*>?)?.getOrNull(it) as String? }
+            val name = rows.sortedByDescending { (it["at"] as Number?)?.toLong() ?: 0 }.firstNotNullOfOrNull { r ->
+                (r["fn"] as String?).takeIf { (r["f"] as String?)?.lowercase() == id } ?: names(r["te"], r["tn"]) ?: names(r["ce"], r["cn"])
+            }?.takeIf { it.isNotBlank() }
+            exec("MATCH (p:Person {id: \$id}) SET p.name = \$n", mapOf("id" to id, "n" to name))
+        }
+    }
+
     /**
      * Signing out erases the account's data from disk, not only from Mail's view: once its nodes are deleted, what SQLite
-     * kept of them goes too. A deleted row's bytes stay in the file's free space, and the log beside it (`mail.db-wal`)
-     * holds the pages as they were before, so the free pages are given back some at a time and the log cut to nothing
-     * ([Checkpoints.pacedErase]), each step with the store's lock held, so the other accounts' writes go between (1.1 GB:
-     * 1.2 s in all, and a write waited 0.5 s at most, for the log's cut). A store from before is rewritten whole once
-     * instead, with the lock held throughout. True when it is all done; false when a long read kept the log from being cut, for [Checkpoints.ERASE_WAIT], or writes
-     * freed pages faster than they were given back.
+     * kept of them goes too. A deleted row's bytes stay in the file's free space; copies of rows moved between pages before
+     * (as pages split and fill) stay in the unused part of pages still used, which deleting never overwrites; and the log
+     * beside it (`mail.db-wal`) holds the pages as they were before. So the file is written again whole and its log cut to
+     * nothing ([Checkpoints.erase]), with the store's lock held: the other accounts' writes wait for it (1.1 GB: 4.3 s,
+     * SignOutEraseBench). Giving back the free pages in steps, with writes between, left those copies. True when it is all
+     * done; false when a long read kept the log from being cut, for [Checkpoints.ERASE_WAIT].
      */
-    fun erase(): Boolean = Checkpoints.pacedErase(file) { step -> alone(step) }
+    fun erase(): Boolean = alone { Checkpoints.erase(file) }
 
     // ---- summaries by a local model (#12) ---------------------------------------------------------------------------
 
@@ -676,7 +760,7 @@ class MailStore(
         val left = if (kept == null) draftTombstone(d.id) else null
         if (kept != null && d.rev <= kept.rev) kept
         else d.copy(adopt = kept?.adopt ?: d.adopt ?: left?.adopt, adopted = kept?.adopted ?: left?.adopted ?: d.adopted.takeIf { kept?.adopt == null && left?.adopt == null }, changedTo = kept?.changedTo ?: left?.changedTo, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt, tookFiles = kept?.tookFiles ?: left?.tookFiles ?: d.tookFiles,
-            goneFrom = kept?.goneFrom ?: left?.goneFrom, goneAt = kept?.goneAt ?: left?.goneAt, goneIn = kept?.goneAccounts() ?: left?.goneIn, sentAs = kept?.sentAs ?: left?.sentAs).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
+            goneFrom = kept?.goneFrom ?: left?.goneFrom, goneAt = kept?.goneAt ?: left?.goneAt, goneIn = kept?.goneAccounts() ?: left?.goneIn, sentAs = kept?.sentAs ?: left?.sentAs).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).withoutMailOfGone().also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             named(it.attachments)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
@@ -3524,6 +3608,13 @@ class MailStore(
         /** [CORRESPONDENTS] as rows: what Compose's suggestions read ([correspondents]). */
         internal const val CORRESPONDENT_ROWS = "MATCH (c:Correspondent {account: \$a}) RETURN {e: c.email, h: c.heard, w: c.written, l: c.writtenLast}"
         /** The names of the people `$ids`. */
+        /** How a draft names a received file it is still to have ([DraftNode.awaitsFiles]): `received:<its id>`. */
+        private const val RECEIVED = "received:"
+        /** Of people, those with a name. */
+        internal const val PERSON_NAMED = "UNWIND \$ids AS id MATCH (p:Person {id: id}) WHERE p.name IS NOT NULL RETURN p.id"
+        /** What each message naming one person calls whom: [renamePeople]. */
+        internal const val PERSON_IN = "MATCH (p:Person {id: \$id})-[e]-(m:Message) WHERE type(e) IN ['SENT', 'TO', 'CC'] " +
+            "RETURN {at: m.at, f: m.fromEmail, fn: m.fromName, te: m.toEmails, tn: m.toNames, ce: m.ccEmails, cn: m.ccNames}"
         internal const val PERSON_NAMES = "UNWIND \$ids AS id MATCH (p:Person {id: id}) RETURN {e: p.id, n: p.name}"
         /** An account's threads' people, by the index on account ([checkPeople]). */
         internal const val PEOPLE_OF_ACCOUNT = "MATCH (p:ThreadPeople {account: \$a}) RETURN {id: p.id, h: p.heard, w: p.written}"
