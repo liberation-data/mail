@@ -102,6 +102,24 @@ function hash(s: string): string {
 const shown = (s: string): string =>
   `"${[...Array(s.length).keys()].map(i => { const c = s.charCodeAt(i); return c >= 0x20 && c <= 0x7e && c !== 0x22 && c !== 0x5c ? s[i] : `\\u${c.toString(16).padStart(4, '0')}` }).join('')}"`
 
+/** AddressFuzz.codePointField: every code point, as a lone UTF-16 code unit where it is a surrogate, at an address's start and inside it. */
+const codePointField = (c: number): string => {
+  const s = String.fromCodePoint(c)
+  return `${s}a${s}@example.org`
+}
+const BLOCK = 0x1000
+const block = (from: number): number[] => Array.from({ length: BLOCK }, (_, i) => from + i)
+const ranges = (cs: readonly number[]): string => {
+  const out: string[] = []
+  for (let i = 0; i < cs.length; ) {
+    let j = i
+    while (j + 1 < cs.length && cs[j + 1] === cs[j]! + 1) j++
+    out.push(i === j ? cs[i]!.toString(16) : `${cs[i]!.toString(16)}-${cs[j]!.toString(16)}`)
+    i = j + 1
+  }
+  return out.join(',')
+}
+
 describe('the standing differential check: Compose reads each field made as the service does (#776)', () => {
   const made = inputs()
 
@@ -116,5 +134,21 @@ describe('the standing differential check: Compose reads each field made as the 
     const i = wrong[0]
     const first = i === undefined ? '' : `the first, #${i}: ${shown(made[i]!)} reads ${shown(outcome(made[i]!))}, not the one hashed ${expected.cases[i]}`
     expect(wrong.length, `${wrong.length} of ${made.length} fields read otherwise than the service reads them; ${first}`).toBe(0)
+  })
+
+  it("reads each code point, at an address's start and inside it, as the service does: Unicode's classes alike on both sides", () => {
+    // Left out, as the service leaves them out: what its Unicode hasn't assigned, which it refuses whatever this one reads.
+    const not = new Uint8Array(0x110000)
+    for (const r of expected.unassigned) {
+      const [from, to = from] = r.split('-').map(h => parseInt(h, 16))
+      not.fill(1, from, to! + 1)
+    }
+    const assigned = (c: number): boolean => not[c] === 0
+    const hashes = Array.from({ length: 0x110000 / BLOCK }, (_, b) => hash(block(b * BLOCK).filter(assigned).map(c => outcome(codePointField(c))).join('')))
+    expect(hashes.length).toBe(expected.codePoints.length)
+    const b = hashes.findIndex((h, i) => h !== expected.codePoints[i])
+    const from = b * BLOCK
+    const said = b < 0 ? '' : `U+${from.toString(16)} to U+${(from + BLOCK - 1).toString(16)} read otherwise than the service reads them; read as an address there: ${ranges(block(from).filter(c => outcome(codePointField(c)).startsWith('ok')))}`
+    expect(b, said).toBe(-1)
   })
 })

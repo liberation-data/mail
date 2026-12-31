@@ -79,11 +79,14 @@ object Addresses {
 
     /**
      * In an address, what doesn't show (format characters, and Unicode's other default-ignorable ones: the combining
-     * grapheme joiner, Hangul fillers, Khmer inherent vowels, variation selectors) and quote marks other than ASCII's
-     * (#776). Control characters are named as it is sent, more nearly ([whole]): a misread address (Sending), a character
-     * Mail can't send ([unsendable]), or one Outlook can't take (GraphOutbox).
+     * grapheme joiner, Hangul fillers, Khmer inherent vowels, variation selectors), quote marks other than ASCII's, and
+     * what is no letter this JVM knows (#776): a code point not assigned in its Unicode, which a newer Unicode may
+     * lowercase where an older one doesn't, so Compose and the service would read it as two addresses (refused by
+     * whichever is older, so never sent as another), and one for private use, which each font draws its own way. Control
+     * characters are named as it is sent, more nearly ([whole]): a misread address (Sending), a character Mail can't send
+     * ([unsendable]), or one Outlook can't take (GraphOutbox).
      */
-    private val HIDDEN = Regex("""[\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\x{E0000}-\x{E0FFF}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]""")
+    private val HIDDEN = Regex("""[\p{Cn}\p{Co}\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\x{E0000}-\x{E0FFF}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]""")
 
     /**
      * Bidi embeddings, overrides and isolates: they reorder text as it is shown, so an address could be shown as another

@@ -29,6 +29,15 @@ class AddressFuzzTest {
     }
 
     @Test
+    fun `each code point, at an address's start and inside it, is read as the expectations say - Unicode's classes alike on both sides (#776)`() {
+        val hashes = AddressFuzz.codePointHashes(expected.assigned)
+        assertEquals(expected.codePoints.size, hashes.size)
+        val i = hashes.indices.firstOrNull { hashes[it] != expected.codePoints[it] } ?: return
+        val from = i * AddressFuzz.BLOCK
+        fail("U+%04X to U+%04X read otherwise than expected; read as an address there: %s".format(from, from + AddressFuzz.BLOCK - 1, AddressFuzz.readAsAddress(from)))
+    }
+
+    @Test
     fun `the fields made hold every kind - addresses, entries that are not, and one address as written`() {
         val outcomes = AddressFuzz.inputs().map(AddressFuzz::outcome)
         assertTrue(outcomes.count { it.startsWith("ok") && !it.startsWith("ok|") } > 500, "addresses")
