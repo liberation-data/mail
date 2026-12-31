@@ -156,15 +156,16 @@ const nextStep = (): string => `${stepIds}-${++steps}`
 
 /**
  * What changed from one state of a thread to another, as Gmail keeps it. Quiet only when it changed within the Inbox:
- * leaving the Inbox clears it here, but Gmail keeps the category, so coming back (Undo of Archive) sends none; or when
- * Move to Inbox takes it off one coming from elsewhere (#803), else Gmail would file it in Quiet again. Out of
+ * leaving the Inbox clears it here, but Gmail keeps the category, so coming back in Quiet (Undo of Archive) sends none;
+ * or coming back to the Inbox with none (Move to Inbox, #803), when `none` goes, whatever this window knew of the
+ * category, else Gmail would file it in Quiet again (harmless where there is none: Primary). Out of
  * the Trash back to Sent or Drafts (Undo) counts as Archive: out of the Trash with no Inbox. An Undo's difference is
  * only what this window shows, and isn't sent: the service goes by the step ([StepOf]).
  */
 export function diff(from: Thread, to: Thread): Change {
   const kept = to.mailbox === 'inbox' || to.mailbox === 'archive' || to.mailbox === 'trash' ? to.mailbox : from.mailbox === 'trash' ? 'archive' : undefined
   const mailbox = to.mailbox !== from.mailbox ? kept : undefined
-  const quiet = to.mailbox === 'inbox' && (from.mailbox === 'inbox' || !to.quiet) && (to.quiet ?? null) !== (from.quiet ?? null) ? (to.quiet ?? 'none') : undefined
+  const quiet = to.mailbox !== 'inbox' ? undefined : from.mailbox !== 'inbox' ? (to.quiet ? undefined : 'none') : (to.quiet ?? null) !== (from.quiet ?? null) ? (to.quiet ?? 'none') : undefined
   return {
     ...(to.unread !== from.unread ? { unread: to.unread } : {}),
     ...(to.flagged !== from.flagged ? { flagged: to.flagged } : {}),

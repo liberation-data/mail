@@ -382,6 +382,19 @@ describe('saving changes to Gmail', () => {
     expect(get('q-trashed')).toMatchObject({ mailbox: 'trash', quiet: quiet.quiet })
   })
 
+  it('Move to Inbox of one archived here takes off the category Gmail kept, though the window had cleared it (#803)', async () => {
+    const quiet = THREADS.find(t => t.quiet && t.mailbox === 'inbox')!
+    const sent = sink()
+    store.moveTo([quiet.id], 'archive')
+    expect(get(quiet.id).quiet).toBeUndefined()
+    store.backToInbox([quiet.id])
+    await settle()
+    expect(sent).toEqual([
+      { ids: [quiet.id], change: { mailbox: 'archive' } },
+      { ids: [quiet.id], change: { mailbox: 'inbox', quiet: 'none' } },
+    ])
+  })
+
   it('puts back what Gmail refused, in only what the change touched, and says why', async () => {
     sink(({ ids }) => ids.filter(id => id === 't-falls').map(id => ({ id, error: 'Gmail didn’t make the change (HTTP 400).' })))
     // The place is the failed thread's account's (accounts.ts names it by service).
@@ -460,7 +473,7 @@ describe('saving changes to Gmail', () => {
     const of = (id: string) => replayed.filter(s => s.ids.includes(id)).map(s => s.change)
     expect(of('t-falls')).toEqual([{ unread: false }, { mailbox: 'trash' }])
     expect(of('t-ride')).toEqual([{ mailbox: 'trash' }, { flagged: true }, { flagged: false }])
-    expect(of('t-banksia')).toEqual([{ mailbox: 'archive' }, { mailbox: 'inbox' }])
+    expect(of('t-banksia')).toEqual([{ mailbox: 'archive' }, { mailbox: 'inbox', quiet: 'none' }])
     // Each once: none of them is asked again.
     for (let i = 0; i < 5; i++) await settle()
     expect(sent.length).toBe(before + replayed.length)
@@ -593,7 +606,8 @@ describe('saving changes to Gmail', () => {
     store.undo()
     await settle()
     expect(get('t-falls')).toMatchObject({ mailbox: 'inbox', flagged: true, unread: true })
-    expect(sent.at(-1)).toEqual({ ids: ['t-falls'], change: { mailbox: 'inbox' }, undo: true })
+    // An Undo's change is only what the window shows: the service goes by the step.
+    expect(sent.at(-1)).toEqual({ ids: ['t-falls'], change: { mailbox: 'inbox', quiet: 'none' }, undo: true })
   })
 
   it('Undo leaves a conversation where it was moved since, or where a reply has brought it', async () => {
@@ -673,7 +687,7 @@ describe('saving changes to Gmail', () => {
     store.undo()
     await settle()
     expect(said).toEqual(['Can’t undo this for a conversation moved or deleted since.'])
-    expect(sent.slice(1)).toEqual([{ ids: ['t-ride'], change: { mailbox: 'inbox' }, undo: true }])
+    expect(sent.slice(1)).toEqual([{ ids: ['t-ride'], change: { mailbox: 'inbox', quiet: 'none' }, undo: true }])
     off()
   })
 
