@@ -6,7 +6,7 @@ import type { SavedPerson } from './savedPeople'
 
 vi.mock('./source', async original => ({ ...(await original<typeof import('./source')>()), SOURCE: 'service' }))
 
-const { forgetSavedPeople, readSavedPeople, savedAt, savedPeople, setSavedPeople } = await import('./savedPeople')
+const { forgetSavedPeople, readSavedPeople, savedAt, savedPeople, savedPeopleChanged, setSavedPeople } = await import('./savedPeople')
 const { signOut, suggestContacts, useComputerContacts } = await import('./accounts')
 const { savedName, SenderName } = await import('./senderCard')
 const { DeskShell } = await import('@liberation-data/desk/react')
@@ -51,6 +51,29 @@ describe('who is in the address books (#499)', () => {
     await readSavedPeople(ask, clock + 60_000)
     expect(savedPeople()).toEqual([TESS])
     await readSavedPeople(ask, clock + 60_001)
+    expect(savedPeople()).toEqual([])
+  })
+
+  it('is asked for again within the minute once the service has other photos (#828), what is held shown until then', async () => {
+    setSavedPeople([TESS])
+    const now = (clock += 120_000)
+    await readSavedPeople(vi.fn(async () => new Response(JSON.stringify({ people: [TESS] }))), now)
+    const newer = { ...TESS, photo: 'f'.repeat(64) }
+    const ask = vi.fn(async () => new Response(JSON.stringify({ people: [newer] })))
+    await readSavedPeople(ask, now + 1)
+    expect(ask).not.toHaveBeenCalled()
+    savedPeopleChanged()
+    expect(savedPeople()).toEqual([TESS])
+    await readSavedPeople(ask, now + 2)
+    expect(savedPeople()).toEqual([newer])
+    // An answer on its way as contacts are turned off stays unused, though the books changed since.
+    let answered = (_: Response) => {}
+    savedPeopleChanged()
+    const late = readSavedPeople(vi.fn(() => new Promise<Response>(resolve => (answered = resolve))), now + 3)
+    forgetSavedPeople()
+    savedPeopleChanged()
+    answered(new Response(JSON.stringify({ people: [TESS] })))
+    await late
     expect(savedPeople()).toEqual([])
   })
 

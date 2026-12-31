@@ -165,6 +165,8 @@ export function saveFile(f: Attachment): void {
 }
 
 interface NativeFiles {
+  keptFiles?: () => Promise<readonly string[]>
+  onFilesKept?: (listener: () => void) => () => void
   openFile?: (id: string, name: string) => Promise<{ ok?: boolean; error?: string } | null>
 }
 
@@ -185,4 +187,24 @@ export async function openWithSystem(f: Attachment): Promise<string | null> {
   const done = await native.openFile(f.id, f.name).catch(() => null)
   if (!done) return 'Mail couldn’t open the file. Save it, then open it from your files.'
   return done.error ?? null
+}
+
+/** What is said of [names], opened files that were changed although read-only, or that an older Mail left and nothing can tell of, and kept (open-file.cjs); null for none. */
+export function keptFilesWords(names: readonly string[]): string | null {
+  if (!names.length) return null
+  if (names.length === 1) return `“${names[0]}”, opened from Mail, may have been changed since, so Mail kept it in your Downloads folder.`
+  return `${names.length} files opened from Mail may have been changed since, so Mail kept them in your Downloads folder.`
+}
+
+/** Says it, once. The app gives the names to the first page that asks. */
+export async function sayKeptFiles(say: (words: string) => void): Promise<void> {
+  const names = await (globalThis as { mailNative?: NativeFiles }).mailNative?.keptFiles?.().catch(() => [])
+  const words = keptFilesWords(names ?? [])
+  if (words) say(words)
+}
+
+/** Says it as Mail starts, and as an account is signed out of, which keeps them too. Gives what stops it. */
+export function watchKeptFiles(say: (words: string) => void): () => void {
+  void sayKeptFiles(say)
+  return (globalThis as { mailNative?: NativeFiles }).mailNative?.onFilesKept?.(() => void sayKeptFiles(say)) ?? (() => {})
 }

@@ -72,6 +72,19 @@ class AddressBooks(
     private val accounts = HashMap<String, Account>()
     private val readers = HashMap<String, Reader>()
     private var joined: Pair<List<List<Contact>>, List<Contact>>? = null
+    @Volatile private var photosTold: (Set<String>) -> Unit = {}
+    /** Addresses whose photo changed, not told yet ([tellPhotos]). Used under [lock]. */
+    private val photosUntold = HashSet<String>()
+
+    override fun photosChanged(told: (Set<String>) -> Unit) {
+        photosTold = told
+    }
+
+    /** Outside [lock]. */
+    private fun tellPhotos() {
+        val changed = synchronized(lock) { photosUntold.toSet().also { photosUntold.clear() } }
+        if (changed.isNotEmpty()) photosTold(changed)
+    }
 
     override fun people(accounts: Set<String>): List<Contact> = synchronized(lock) {
         val lists = accounts.map { account(it).people() }.filter { it.isNotEmpty() }
@@ -139,6 +152,7 @@ class AddressBooks(
             if (account(id).kept != NOT_ALLOWED) tryToKeep(id, NOT_ALLOWED)
             runCatching { photos.forget(id) }
         }
+        tellPhotos()
     }
 
     /** [id] signed out of, or its people no longer wanted: none of them, here or on disk, from now on. */
@@ -167,7 +181,10 @@ class AddressBooks(
 
     /** Under [lock]. */
     private fun keep(id: String, kept: Kept) {
-        accounts[id] = account(id).with(kept)
+        val before = account(id)
+        val now = before.with(kept)
+        accounts[id] = now
+        photosUntold += photosChanged(photosOf(before.people()), photosOf(now.people()))
         OwnerOnly.dir(folder)
         OwnerOnly.write(file(id), json.writeValueAsBytes(kept))
     }
@@ -254,12 +271,17 @@ class AddressBooks(
             savedAt = System.nanoTime()
         }
 
-        private fun save(books: Map<String, KeptBook>?, refused: Boolean = false, unavailable: Boolean = false) = synchronized(lock) {
-            // Signed out of, or in again, meanwhile: what this one read is no longer wanted.
-            if (readers[id] !== this) return@synchronized
-            val kept = account(id).kept
-            val now = Kept(refused, books ?: kept.books, unavailable)
-            if (now != kept) keep(id, now)
+        private fun save(books: Map<String, KeptBook>?, refused: Boolean = false, unavailable: Boolean = false) = try {
+            synchronized(lock) {
+                // Signed out of, or in again, meanwhile: what this one read is no longer wanted.
+                if (readers[id] !== this) return@synchronized
+                val kept = account(id).kept
+                val now = Kept(refused, books ?: kept.books, unavailable)
+                if (now != kept) keep(id, now)
+            }
+        } finally {
+            // Though the file couldn't be written: what is in memory counts.
+            tellPhotos()
         }
     }
 

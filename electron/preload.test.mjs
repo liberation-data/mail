@@ -191,8 +191,8 @@ describe('preload: after a page that died', () => {
   })
 })
 
-it('the preload says an account was signed out of, so the app writes what the page dropped and drops its cache', () => {
+it('the preload says an account was signed out of, so the app writes what the page dropped and drops its cache and that account’s opened files', () => {
   const { native, sent } = load()
-  native.signedOut()
-  expect(sent).toEqual([['mail:signed-out']])
+  native.signedOut('imap:ada@example.org')
+  expect(sent).toEqual([['mail:signed-out', 'imap:ada@example.org']])
 })

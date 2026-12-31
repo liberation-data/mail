@@ -165,6 +165,117 @@ class CheckpointsTest {
     }
 
     @Test
+    fun `an erase copies the log its rewrite made into the store with no write waiting, and cuts it with them waiting`() {
+        // Whether a write could go on as the store was written out, after each copy.
+        val free = mutableListOf<Boolean>()
+        val writeOut: (java.nio.file.Path) -> Unit = {
+            var could = false
+            thread { if (lock.tryLock()) { could = true; lock.unlock() } }.join()
+            free += could
+        }
+        Checkpoints(file, lock, pages = 5, writeOutStore = writeOut).use { c ->
+            write(200)
+            conn.createStatement().use { it.execute("DELETE FROM t") }
+            assertTrue(c.erase())
+            assertEquals(listOf(true, true), free)
+            // The rewrite is in the store, its log cut to nothing.
+            assertEquals(0L, Files.size(dir.resolve("mail.db-wal")))
+            assertTrue(Files.size(file) < 10 * 4096L, "not rewritten: ${Files.size(file)}")
+        }
+    }
+
+    @Test
+    fun `the log is not copied beside an erase, whose cut a copy going on would keep from being done`() {
+        // SQLite lets one copy of the log go on at a time, and doesn't wait for one: the erase's cut would fail as a read's does.
+        val erasing = Thread.currentThread()
+        val beside = mutableListOf<String>()
+        lateinit var c: Checkpoints
+        val writeOut: (java.nio.file.Path) -> Unit = {
+            if (Thread.currentThread() != erasing) beside += Thread.currentThread().name
+            else if (beside.isEmpty()) {
+                // Writes go on as the erase copies, and the copying after a write comes.
+                write(50)
+                thread(name = "after-a-write") { c.copy() }.join()
+            }
+        }
+        c = Checkpoints(file, lock, pages = 5, writeOutStore = writeOut)
+        c.use {
+            write(200)
+            conn.createStatement().use { it.execute("DELETE FROM t") }
+            assertTrue(c.erase())
+            assertEquals(emptyList(), beside)
+            assertEquals(0L, Files.size(dir.resolve("mail.db-wal")))
+        }
+    }
+
+    @Test
+    fun `the copying after a write skipped beside an erase goes on once it is over`() {
+        lateinit var c: Checkpoints
+        var tries = 0
+        // Its cut kept from being done, as by a read: what was written meanwhile is left in the log.
+        val alone: (() -> Boolean) -> Boolean = { block ->
+            if (tries++ == 0) lock.withLock(block)
+            else {
+                write(50)
+                thread { c.copy() }.join()
+                false
+            }
+        }
+        c = Checkpoints(file, lock, pages = 5, waitMillis = 1)
+        c.use {
+            write(200)
+            conn.createStatement().use { it.execute("DELETE FROM t") }
+            assertFalse(c.erase(readsMillis = 1, alone = alone))
+            assertTrue(log().second >= 50, "${log()}")
+            // Nothing written since, nor told: the copying skipped goes on by itself.
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+            while (log().second > 0) { assertTrue(System.nanoTime() < until, "not copied: ${log()}"); Thread.sleep(5) }
+        }
+    }
+
+    @Test
+    fun `an erase kept from cutting its log by a read says so`() {
+        Checkpoints(file, lock).use { c ->
+            write(10)
+            conn.createStatement().use { it.execute("DELETE FROM t") }
+            DriverManager.getConnection("jdbc:sqlite:$file${Checkpoints.OFF}").use { r ->
+                r.autoCommit = false
+                r.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM t").use { it.next() } }
+                assertFalse(c.erase(readsMillis = 50))
+            }
+            assertTrue(c.erase())
+        }
+    }
+
+    @Test
+    fun `a read going on through an erase keeps no write waiting for it, and the erase says the log is left`() {
+        Checkpoints(file, lock, pages = 5).use { c ->
+            write(200)
+            write(50)
+            conn.createStatement().use { it.execute("DELETE FROM t WHERE rowid = 1") }
+            DriverManager.getConnection("jdbc:sqlite:$file${Checkpoints.OFF}").use { r ->
+                // From before the rewrite, so the pages it rewrote can't be copied in while it goes on.
+                r.autoCommit = false
+                r.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM t").use { it.next() } }
+                var done: Boolean? = null
+                val eraser = thread { done = c.erase(readsMillis = 3000) }
+                var longest = 0L
+                while (eraser.isAlive) {
+                    val from = System.nanoTime()
+                    lock.withLock { }
+                    longest = maxOf(longest, (System.nanoTime() - from) / 1_000_000)
+                    Thread.sleep(20)
+                }
+                eraser.join()
+                assertTrue(longest < 1000, "a write waited $longest ms")
+                assertEquals(false, done)
+            }
+            assertTrue(c.erase())
+            assertEquals(0L, Files.size(dir.resolve("mail.db-wal")))
+        }
+    }
+
+    @Test
     fun `a store that was deleted is not made again`() {
         val gone = dir.resolve("gone.db")
         Checkpoints(gone, lock).use { it.copy() }
