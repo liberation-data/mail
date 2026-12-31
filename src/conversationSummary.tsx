@@ -120,7 +120,7 @@ function ServiceSummary({ path, content, count, leaving }: { readonly path: stri
     return (
       <aside className="summary" aria-label="Summary" aria-busy="true">
         <div className="summary-writing">
-          <Spinner size="small" showLabel label={`Summarising ${count} messages, on this computer`} />
+          <Spinner size="small" showLabel label={`Summarising ${count} messages…`} />
         </div>
       </aside>
     )

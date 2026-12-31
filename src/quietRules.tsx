@@ -142,7 +142,7 @@ export function QuietRulesSettings() {
   return (
     <div className="settings-rows">
       <p className="desk-text-small desk-text-muted">
-        {modelDoes('quiet') ? `${MODELS.quiet}, on this computer, finds newsletters and notifications` : 'Gmail files newsletters and notifications'}, and Mail keeps them in Quiet. A rule keeps some of them in your Inbox
+        {modelDoes('quiet') ? `${MODELS.quiet} finds newsletters and notifications` : 'Gmail files newsletters and notifications'}, and Mail keeps them in Quiet. A rule keeps some of them in your Inbox
         instead.{SOURCE === 'service' && ` Rules change Gmail too: it files that mail as Primary. ${TAKEN_BACK}`}
       </p>
       {typeof back === 'number' && back > 0 && <span role="status" className="desk-text-small">{back === 1 ? '1 conversation has' : `${back} conversations have`} still to be put back in Gmail.</span>}

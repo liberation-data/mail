@@ -37,9 +37,9 @@ describe('the reader’s Quiet bar', () => {
     open([thread('n', { quiet: 'newsletter' }), thread('a', { quiet: 'notification' })])
     mailbox(/^Quiet/)
     fireEvent.click(option('n'))
-    expect(bar()!.textContent).toContain(`In Quiet: ${MODELS.quiet}, on this computer, takes this for a newsletter.`)
+    expect(bar()!.textContent).toContain(`In Quiet: ${MODELS.quiet} takes this for a newsletter.`)
     fireEvent.click(option('a'))
-    expect(bar()!.textContent).toContain(`In Quiet: ${MODELS.quiet}, on this computer, takes this for a notification.`)
+    expect(bar()!.textContent).toContain(`In Quiet: ${MODELS.quiet} takes this for a notification.`)
     // Above the subject, at the top of the reader.
     const head = screen.getByRole('heading', { level: 1, name: 'Subject a' })
     expect(bar()!.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

@@ -8,7 +8,7 @@ import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { isMadeNow, TilePicture } from './tilePictures'
 import { isDomainIcon } from './source'
-import { modelDoes } from './models'
+import { jobModelName, modelDoes } from './models'
 import type { ModelJob } from './models'
 import { plainPreview } from './plainPreview'
 
@@ -137,15 +137,15 @@ export function usePerson(id: string): Person {
 /** How many times who is known has changed: a name is only read as one ("from Tess") once mail from them, or the address books, came. */
 export const usePeopleKnown = (): number => useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
 
-/** The models the prototype names wherever AI acts; the real app reads them from Fornax4j. */
+/** The models Mail names wherever AI acts, each job's: models.json's, the service's own list (`jobModelName`). */
 export const MODELS: Readonly<Record<ModelJob, string>> = {
-  understand: 'Qwen3 4B',
-  answer: 'Qwen3 4B',
-  quiet: 'Qwen3 4B',
-  embed: 'Qwen3-Embedding 0.6B',
-  vision: 'Qwen3-VL 4B',
-  summary: 'Qwen3 4B',
-  draft: 'Qwen3 4B',
+  understand: jobModelName('understand'),
+  answer: jobModelName('answer'),
+  quiet: jobModelName('quiet'),
+  embed: jobModelName('embed'),
+  vision: jobModelName('vision'),
+  summary: jobModelName('summary'),
+  draft: jobModelName('draft'),
 }
 
 /** A text's user-perceived characters: "é" written as e and an accent is one, as is a flag or a Devanagari conjunct. */
@@ -326,13 +326,16 @@ export const snippet = (m: Message) => {
   return plainPreview(all.slice(0, READ), cut).replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 140)
 }
 
-/** Says which model did something, every time it shows: "Drafted by Qwen3 4B, on this computer". Nothing, when none did (modelDoes). */
+/**
+ * Says which model did something, every time it shows: "Drafted by Qwen3 4B". Not where: every model runs on this computer,
+ * as Settings › On-device AI says once (#782). Nothing, when none did (modelDoes).
+ */
 export function ModelNote({ job, what, model = MODELS[job], children }: { readonly job: ModelJob; readonly what: string; readonly model?: string; readonly children?: ReactNode }) {
   if (!modelDoes(job)) return null
   return (
     <span className="model-note">
       <Icon name="sparkle" size={12} />
-      <span>{what} by {model}, on this computer{children}</span>
+      <span>{what} by {model}{children}</span>
     </span>
   )
 }
