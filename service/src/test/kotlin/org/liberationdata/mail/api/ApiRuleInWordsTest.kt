@@ -97,6 +97,15 @@ class ApiRuleInWordsTest {
     }
 
     @Test
+    fun `the open conversation's subject is read however much is newer, as it is the mail being talked of`() {
+        repeat(20) { mail(ada, "n$it", "n$it", 10L + it, "Offer $it", "CATEGORY_PROMOTIONS") }
+        val got = suggest(listOf(Ids.thread(ada, "q")), "the receipts").second
+        val subjects = json.readTree(model.sent.last().text).path("subjects").map { it.asText() }
+        assertEquals((19 downTo 9).map { "Offer $it" } + "Your receipt for order 4471", subjects)
+        assertEquals("rule", got.path("answer").asText())
+    }
+
+    @Test
     fun `only the app asks, of a conversation in Quiet, where there are models`() {
         val q = listOf(Ids.thread(ada, "q"))
         assertEquals(403, suggest(q, "x", withSecret = false).first)

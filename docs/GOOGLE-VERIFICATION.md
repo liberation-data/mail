@@ -303,7 +303,7 @@ Paste where the verification form asks how the app stores, transmits and protect
 >   The second is **Tell Mail what’s wrong…**, a button on a conversation in Quiet, shown only while Fornax4j runs with
 >   that model on the computer. Nothing is sent to the model until the user presses it, types what is wrong and presses
 >   Suggest a rule. Then the same model, in the same way, is sent what they typed, the sender's name and address, and
->   the subjects of at most 12 of that sender's recent messages; no message's text. It answers with a rule, which Mail
+>   at most 12 subjects: of that sender's recent messages, and of this conversation; no message's text. It answers with a rule, which Mail
 >   shows with how many conversations it would move, and which is made only if the user says yes. What was typed isn't kept.
 > - **Other network requests**, none of which carry the content of the user's Google mail or anyone's address from it
 >   (but for whatever its sender put in the web address of a picture or link the user loads or clicks):
@@ -403,8 +403,8 @@ written ahead of time (#788), and checked against the code on `main`:
   computer, goes to no cloud model, trains no model, and is deleted when the setting is turned off. Mail's other AI
   features come later, off until turned on.
 - **AI, rules in your own words** (#428; to be added before the release that has it): if you press Tell Mail what’s wrong…
-  on a conversation in Quiet and say what, your words, the sender's name and address and the subjects of up to 12 of
-  their recent messages go to the same model on the same computer. It suggests a rule, made only if you say yes. Your words aren't kept.
+  on a conversation in Quiet and say what, your words, the sender's name and address and up to 12 subjects, of
+  their recent messages and of this conversation, go to the same model on the same computer. It suggests a rule, made only if you say yes. Your words aren't kept.
 - **Everything stays on your computer** and the data folder include summaries.
 - **How Liberation Mail uses your Gmail data**: showing, searching, sending and organising your own mail, sending
   meeting invitations you make and counting the guests' replies, and, if turned on, summarising long conversations.

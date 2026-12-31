@@ -32,7 +32,7 @@ object RuleInWords {
     /** The most subjects the model is given. */
     const val SUBJECTS = 12
 
-    /** What [said] asks for, of mail from [email] ([name]), whose newest [subjects] these are. Blocks while the model works. */
+    /** What [said] asks for, of mail from [email] ([name]), whose [subjects] these are: the newest, and the open conversation's. Blocks while the model works. */
     fun read(models: Models, said: String, name: String?, email: String, subjects: List<String>): Suggestion {
         val shown = subjects.take(SUBJECTS).map(::cut)
         val data = mapOf("said" to said, "sender" to "${cut(name.orEmpty())} <$email>".trim(), "subjects" to shown)

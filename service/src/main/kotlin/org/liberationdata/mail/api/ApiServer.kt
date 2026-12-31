@@ -1064,8 +1064,12 @@ class ApiServer(
         val thread = body.path("threads").take(100).mapNotNull { id -> shownThread(id.asText(), shown)?.takeIf { it.quiet != null } }.maxByOrNull { it.lastAt ?: 0 }
         val by = thread?.let { store.filedBy(listOf(it.id))[it.id] }?.let { store.messages(listOf(it.id)).firstOrNull() }
         val email = by?.fromEmail ?: return send(ex, 404, mapOf("error" to "This conversation isn’t in Quiet any more."))
+        val recent = store.subjectsFrom(thread.account, email, RuleInWords.SUBJECTS)
+        // This conversation's too, however old: its kind is likely the one meant, and one no subject has is asked back about.
+        val own = by.subject?.takeIf { it.isNotBlank() && it !in recent }
+        val subjects = if (own == null) recent else recent.take(RuleInWords.SUBJECTS - 1) + own
         val suggestion = try {
-            RuleInWords.read(models, said, by.fromName, email, store.subjectsFrom(thread.account, email, RuleInWords.SUBJECTS))
+            RuleInWords.read(models, said, by.fromName, email, subjects)
         } catch (e: ModelsException) {
             log("Reading a rule in words failed (${e.javaClass.simpleName})")
             return send(ex, 503, mapOf("error" to e.message))
