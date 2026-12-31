@@ -33,6 +33,8 @@ internal class StandIn(@Volatile var answer: (JsonNode) -> Pair<String, String> 
     @Volatile var available: Boolean? = true
     /** What is still waited for, in each answer. */
     @Volatile var open = ""
+    /** One sentence written again, from what was sent ([Summariser.AGAIN]). */
+    @Volatile var again: (JsonNode) -> String = { "" }
     @Volatile var model = ModelName("qwen3-4b", "Qwen3 4B Instruct 2507")
     private val answering = ReentrantLock()
 
@@ -46,6 +48,7 @@ internal class StandIn(@Volatile var answer: (JsonNode) -> Pair<String, String> 
         sent.add(messages)
         priorities.add(priority)
         answering.withLock { }
+        if (data.has("sentence")) return Done(json.valueToTree(mapOf("sentence" to again(data))), model)
         val (notes, text) = answer(data)
         return Done(json.valueToTree(mapOf("notes" to notes, "summary" to text, "open" to open)), model)
     }
@@ -299,5 +302,93 @@ class SummariserTest {
         val long = Summariser.line("word ".repeat(400), Summariser.MOST_SHOWN)
         assertTrue(long.length <= Summariser.MOST_SHOWN && long.endsWith("word…"))
         assertFailsWith<ModelsException.Failed> { Summariser(null, listOf(message(1, "Hello"))).write(StandIn { "notes" to " \n" }) }
+    }
+
+    // The reader's names (#783). Everyone here is made up.
+    private val alex = listOf("Alex Blake", "Alex")
+    private fun alexWrote(n: Int, text: String, to: String? = "you") = OwnMessage("m$n", if (n % 2 == 0) "you" else "Sam", n * 86_400_000L, text, to)
+    private val away = listOf(alexWrote(1, "Hi Alex, the plumber can come on Tuesday."), alexWrote(2, "Thanks, I am away then. Alex", to = "Sam"))
+
+    @Test
+    fun `who each email went to, and the reader's names, are told`() {
+        val models = StandIn { "notes" to "The plumber comes on Tuesday while you are away." }
+        Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!
+        val (told, _) = models.sent.single()
+        assertEquals(Summariser.FRAME + "\n" + Summariser.TO + "\n" + Summariser.named(alex) + "\nWrite all of it in English.", told.text)
+        assertTrue("\"Alex Blake\", \"Alex\": in the summary they are \"you\"" in told.text, told.text)
+        assertEquals(listOf("you", "Sam"), models.asked.single().path("messages").map { it.path("to").asText() })
+    }
+
+    @Test
+    fun `told no names and no recipients, it is told as before, and a name passes`() {
+        val models = StandIn { "notes" to "Alex will let the plumber in while you are away." }
+        val done = Summariser(null, away.map { it.copy(to = null) }, ZoneOffset.UTC).write(models)!!
+        assertEquals("Alex will let the plumber in while you are away.", done.text)
+        assertEquals(Summariser.FRAME + "\nWrite all of it in English.", models.sent.single().first().text)
+        assertFalse(models.asked.single().path("messages")[0].has("to"))
+    }
+
+    @Test
+    fun `a sentence that names the reader as someone else is written again, told what is wrong`() {
+        val models = StandIn { "notes" to "Sam offered Tuesday. Alex will let the plumber in while you are away." }
+        models.again = { "You asked Sam to let the plumber in on Tuesday, as you are away." }
+        val done = Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!
+        assertEquals("Sam offered Tuesday. You asked Sam to let the plumber in on Tuesday, as you are away.", done.text)
+        val asked = models.asked.last()
+        assertEquals("Alex will let the plumber in while you are away.", asked.path("sentence").asText())
+        assertTrue("\"Alex\"" in asked.path("wrong").asText())
+        assertEquals(listOf("Sam offered Tuesday."), asked.path("others").map { it.asText() })
+        assertTrue(models.sent.last().first().text.endsWith(Summariser.AGAIN))
+        assertEquals(2, models.sent.size)
+    }
+
+    @Test
+    fun `still wrong, it says "you" where that is safe, else the sentence is left out`() {
+        val models = StandIn { "notes" to "Alex will let the plumber in while you are away. Alex and Sam share the cost." }
+        models.again = { it.path("sentence").asText() }
+        val done = Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!
+        assertEquals("You will let the plumber in while you are away.", done.text)
+        assertEquals(3, models.sent.size, "one call, and one for each sentence")
+        val only = StandIn { "notes" to "Alex and Sam share the cost." }.apply { again = { "Alex Blake and Sam share it." } }
+        assertFailsWith<ModelsException.Failed> { Summariser(null, away, ZoneOffset.UTC, reader = alex).write(only) }
+    }
+
+    @Test
+    fun `a German summary is checked too, and not said with "you" by code`() {
+        val mail = listOf(alexWrote(1, "Hallo Alex, der Klempner kann am Dienstag kommen. Ist das für dich in Ordnung?"), alexWrote(2, "Danke, ich bin dann nicht da. Kannst du ihn bitte hereinlassen? Alex", to = "Sam"))
+        val models = StandIn { "Notizen" to "Der Klempner kommt am Dienstag. Alex lässt ihn herein, während du weg bist." }
+        models.again = { "Sam lässt ihn herein, während du weg bist." }
+        assertEquals("Der Klempner kommt am Dienstag. Sam lässt ihn herein, während du weg bist.", Summariser(null, mail, ZoneOffset.UTC, reader = alex).write(models)!!.text)
+        models.again = { "Alex lässt ihn herein." }
+        assertEquals("Der Klempner kommt am Dienstag.", Summariser(null, mail, ZoneOffset.UTC, reader = alex).write(models)!!.text)
+    }
+
+    @Test
+    fun `a name the conversation gives someone else too isn't the reader's there`() {
+        val reader = Reader.of(setOf("alex@example.org"), listOf("Alex Blake")).namesIn(listOf("Alex Morgan", "Sam"))
+        assertEquals(listOf("Alex Blake"), reader)
+        val models = StandIn { "notes" to "Alex will let the plumber in while you are away." }
+        assertEquals("Alex will let the plumber in while you are away.", Summariser(null, away, ZoneOffset.UTC, reader = reader).write(models)!!.text)
+        assertEquals(1, models.sent.size)
+    }
+
+    @Test
+    fun `whole words written as names, not after a possessive`() {
+        val check = ThirdPerson(listOf("Alex Blake", "Alex", "Mr Blake", "Papa", "Will"))
+        assertEquals("Alex", check.named("Alex will let the plumber in."))
+        assertEquals("Alex Blake", check.named("The plumber calls Alex Blake."))
+        assertEquals("Mr Blake", check.named("The invoice is for Mr. Blake."))
+        assertEquals("Papa", check.named("Robin asks Papa for a lift."))
+        assertNull(check.named("Robin asks your Papa for a lift."))
+        assertNull(check.named("Alexander will let the plumber in."))
+        assertNull(check.named("Sam will let the plumber in."), "\"will\" isn't \"Will\"")
+        assertEquals("You have the keys.", check.asYou("Alex has the keys.", Language.ENGLISH))
+        assertEquals("You arrange the visit.", check.asYou("Alex arranges the visit.", null))
+        assertEquals("You were away.", check.asYou("Alex was away.", Language.ENGLISH))
+        assertNull(check.asYou("Alex always pays.", Language.ENGLISH))
+        assertNull(check.asYou("Alex says he is away.", Language.ENGLISH))
+        assertNull(check.asYou("Sam told Alex.", Language.ENGLISH))
+        assertNull(check.asYou("Alex hat die Schlüssel.", Language.GERMAN))
+        assertEquals(listOf("The invoice is for Mr. Blake.", "It is paid."), ThirdPerson.sentences("The invoice is for Mr. Blake. It is paid."))
     }
 }
