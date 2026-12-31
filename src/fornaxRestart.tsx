@@ -101,9 +101,10 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
     setStill(null)
     void restartView(fetcher('/api/models/restart', { method: 'POST' })).then(v => {
       if (!live.current) return
-      // Refused: none to make now (restarted another way meanwhile); the look says how it stands.
+      // Refused: none to make now (restarted another way meanwhile); the look says how it stands. Still offered, the
+      // restart didn't begin: said so, never its steps shown as done.
       if (v) setView(v)
-      else void restartView(fetcher('/api/models/restart?offer=1')).then(n => live.current && (n ? setView(n) : setUnknown(true)))
+      else void restartView(fetcher('/api/models/restart?offer=1')).then(n => live.current && (n && n.state !== 'offered' ? setView(n) : setUnknown(true)))
     })
   }, [fetcher])
   // Stopped by hand: Check again starts the one installed, as Start Fornax4j does.

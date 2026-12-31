@@ -210,6 +210,21 @@ describe('Restart Fornax4j (#752)', () => {
     expect(asked).toEqual(['GET /api/models/restart?offer=1', 'POST /api/models/restart', 'GET /api/models/restart?offer=1'])
   })
 
+  it('a Restart that didn’t begin, the offer still standing, never says the steps are done', async () => {
+    const refused = vi.fn(async (url: string, init?: RequestInit) => {
+      asked.push(`${init?.method ?? 'GET'} ${url}`)
+      return init?.method === 'POST' ? new Response('', { status: 500 }) : Response.json(base)
+    }) as unknown as typeof fetch
+    render(<RestartButton status={old} onChanged={changed} fetcher={refused} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Restart Fornax4j…' }))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    expect(screen.queryByText('Restarting Fornax4j')).toBeNull()
+    expect(screen.getByText('Couldn’t ask the Mail service')).toBeTruthy()
+    expect(asked).toEqual(['GET /api/models/restart?offer=1', 'POST /api/models/restart', 'GET /api/models/restart?offer=1'])
+  })
+
   it('Check again says only what it found: not "still running" when it couldn’t look, or none runs', async () => {
     then = [{ ...base, state: 'stop-yourself', pid: 4242, process: 'java' }]
     await open()
