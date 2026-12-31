@@ -413,9 +413,11 @@ class SignOutErasesTest {
     @Test
     fun `every kind of node kept is named by the inventory`() {
         val main = Path.of("src/main/kotlin")
-        val labels = Files.walk(main).use { s -> s.filter { it.toString().endsWith(".kt") }.toList() }
-            .flatMap { f -> Regex("""@NodeFragment\(labels = \["(\w+)"]""").findAll(Files.readString(f)).map { it.groupValues[1] }.toList() }.toSet()
-        assertEquals(KNOWN_NODES, labels)
+        val sources = Files.walk(main).use { s -> s.filter { it.toString().endsWith(".kt") }.toList() }.map(Files::readString)
+        val labels = sources.flatMap { f -> Regex("""@NodeFragment\(labels = \["(\w+)"]""").findAll(f).map { it.groupValues[1] }.toList() }
+        // One written otherwise (more labels, another form) would be missed by the look above: it fails here instead.
+        assertEquals(sources.sumOf { f -> Regex("""@NodeFragment\b""").findAll(f).count() }, labels.size, "a @NodeFragment the look above can't read")
+        assertEquals(KNOWN_NODES, labels.toSet())
         // And each file beside the store that a name in the code makes.
         val named = Files.walk(main).use { s -> s.filter { it.toString().endsWith(".kt") }.toList() }
             .flatMap { f -> Regex("""const val (?:FILE|BODIES|FILES|PICTURES|OUTGOING|SIGNING_OUT|ERASING|LEFT_IN_KEYRING) = "([^"]+)"|dataDir\.resolve\("([^"]+)"\)""").findAll(Files.readString(f)).map { it.groupValues[1].ifEmpty { it.groupValues[2] } }.toList() }.toSet()

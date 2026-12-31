@@ -210,16 +210,16 @@ What holds an account's data (A) while another (B) stays, and what signing out o
 | `mail.db`: `Message`, `Thread`, `Label`, `Body`, `Attachment`, `ImapFolder`, `Split`, `Listing`, `ListingSpan`, `ThreadPeople`, `Correspondent`, `ThreadReads`, `AccountReads`, `DmarcDomain`, `UnbodiedSpan`, `Picture`, `WebPicture`, `Account` | A's mail and what is counted of it, each node naming A | Erased |
 | `Draft`, `DraftCopy`, `DraftVersion`, `Send`, `InviteAnswer`, `OrganisedEvent`, `EventTry` of A | A's drafts, their copies (also B's drafts' copies in A's Drafts), sends, invitations, answers | Erased |
 | `DraftTombstone` | A's discarded drafts; A's sent ones; those of B's drafts, or of none, opened from or copied to A's Drafts | A's discarded ones erased; the sent ones stay without their account, so a copy can't be sent twice; all forget what they noted of A's mail |
-| `Draft` of B, or of no account | A reply to A's message (its conversation, the message, the files it was to fetch of it); one opened from A's Drafts (and what became of that), its copy found gone from A's, what it was sent as there | Those links stripped, also from a later save; what B wrote stays, as B's own, a quote of A's mail too (it opens as a new message) |
+| `Draft` of B, or of no account | A reply to A's message (its conversation, the message, the files it was to fetch of it); one opened from A's Drafts (and what became of that), its copy found gone from A's, what it was sent as there | Those links stripped, also from a later save; what B wrote stays, as B's own, a quote of A's mail too (it opens as a new message). A reply to B's own message in a conversation A's thread named stays a reply, in that conversation as B's thread names it now |
 | `Send` of B | A message whose From was changed from A to B that may have gone from A (`wentFrom`) | Kept, as B's own: it names only A's address, so it isn't sent twice |
 | `OrganisedEvent`, `InviteAnswer` of B | B's invitation to A's address, B's answer to A's | Kept, as B's own |
-| `Person` | Someone in both accounts' mail, by the name A's mail gave | Kept, with the name B's mail gives (anyone only A's mail names goes) |
+| `Person` | Someone in both accounts' mail, by the name A's mail gave | Kept, with the name B's mail gives, or the name kept where B's mail from before Mail kept To and Cc names may give it (anyone only A's mail names goes) |
 | `Thread` of B | Its conversation with A's, named by A's thread | Named by B's own again |
 | `Summary` | One of a conversation of both, or of B's part of one named by A's thread | Erased (written again) |
 | `MessageId` | A's messages' Message-IDs | Erased, but those B's mail is or points at, as B's own |
 | `ListingsKept`, `TimeSpansKept`, `PeopleKept`, `ReadsKept` | Nothing of A: the store's marks | Kept |
 | `OutgoingFile`, `outgoing/` | Files on A's drafts and sends | Erased, but those B's drafts or sends name |
-| `bodies/`, `files/`, `pictures/` | A's bodies' HTML, fetched files, senders' logos | Erased; any left over by `FileSweep` |
+| `bodies/`, `files/`, `pictures/` | A's bodies' HTML, fetched files, senders' logos (each account's logos are files of its own: one copied from another's lookup is copied, never shared) | Erased; any left over by `FileSweep` |
 | `search.db` | A's messages' and files' words | Erased (merged, then rewritten whole) |
 | `passages.db` | The AI's passages of A's conversations | Erased (rewritten whole) |
 | `accounts.json`, `sign-ins.json` or the keyring | A's entry and sign-in | Erased (`left-in-keyring` names one the keyring didn't let go yet, till it does) |

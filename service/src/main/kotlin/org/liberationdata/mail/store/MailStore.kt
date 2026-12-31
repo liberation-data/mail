@@ -261,8 +261,9 @@ class MailStore(
         // A draft of no account outlasts it, and so does its tombstone, which keeps one sent from going again, as do those of
         // the other accounts' drafts: but not what they noted of this account's mail.
         forgetInTombstones(id)
-        forgetInDrafts(id)
+        // Its conversations named again first: a draft answering the other's own message in one is named by the other's thread then.
         renameConversations(id)
+        forgetInDrafts(id)
         // The last account gone, nobody's mail is left to name anyone. With others left, the people no message names go
         // after ([forgetUnnamedPeople]).
         if (accounts().isEmpty()) exec("MATCH (n:Person) DETACH DELETE n", emptyMap())
@@ -281,16 +282,12 @@ class MailStore(
      */
     private fun forgetInTombstones(account: String) {
         val left = pm.query(QuerySpecification.withStatement("MATCH (g:DraftTombstone) RETURN properties(g)").transform(DraftTombstoneNode::class.java))
-        fun its(id: String?) = id != null && Ids.accountOf(id) == account
         for (g in left) {
-            val opened = its(g.adopt)
-            val goneIn = g.goneIn?.filter { it != account }?.takeIf { it.isNotEmpty() }
-            // Found gone from its Drafts only: nothing is known of it gone from any other.
-            val gone = goneIn != null || g.goneIn == null
+            val of = KeptOf(account, g.adopt, g.goneIn)
             val without = g.copy(
-                adopt = g.adopt.takeUnless { opened }, adopted = g.adopted.takeUnless { opened }, changedTo = g.changedTo.takeUnless { opened },
-                tookFiles = g.tookFiles.takeUnless { opened }, sentAs = g.sentAs.takeUnless(::its), goneIn = goneIn,
-                goneFrom = g.goneFrom.takeIf { gone }, goneAt = g.goneAt.takeIf { gone },
+                adopt = g.adopt.takeUnless { of.opened }, adopted = g.adopted.takeUnless { of.opened }, changedTo = g.changedTo.takeUnless { of.opened },
+                tookFiles = g.tookFiles.takeUnless { of.opened }, sentAs = g.sentAs.takeUnless(of::its), goneIn = of.goneIn,
+                goneFrom = g.goneFrom.takeIf { of.gone }, goneAt = g.goneAt.takeIf { of.gone },
             )
             if (without != g) gom.save(without, nullPolicy = NullPolicy.CLEAR)
         }
@@ -309,25 +306,53 @@ class MailStore(
 
     /** This draft without what it kept of [account]'s mail ([forgetInDrafts]). */
     private fun DraftNode.withoutMailOf(account: String): DraftNode {
-        fun its(id: String?) = id != null && Ids.accountOf(id) == account
-        val opened = its(adopt)
+        val of = KeptOf(account, adopt, goneIn)
+        fun its(id: String?) = of.its(id)
         val answers = its(inReplyTo)
-        // A route names [account]'s conversation, the draft made there, or its mailbox, by its address ("reply@<address>:<thread>").
-        val routed = Ids.emailOf(account) in route || its(threadId)
-        val left = goneIn?.filter { it != account }?.takeIf { it.isNotEmpty() }
-        // Found gone from its own Drafts, or another's still: what is known of that stays.
-        val gone = left != null || goneIn == null
+        // A route ("<mode>[@<address>]:<thread>", "new:<address>", "server-draft:<message>") names [account]'s conversation,
+        // the draft made there, or its mailbox, by its address: that address whole, not the end of another's.
+        val head = route.substringBefore(':')
+        val rest = route.substringAfter(':', "")
+        val email = Ids.emailOf(account)
+        val scoped = head.substringAfter('@', "").equals(email, ignoreCase = true)
+        val routed = scoped || rest.equals(email, ignoreCase = true) || its(rest) || its(threadId)
+        // One answering the other's own message, in a conversation [account]'s thread named: in that conversation as it is named now ([renameConversations]).
+        val answering = head.substringBefore('@').substringBefore('=') in setOf("reply", "replyAll", "forward")
+        val now = if (routed && answering && !answers) inReplyTo?.let(::conversationHolding) else null
+        val renamed = now != null
+        val newly = routed && !renamed
         return copy(
-            kind = if (routed) "new" else kind, route = if (routed) "new" else route, threadId = threadId.takeUnless(::its),
+            kind = if (newly) "new" else kind,
+            route = if (newly) "new" else if (renamed) "${if (scoped) head.substringBefore('@') else head}:$now" else route,
+            threadId = if (renamed) now else threadId.takeUnless(::its),
             inReplyTo = inReplyTo.takeUnless { answers }, answersMessageId = answersMessageId.takeUnless { answers },
             answersReferences = answersReferences.takeUnless { answers }, answersThread = answersThread.takeUnless { answers },
             attachments = attachments.filterNot { it.startsWith(RECEIVED) && its(it.removePrefix(RECEIVED)) },
-            adopt = adopt.takeUnless { opened }, adopted = adopted.takeUnless { opened }, changedTo = changedTo.takeUnless { opened },
-            tookFiles = tookFiles.takeUnless { opened },
+            adopt = adopt.takeUnless { of.opened }, adopted = adopted.takeUnless { of.opened }, changedTo = changedTo.takeUnless { of.opened },
+            tookFiles = tookFiles.takeUnless { of.opened },
             // Nothing is left to read its Bcc from.
             bccFrom = if (its(bccFrom)) "" else bccFrom,
-            sentAs = sentAs.takeUnless(::its), goneIn = left, goneFrom = goneFrom.takeIf { gone }, goneAt = goneAt.takeIf { gone },
+            sentAs = sentAs.takeUnless(::its), goneIn = of.goneIn, goneFrom = goneFrom.takeIf { of.gone }, goneAt = goneAt.takeIf { of.gone },
         )
+    }
+
+    /** The conversation the message [id] is in, by the id it is known by ([conversationOf]); null when it isn't held. */
+    private fun conversationHolding(id: String): String? = pm.query(
+        QuerySpecification.withStatement("MATCH (m:Message {id: \$id}) MATCH (t:Thread {id: m.threadId}) RETURN coalesce(t.conversation, t.id)")
+            .bind(mapOf("id" to id)).transform(String::class.java),
+    ).firstOrNull()
+
+    /**
+     * What a draft, or its tombstone, kept of [account]'s Drafts as it was opened from or copied to them ([withoutMailOf],
+     * [forgetInTombstones]): whether it was opened from [account]'s draft ([opened]), the Drafts left that its copy was
+     * found gone from ([goneIn]; null for none but its own account's), and whether what is known of that stays ([gone]).
+     */
+    private class KeptOf(private val account: String, adopt: String?, goneIn: List<String>?) {
+        fun its(id: String?) = id != null && Ids.accountOf(id) == account
+        val opened = its(adopt)
+        val goneIn = goneIn?.filter { it != account }?.takeIf { it.isNotEmpty() }
+        // Found gone from its own Drafts, or another's still.
+        val gone = this.goneIn != null || goneIn == null
     }
 
     /**
@@ -377,7 +402,9 @@ class MailStore(
         if (ids.isEmpty()) return
         val given = ids(
             "UNWIND \$ids AS id MATCH (p:Person {id: id})-[e]-(m:Message) WHERE type(e) IN ['SENT', 'TO', 'CC'] AND p.name IS NOT NULL " +
-                "AND (m.fromName = p.name OR p.name IN coalesce(m.toNames, []) OR p.name IN coalesce(m.ccNames, [])) RETURN DISTINCT p.id",
+                "AND (m.fromName = p.name OR p.name IN coalesce(m.toNames, []) OR p.name IN coalesce(m.ccNames, []) " +
+                // Mail kept before its To and Cc names were may give it: not known not to.
+                "OR (type(e) = 'TO' AND m.toNames IS NULL) OR (type(e) = 'CC' AND m.ccNames IS NULL)) RETURN DISTINCT p.id",
             ids,
         ).toHashSet()
         val named = ids(PERSON_NAMED, ids).toHashSet()
@@ -3607,7 +3634,6 @@ class MailStore(
         internal const val CORRESPONDENTS = "MATCH (c:Correspondent {account: \$a}) RETURN properties(c)"
         /** [CORRESPONDENTS] as rows: what Compose's suggestions read ([correspondents]). */
         internal const val CORRESPONDENT_ROWS = "MATCH (c:Correspondent {account: \$a}) RETURN {e: c.email, h: c.heard, w: c.written, l: c.writtenLast}"
-        /** The names of the people `$ids`. */
         /** How a draft names a received file it is still to have ([DraftNode.awaitsFiles]): `received:<its id>`. */
         private const val RECEIVED = "received:"
         /** Of people, those with a name. */
@@ -3615,6 +3641,7 @@ class MailStore(
         /** What each message naming one person calls whom: [renamePeople]. */
         internal const val PERSON_IN = "MATCH (p:Person {id: \$id})-[e]-(m:Message) WHERE type(e) IN ['SENT', 'TO', 'CC'] " +
             "RETURN {at: m.at, f: m.fromEmail, fn: m.fromName, te: m.toEmails, tn: m.toNames, ce: m.ccEmails, cn: m.ccNames}"
+        /** The names of the people `$ids`. */
         internal const val PERSON_NAMES = "UNWIND \$ids AS id MATCH (p:Person {id: id}) RETURN {e: p.id, n: p.name}"
         /** An account's threads' people, by the index on account ([checkPeople]). */
         internal const val PEOPLE_OF_ACCOUNT = "MATCH (p:ThreadPeople {account: \$a}) RETURN {id: p.id, h: p.heard, w: p.written}"
