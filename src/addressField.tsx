@@ -4,7 +4,7 @@ import { menuAction, menuSeparator, TokenField } from '@liberation-data/desk/rea
 import type { MenuItem } from '@liberation-data/desk/react'
 import { addressText, shownAs, suggestPeople } from './people'
 import type { Suggested } from './people'
-import { enteredOf, entriesOf, entryParts, fieldOf, notAddress, open } from './addresses'
+import { enteredOf, entriesOf, entryParts, fieldOf, notAddress, open, whyNot } from './addresses'
 import { knownPeople } from './data'
 import { Avatar } from './ui'
 
@@ -43,6 +43,13 @@ export interface MoveTo {
 
 /** What a token says is wrong with an entry that isn't an address: still a token, in the bad colour (desk#461, rule 5). */
 export const NOT_AN_ADDRESS = 'Not an email address. Choose someone from the list or type a whole address.'
+
+/** What [entry]'s token says is wrong with it; null for an address. */
+function wrongWith(entry: string): string | null {
+  if (!notAddress(entry)) return null
+  const why = whyNot(entry)
+  return why === null ? NOT_AN_ADDRESS : `It ${why}`
+}
 
 export function AddressField({ label, value, onChange, placeholder, error, ref, suggest = suggestPeople, moveTo = [] }: {
   readonly label: string
@@ -184,7 +191,7 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
         parse={enteredOf}
         format={format}
         fullText={entry => entry.trim()}
-        validate={entry => (notAddress(entry) ? NOT_AN_ADDRESS : null)}
+        validate={wrongWith}
         suggest={suggestFor}
         suggestionDetail={entry => { const p = named.current.get(entry); return p ? detailOf(p) : undefined }}
         suggestionIcon={entry => { const p = named.current.get(entry); return p && <Avatar id={personAt(p.email)} size={24} name={p.name ?? p.email} photo={p.photo} /> }}
