@@ -139,8 +139,8 @@ data class GuestJson(val email: String, val name: String?, val answer: String?, 
  */
 data class ReplyJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null, val answeredFor: PartyJson? = null, @get:JsonInclude(JsonInclude.Include.NON_NULL) val date: String? = null, @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val dates: List<DateAnswerJson> = emptyList())
 
-/** A METHOD:REPLY's event: what Mail reads of a guest's answer. [recurrenceId]: the one date it is about, as written, with the zones it may name (#242). [time]: its start and end as written, where it has no SEQUENCE to say which version it answers (Zoho Calendar's, #804). */
-data class ReplyCalendar(val uid: String, val sequence: Long, val attendees: List<Attendee>, val recurrenceId: Prop? = null, val zones: Map<String, Component> = emptyMap(), val time: Pair<Prop, Prop>? = null) {
+/** A METHOD:REPLY's event: what Mail reads of a guest's answer. [recurrenceId]: the one date it is about, as written, with the zones it may name (#242). [event]: its own lines, where it has no SEQUENCE to say which version it answers (Zoho Calendar's, #804): its time does. */
+data class ReplyCalendar(val uid: String, val sequence: Long, val attendees: List<Attendee>, val recurrenceId: Prop? = null, val zones: Map<String, Component> = emptyMap(), val event: Component? = null) {
     companion object {
         /** The answers in a reply, all to one event: to the whole of it first, if there is one, then those for single dates (#576), [Organised.MOST_DATES] at most. Empty for no reply. */
         fun read(bytes: ByteArray): List<ReplyCalendar> = runCatching {
@@ -160,7 +160,7 @@ data class ReplyCalendar(val uid: String, val sequence: Long, val attendees: Lis
                 },
                 recurrenceId = event.first("RECURRENCE-ID"),
                 zones = zones,
-                time = if (event.first("SEQUENCE") == null) event.first("DTSTART")?.let { s -> event.first("DTEND")?.let { s to it } } else null,
+                event = event.takeIf { it.first("SEQUENCE") == null },
             ) }
         }.getOrDefault(emptyList())
     }
@@ -1013,25 +1013,39 @@ class Organised(
      */
     internal data class Heard(val guest: Int, val said: Said, val line: Attendee, val answer: Answer?, val delegate: Party?, val date: String? = null)
 
-    /** Whether [reply], which doesn't say which version it answers, is to one at the time [e] is at now: guests are asked again only when that changes. */
+    /** Whether [reply], which doesn't say which version it answers, is to one at the time [now] is at: guests are asked again only when that changes ([Planned.time]). */
+    private fun atItsTime(reply: ReplyCalendar, now: Planned?): Boolean {
+        // Anyone's to write: a DURATION may be past any date there is.
+        val (start, end) = runCatching { Invitation.times(reply.event ?: return false, reply.zones, here()) }.getOrNull() ?: return false
+        return now != null && listOf(start, end).map { it.date ?: it.instant } == now.time.take(2)
+    }
+
+    /** [atItsTime] for all of [e]: of a repeating one, how it repeats is its time too, so a reply that doesn't say the same rule isn't known to be to this one. */
     private fun atItsTime(e: OrganisedEventNode, reply: ReplyCalendar): Boolean {
-        val (start, end) = reply.time ?: return false
-        val now = Invitation.read(e.calendar.toByteArray(), here()) ?: return false
-        fun same(p: Prop, t: EventTime) = Invitation.time(p, reply.zones, here())?.let { it.instant == t.instant && it.date == t.date } == true
-        return !now.cancelled && same(start, now.start) && same(end, now.end)
+        if (reply.event == null) return false
+        fun rule(event: Component?) = event?.first("RRULE")?.value?.trim()?.uppercase(Locale.ROOT)?.split(';')?.toSet()
+        return atItsTime(reply, whole(e)) && rule(reply.event) == rule(Invitation.read(e.calendar.toByteArray(), here())?.event)
+    }
+
+    /** [atItsTime] for the date of [e] replies name [key], [own] as it was changed on its own. */
+    private fun atItsTime(e: OrganisedEventNode, reply: ReplyCalendar, key: String, own: OneDate?): Boolean {
+        val whole = whole(e.takeIf { reply.event != null } ?: return false) ?: return false
+        val day = own?.let { LocalDate.parse(it.day) } ?: if ('T' !in key) LocalDate.parse(key) else Instant.parse(key).atZone(whole.zone).toLocalDate()
+        return atItsTime(reply, own?.event?.let { whole.on(day, it) } ?: whole.on(day))
     }
 
     /**
      * The ATTENDEE line of [reply] that is its sender's own. Some calendar services send a guest's answer from an address of
-     * theirs ([answersForGuests], #804): then the one line that answers, the organiser's aside; none where several do, as
-     * whose answer it is can't be told.
+     * theirs ([answersForGuests], #804): then the one guest who answers, the organiser's line aside; none where several do, in
+     * one of [r]'s answers or between them, as whose answer it is can't be told.
      */
     private fun lineOf(e: OrganisedEventNode, r: SeenReply, reply: ReplyCalendar): Attendee? {
         val from = r.from ?: return null
         reply.attendees.firstOrNull { Invites.normal(it.party.email) == Invites.normal(from) }?.let { return it }
         if (!answersForGuests(from)) return null
         val organiser = setOfNotNull(Ids.emailOf(e.account), whole(e)?.organizer?.email).map(Invites::normal)
-        return reply.attendees.filter { it.partstat != "NEEDS-ACTION" && Invites.normal(it.party.email) !in organiser }.distinctBy { Invites.normal(it.party.email) }.singleOrNull()
+        fun answering(a: ReplyCalendar) = a.attendees.filter { it.partstat != "NEEDS-ACTION" && Invites.normal(it.party.email) !in organiser }
+        return answering(reply).firstOrNull()?.takeIf { r.replies.flatMap(::answering).distinctBy { Invites.normal(it.party.email) }.size == 1 }
     }
 
     /**
@@ -1047,7 +1061,7 @@ class Organised(
         val from = Invites.normal(line.party.email)
         // The series' own come first in [guests] ([people]).
         val series = guests(e).size
-        val asked = reply.sequence >= (e.askedAt ?: e.sequence) || atItsTime(e, reply)
+        val asked = reply.sequence >= (e.askedAt ?: e.sequence)
         fun guest(email: String) = guests.take(series).indexOfFirst { Invites.normal(it.email) == Invites.normal(email) }.takeIf { it >= 0 }
         /** The first address of a DELEGATED-TO or DELEGATED-FROM, with the name the reply gives it, if any. */
         fun named(param: String?): Party? {
@@ -1061,16 +1075,17 @@ class Organised(
             val date = dateOfSeries(id, reply.zones, Planned.of(event)?.zone ?: event.start.zone ?: here(), event.allDay) ?: return null
             // Changed on its own since, an answer to it as it was doesn't count; nor any to one cancelled (#567).
             val alone = ownDate(e, date)
+            val now = atItsTime(e, reply, date, alone)
             // Invited to it alone (#619): asked when they were.
-            val extra = if (own != null || alone?.event == null) -1 else extras(e).indexOfFirst { (d, x) -> d.day == alone.day && Invites.normal(x.guest.email) == from && reply.sequence >= x.askedAt }
+            val extra = if (own != null || alone?.event == null) -1 else extras(e).indexOfFirst { (d, x) -> d.day == alone.day && Invites.normal(x.guest.email) == from && (now || reply.sequence >= x.askedAt) }
             if (extra >= 0) return Heard(series + extra, Said.ANSWER, line, Answer.ofPartstat(line.partstat) ?: return null, null, date)
-            if (!asked || from in alone?.off.orEmpty()) return null
-            if (alone != null && (alone.event == null || reply.sequence < (alone.askedAt ?: 0))) return null
+            if (!(asked || now) || from in alone?.off.orEmpty()) return null
+            if (alone != null && (alone.event == null || (!now && reply.sequence < (alone.askedAt ?: 0)))) return null
             // Nor to one it no longer has, cancelled with all after a date (#617).
             if (over(e, date)) return null
             return Heard(own ?: return null, Said.ANSWER, line, Answer.ofPartstat(line.partstat) ?: return null, null, date)
         }
-        if (!asked) return null
+        if (!asked && !atItsTime(e, reply)) return null
         if (own != null) {
             if (line.partstat == "DELEGATED") return named(line.prop.param("DELEGATED-TO"))?.let { Heard(own, Said.PASSED_ON, line, null, it) }
             return Answer.ofPartstat(line.partstat)?.let { Heard(own, Said.ANSWER, line, it, null) }

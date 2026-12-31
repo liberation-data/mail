@@ -437,10 +437,18 @@ class GuestRepliesTest {
             stored(acct, "z6", sentAt + 360_000, "sushila.rao@example.com", reply(attendee("bo@example.net", "ACCEPTED"))),
             // Nor for someone who isn't invited.
             stored(acct, "z7", sentAt + 420_000, "noreply@zohocalendar.com", reply(attendee("kai@example.com", "ACCEPTED"))),
+            // Nor where each of its answers is another guest's.
+            stored(acct, "z8", sentAt + 480_000, "noreply@zohocalendar.com", reply(attendee("sushila.rao@example.com", "DECLINED")).replace("END:VCALENDAR",
+                "BEGIN:VEVENT\r\nUID:$uid\r\nRECURRENCE-ID:20260117T210000Z\r\n${attendee("bo@example.net", "ACCEPTED")}\r\nEND:VEVENT\r\nEND:VCALENDAR")),
         )
         organised.countReplies(acct, ::onDisk)
         assertEquals(listOf("accepted", "declined"), answers(acct))
         for (m in none) assertNull(banner(m), m)
+        // Passed on: as in a reply of the guest's own, the one it went to not having answered.
+        stored(acct, "z9", sentAt + 540_000, "NoReply@ZohoCalendar.com", reply(attendee("bo@example.net", "DELEGATED", ";DELEGATED-TO=\"mailto:kai@example.com\""), attendee("kai@example.com", "NEEDS-ACTION")))
+        organised.countReplies(acct, ::onDisk)
+        assertEquals(listOf("accepted", "declined"), answers(acct))
+        assertEquals("kai@example.com", guests(acct)[1].delegate?.email)
     }
 
     /** A file fetch that doesn't heed the interrupt (a blocking socket read): it goes on until [release] opens. */

@@ -243,6 +243,68 @@ class ApiOrganisedTest {
         assertEquals("declined", after("z5", 2_000_000_500_000, zoho("ACCEPTED", "SEQUENCE:0", *at10), from = "bo@example.net"))
     }
 
+    /** What Bo's banner says of a reply that has no SEQUENCE, from Zoho Calendar, [lines] in its place: the answer, or null for none that counts. */
+    private fun zohoSays(id: String, at: Long, uid: String, partstat: String, vararg lines: String, guest: String = "bo@example.net"): Any? =
+        (banner(message(id, at, "noreply@zohocalendar.com", reply(uid, guest to partstat).replace("SEQUENCE:0", lines.joinToString("\r\n"))))?.get("reply") as Map<*, *>?)?.get("answer")
+
+    @Test
+    fun `an answer that never says which version it is to - its time in any zone, by a DURATION or in days, and once the event is cancelled (#804)`() {
+        val uid = "zohotime-000000-1@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        assertEquals(200, invite("zohotime-000000-1", to = "bo@example.net").first)
+        assertEquals(200, change("zohotime-000000-2", eventId, 0, "bo@example.net", meeting.replace("09:00", "11:00").replace("08:00", "10:00")).first)
+        assertEquals("accepted", zohoSays("d1", 2_000_000_100_000, uid, "ACCEPTED", "DTSTART;TZID=Asia/Kolkata:20261222T043000", "DTEND;TZID=Asia/Kolkata:20261222T053000"))
+        assertEquals("declined", zohoSays("d2", 2_000_000_200_000, uid, "DECLINED", "DTSTART:20261221T230000Z", "DURATION:PT1H"))
+        // Another length, no end, and one past any date there is.
+        assertNull(zohoSays("d3", 2_000_000_300_000, uid, "ACCEPTED", "DTSTART:20261221T230000Z", "DURATION:PT2H"))
+        assertNull(zohoSays("d4", 2_000_000_300_000, uid, "ACCEPTED", "DTSTART:20261221T230000Z"))
+        assertNull(zohoSays("d5", 2_000_000_300_000, uid, "ACCEPTED", "DTSTART:20261221T230000Z", "DURATION:P99999999999W"))
+        assertEquals(listOf("bo@example.net" to "declined"), answersOf(eventId))
+        // Cancelled, no one is asked again: still an answer to what they were asked, as one with a SEQUENCE is.
+        assertEquals(200, cancel("zohotime-000000-3", eventId, 1).first)
+        assertEquals("accepted", zohoSays("d6", 2_000_000_400_000, uid, "ACCEPTED", "DTSTART:20261221T230000Z", "DTEND:20261222T000000Z"))
+
+        // All day, then a day longer.
+        val days = "zohodays-000000-1@example.org"
+        val fair = """{"summary":"Fair","date":"2026-12-26","allDay":true}"""
+        assertEquals(200, invite("zohodays-000000-1", to = "bo@example.net", event = fair).first)
+        assertEquals(200, change("zohodays-000000-2", OrganisedEventNode.idOf(acct, days), 0, "bo@example.net", fair.replace("\"allDay", "\"endDate\":\"2026-12-27\",\"allDay")).first)
+        assertNull(zohoSays("d7", 2_000_000_100_000, days, "ACCEPTED", "DTSTART;VALUE=DATE:20261226", "DTEND;VALUE=DATE:20261227"))
+        assertEquals("accepted", zohoSays("d8", 2_000_000_200_000, days, "ACCEPTED", "DTSTART;VALUE=DATE:20261226", "DTEND;VALUE=DATE:20261228"))
+    }
+
+    @Test
+    fun `an answer that never says which version it is to, of a repeating event - for all of it by how it repeats too, for one date by that date's own time (#804)`() {
+        val uid = "zohoweek-000000-1@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        assertEquals(200, invite("zohoweek-000000-1", to = "bo@example.net", event = weekly).first)
+        val rule = "RRULE:FREQ=WEEKLY;BYDAY=TU;UNTIL="
+        val first = arrayOf("DTSTART:20261221T210000Z", "DTEND:20261221T220000Z")
+        // Ending sooner, at the same time: everyone is asked again. One to it as it was, or that doesn't say, isn't to this.
+        assertEquals(200, change("zohoweek-000000-2", eventId, 0, "bo@example.net", weekly.replace("2027-06-29", "2027-03-30")).first)
+        assertNull(zohoSays("w1", 2_000_000_100_000, uid, "ACCEPTED", *first, "${rule}20270629T135959Z"))
+        assertNull(zohoSays("w2", 2_000_000_100_000, uid, "ACCEPTED", *first))
+        assertEquals("accepted", zohoSays("w3", 2_000_000_100_000, uid, "ACCEPTED", *first, "${rule}20270330T125959Z"))
+        // One date, not the first; and at another time than it is at.
+        val jan12 = "RECURRENCE-ID:20270111T210000Z"
+        assertEquals("declined", zohoSays("w4", 2_000_000_200_000, uid, "DECLINED", jan12, "DTSTART:20270111T210000Z", "DTEND:20270111T220000Z"))
+        assertNull(zohoSays("w5", 2_000_000_300_000, uid, "ACCEPTED", jan12, "DTSTART:20270111T200000Z", "DTEND:20270111T210000Z"))
+        // A day where a time is meant: no date of it, and nothing breaks.
+        assertNull(zohoSays("w6", 2_000_000_300_000, uid, "ACCEPTED", "RECURRENCE-ID;VALUE=DATE:20270112", "DTSTART;VALUE=DATE:20270112"))
+        // 5 January moved to the 6th at 10:00, Cy invited to it alone: only an answer to it there counts, for either.
+        assertEquals(200, guestsOn("zohoweek-000000-3", eventId, 1, "2027-01-05", "bo@example.net, cy@example.net", moved).first)
+        val jan5 = "RECURRENCE-ID:20270104T210000Z"
+        val was = arrayOf(jan5, "DTSTART:20270104T210000Z", "DTEND:20270104T220000Z")
+        val now = arrayOf(jan5, "DTSTART:20270105T230000Z", "DTEND:20270106T000000Z")
+        for (guest in listOf("bo@example.net", "cy@example.net")) {
+            assertNull(zohoSays("w7$guest", 2_000_000_400_000, uid, "ACCEPTED", *was, guest = guest), guest)
+            assertEquals("tentative", zohoSays("w8$guest", 2_000_000_500_000, uid, "TENTATIVE", *now, guest = guest), guest)
+        }
+        // Cancelled: none to it.
+        assertEquals(200, cancelDate("zohoweek-000000-4", eventId, 2, "2027-01-05").first)
+        assertNull(zohoSays("w9", 2_000_000_600_000, uid, "ACCEPTED", *now))
+    }
+
     @Test
     fun `a reply counts as it arrives, its own banner never opened, however many calendar parts come after it (#244)`() {
         val sendId = "late-000000000-1"
