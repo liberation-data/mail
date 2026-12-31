@@ -127,8 +127,11 @@ class ApiAccountsTest {
         // Asked about before it is kept: that changes nothing.
         assertEquals(403, call("POST", "$path/change", one, withSecret = false).first)
         for (bad in listOf("{}", "{\"rules\":[{\"id\":\"a\"}]}", "{\"rules\":[null]}")) assertEquals(400, call("POST", "$path/change", bad).first, bad)
-        assertEquals(200 to mapOf<String, Any?>("moves" to 1, "back" to 0), call("POST", "$path/change", one))
-        assertEquals(200 to mapOf<String, Any?>("moves" to 0, "back" to 0), call("POST", "$path/change", one.replace(tess, "@shop.example")))
+        assertEquals(200 to mapOf<String, Any?>("moves" to 1, "back" to 0, "kept" to 0), call("POST", "$path/change", one))
+        assertEquals(200 to mapOf<String, Any?>("moves" to 0, "back" to 0, "kept" to 0), call("POST", "$path/change", one.replace(tess, "@shop.example")))
+        // As many and as long as may be kept.
+        val most = (1..500).joinToString(",") { "{\"id\":\"$it\",\"from\":\"n$it@shop.example\",\"subject\":\"${"x".repeat(200)}\",\"madeAt\":7,\"gmail\":true}" }
+        assertEquals(200, call("POST", "$path/change", "{\"rules\":[$most]}").first)
         assertEquals(0, call("GET", path).second["rev"])
         assertEquals(403, call("PUT", path, one, withSecret = false).first)
         for (bad in listOf("{}", "{\"rev\":0}", "{\"rev\":0,\"rules\":[{\"id\":\"a\"}]}", one.replace(tess, "tess"))) assertEquals(400, call("PUT", path, bad).first, bad)

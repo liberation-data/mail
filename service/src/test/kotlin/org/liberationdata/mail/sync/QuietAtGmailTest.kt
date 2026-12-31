@@ -158,7 +158,10 @@ class QuietAtGmailTest {
         pass()
         assertEquals(emptyList(), asked)
         assertEquals(QuietCounts.All(mapOf("r1" to QuietCounts.Of(2, 0)), 0), counts())
-        assertEquals(QuietCounts.Change(2, 0), change(shop))
+        // Both are in the Inbox here already, by it; one that it keeps and one that it doesn't are told apart.
+        assertEquals(QuietCounts.Change(2, 0, kept = 2), change(shop))
+        set(shop.copy(subject = "receipt", gmail = false))
+        assertEquals(QuietCounts.Change(2, 0, kept = 1), change(shop))
         set(shop)
         pass()
         assertEquals(2, asked.size)
@@ -289,6 +292,20 @@ class QuietAtGmailTest {
         pass()
         filed("m1", "INBOX", "CATEGORY_SOCIAL")
         assertEquals(QuietCounts.Change(0, 1), change())
+        set()
+        assertEquals(1, counts().back)
+    }
+
+    @Test
+    fun `rules the disk doesn't give are not none, so nothing goes back`() {
+        set(shop)
+        pass()
+        asked.clear()
+        // The store sorts by none meanwhile.
+        rules = emptyList()
+        assertFailsWith<IOException> { QuietAtGmail(store, a, changer, moved, rules = { throw IOException("no disk") }, clock = { clock }).pass {} }
+        assertEquals(emptyList(), asked)
+        assertEquals(2, moved.all().size)
     }
 
     @Test

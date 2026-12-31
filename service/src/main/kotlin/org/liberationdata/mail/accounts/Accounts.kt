@@ -63,6 +63,8 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.QuietMoved
+import org.liberationdata.mail.store.QuietRule
+import org.liberationdata.mail.store.QuietRuleList
 import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
@@ -529,6 +531,8 @@ class Accounts(
     val preferences: Preferences = Preferences(null),
     /** What the rules over Quiet moved in Gmail, to put back. */
     val quietMoved: QuietMoved = QuietMoved(null),
+    /** The rules over Quiet, for what is changed in Gmail: throws where the disk doesn't give them, as none would have all of it put back. Its rev is 0 where none were ever made. */
+    private val quietRules: () -> QuietRuleList = { QuietRuleList(1, store.quietRules()) },
     /**
      * Withdraws Mail's access at Google on signing out, given the saved token ([GoogleRevoke]); true when done. Null:
      * none (tests, which never reach Google). Main gives the real one.
@@ -887,7 +891,7 @@ class Accounts(
         val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        val quiet = QuietAtGmail(store, id, ThreadChanges(store, gmail, waited = false), quietMoved, log)
+        val quiet = QuietAtGmail(store, id, ThreadChanges(store, gmail, waited = false), quietMoved, ::rulesForGmail, log)
         run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, quiet = quiet, afterSync = { stop -> quiet.wake(); aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
         replaceWork(entry, run)
     }
@@ -1166,8 +1170,17 @@ class Accounts(
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
     fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
 
-    /** What the rules over Quiet moved is kept for the accounts whose mail is here alone. After signing out of one, and at each start, as that may have been cut short. */
-    fun forgetQuietMoves() = quietMoved.keepOnly(store.accounts().mapTo(HashSet()) { it.id })
+    /** What the rules over Quiet moved is kept for the accounts signed in to, or whose mail is here, alone. After signing out of one, and at each start, as that may have been cut short. */
+    fun forgetQuietMoves() = quietMoved.keepOnly(if (rulesLost()) emptySet() else store.accounts().mapTo(HashSet()) { it.id } + list.all().map { it.id })
+
+    /**
+     * Whether the file of the rules was lost or damaged: something was moved by one, and none was ever made. Nobody removed
+     * them, so Gmail stays as it is: what was noted is forgotten, or the next rule made would have it all put back.
+     */
+    private fun rulesLost(): Boolean = quietMoved.all().isNotEmpty() && runCatching { quietRules().rev == 0L }.getOrDefault(false)
+
+    /** @throws IllegalStateException they were lost, and what they moved isn't forgotten yet ([forgetQuietMoves]) */
+    private fun rulesForGmail(): List<QuietRule> = quietRules().also { check(it.rev > 0 || !rulesLost()) { "The rules over Quiet were lost" } }.rules
 
     /** The rules over Quiet changed: each Gmail account is changed as they say now. */
     fun quietRulesChanged() = runs.values.forEach { it.quiet?.wake() }

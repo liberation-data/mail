@@ -106,7 +106,7 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
             for ((id, has) in gmail.threadLabels(t, deadline, waited).orEmpty()) {
                 val m = Ids.message(thread.account, id)
                 if (m in labels) labels[m] = has.toMutableSet()
-                else if (!split && (label !in has || has.any { it in loses && it != label })) did(Did(m, id, setOf(label) - has, has intersect loses.toSet() - label, placeOf(has), placeOf(has + label)))
+                else if (!split && (label !in has || (!waited && has.any { it in loses }))) did(Did(m, id, setOf(label) - has, has intersect loses.toSet() - label, placeOf(has), placeOf(has + label)))
             }
         }
         making(t, thread.account, messages, deadline) {

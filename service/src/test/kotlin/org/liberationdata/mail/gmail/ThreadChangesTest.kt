@@ -161,6 +161,72 @@ class ThreadChangesTest {
     }
 
     @Test
+    fun `a message Mail hasn't heard of, in the Trash and the Inbox both, is no part of a move to the Trash`() {
+        gmail["gm3"] = mutableSetOf("TRASH", "INBOX")
+        assertEquals(setOf("gm1", "gm2"), done(ThreadChange(mailbox = "trash")).map { it.providerId }.toSet())
+    }
+
+    @Test
+    fun `a rule moves and puts back only the messages of a conversation split off a Gmail thread, by what Gmail holds (#428)`() {
+        val split = (store.splitOff(Ids.message(acct, "gm2")) as MailStore.SplitResult.Done).split
+        gmail["gm2"] = mutableSetOf("INBOX", "CATEGORY_FORUMS")
+        gmail["gm3"] = mutableSetOf("INBOX", "CATEGORY_UPDATES")
+        val before = gmail.mapValues { it.value.toSet() }
+        val did = mutableListOf<Did>()
+        changes(waited = false).apply(org.liberationdata.mail.store.Splits.part(thread, split), ThreadChange(quiet = "none"), null) { did += it }
+        assertEquals(before + ("gm2" to setOf("INBOX", "CATEGORY_PERSONAL")), gmail.mapValues { it.value.toSet() })
+        assertEquals(listOf("gm2"), did.map { it.providerId })
+        changes(waited = false).undo(did)
+        assertEquals(before, gmail.mapValues { it.value.toSet() })
+    }
+
+    @Test
+    fun `an answer lost and the change asked for again, a rule still puts it back as it was before the first (#428)`() {
+        var rules = listOf(QuietRule("r", "@example.org", gmail = true))
+        store.quietRules = { rules }
+        store.applyQuietRules()
+        val moved = QuietMoved(dir.resolve(QuietMoved.FILE))
+        val worker = QuietAtGmail(store, acct, changes(waited = false), moved)
+        val before = gmail.mapValues { it.value.toSet() }
+        // Made, and neither its answer nor what Gmail holds then came: the store still has it in Quiet.
+        val made = gmail.mapValues { (_, ls) -> (ls.filterNot { it.startsWith("CATEGORY_") } + "CATEGORY_PERSONAL").toMutableSet() }
+        afterRead = {
+            afterRead = null
+            gmail.putAll(made)
+            for (call in listOf("POST /threads/gt1/modify", "GET /threads/gt1")) refuse[call] = 400
+        }
+        worker.pass {}
+        assertEquals("newsletter", store.filedBy(listOf(thread)).getValue(thread).let { org.liberationdata.mail.store.quietOf(it.labelIds) })
+        assertEquals(listOf(false), moved.all().map { it.done })
+        refuse.clear()
+        worker.pass {}
+        assertEquals(listOf(true), moved.all().map { it.done })
+        assertEquals(made.toMap(), gmail.toMap())
+        rules = emptyList()
+        store.applyQuietRules()
+        worker.pass {}
+        assertEquals(before, gmail.mapValues { it.value.toSet() })
+    }
+
+    @Test
+    fun `a conversation a rule moved, in the Trash or deleted in Gmail since, stays there, and its note goes (#428)`() {
+        var rules = listOf(QuietRule("r", "@example.org", gmail = true))
+        store.quietRules = { rules }
+        store.applyQuietRules()
+        val moved = QuietMoved(dir.resolve(QuietMoved.FILE))
+        val worker = QuietAtGmail(store, acct, changes(waited = false), moved)
+        worker.pass {}
+        // Mail hears of neither before the rule goes.
+        gmail["gm1"] = mutableSetOf("TRASH", "CATEGORY_PERSONAL")
+        gmail.remove("gm2")
+        rules = emptyList()
+        store.applyQuietRules()
+        worker.pass {}
+        assertEquals<Map<String, Set<String>>>(mapOf("gm1" to setOf("TRASH", "CATEGORY_PROMOTIONS")), gmail.toMap())
+        assertEquals(emptyList(), moved.all())
+    }
+
+    @Test
     fun `read marks every message read, unread only the latest, in Gmail and then in Mail`() {
         assertTrue(shown().unread == true)
         changes().apply(thread, ThreadChange(unread = false))

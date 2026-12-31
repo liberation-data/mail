@@ -32,6 +32,7 @@ import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } fro
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
 import { askWords, changeOf, quietRulesNow, quietSender, ruleFor, useQuietRules } from './quietRules'
+import type { GmailChange } from './quietRules'
 import { contactPhoto, useSavedPeople } from './savedPeople'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
@@ -734,15 +735,15 @@ export function MailWindow({
     const who = quietSender(t)
     return Boolean(who && quietRules && !quietRules.some(r => r.from === who.email.toLowerCase() && !r.subject))
   }
-  /** Whose mail is asked about before it is kept in the Inbox for good, as that changes Gmail; and how many conversations it moves. */
-  const [always, setAlways] = useState<{ readonly thread: Thread; readonly email: string; readonly moves: number } | null>(null)
+  /** Whose mail is asked about before it is kept in the Inbox for good, as that changes Gmail; and what it changes there. */
+  const [always, setAlways] = useState<{ readonly thread: Thread; readonly email: string; readonly change: GmailChange } | null>(null)
   const askAlways = async (t: Thread) => {
     const email = quietSender(t)?.email.toLowerCase()
     if (!email) return
     if (SOURCE !== 'service') return alwaysInbox(t)
     const change = await changeOf([...quietRulesNow(), ruleFor(email)])
     if (typeof change === 'string') return toast.show({ message: change, tone: 'bad' })
-    setAlways({ thread: t, email, moves: change.moves })
+    setAlways({ thread: t, email, change })
   }
   const alwaysInbox = async (t: Thread) => {
     const who = quietSender(t)
@@ -1478,7 +1479,7 @@ export function MailWindow({
     <Alert
       open={always !== null}
       title={always ? `Always keep mail from ${always.email} in the Inbox?` : ''}
-      message={always && askWords(always.moves)}
+      message={always && askWords(always.change)}
       confirmLabel="Always keep in Inbox"
       onCancel={() => setAlways(null)}
       onConfirm={() => {

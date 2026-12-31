@@ -181,6 +181,7 @@ fun main(args: Array<String>) {
                 list = list,
                 preferences = preferences,
                 quietMoved = QuietMoved(dataDir.resolve(QuietMoved.FILE)),
+                quietRules = quietRules::get,
                 revoke = GoogleRevoke(),
                 // Senders' pictures: BIMI records through the system's DNS, mark certificates over HTTPS, their CAs'
                 // CRLs over http:// (Settings › Privacy).

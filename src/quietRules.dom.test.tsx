@@ -205,7 +205,7 @@ describe('Always keep in Inbox and the other steps, in the made-up mail', () => 
 describe('Always keep in Inbox, with the service', () => {
   let kept: { rev: number; rules: QuietRule[] }
   let refuse: boolean
-  let change: { moves: number; back: number } | null
+  let change: { moves: number; back: number; kept: number } | null
   let asked: { rules: QuietRule[] }[]
   let app: typeof import('./app')
   let store: typeof import('./store')
@@ -214,7 +214,7 @@ describe('Always keep in Inbox, with the service', () => {
   beforeEach(async () => {
     kept = { rev: 3, rules: [] }
     refuse = false
-    change = { moves: 2, back: 0 }
+    change = { moves: 2, back: 0, kept: 0 }
     asked = []
     put.mockClear()
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
@@ -273,6 +273,14 @@ describe('Always keep in Inbox, with the service', () => {
     expect(store.allThreads().filter(t => t.quiet).map(t => t.id)).toEqual(['q', 'r', 's'])
   })
 
+  it('says apart how many a rule keeps in the Inbox already', async () => {
+    change = { moves: 3, kept: 1, back: 0 }
+    fireEvent.click(await choose())
+    const alert = await question()
+    expect(alert.textContent).toContain('2 conversations in Quiet will move to the Inbox, and later mail from this address will go there too.')
+    expect(alert.textContent).toContain('it will file this mail as Primary, and 1 conversation that is in the Inbox already by another rule.')
+  })
+
   it('makes no rule when it can’t say how many', async () => {
     change = null
     fireEvent.click(await choose())
@@ -289,9 +297,9 @@ describe('Always keep in Inbox, with the service', () => {
     fireEvent.click(within(rules()[0]!).getByRole('button', { name: /^Edit/ }))
     const sheet = screen.getByRole('dialog', { name: 'Edit rule' })
     const save = (name: string) => fireEvent.click(within(sheet).getByRole('button', { name }))
-    change = { moves: 1, back: 3 }
+    change = { moves: 1, back: 3, kept: 0 }
     save('Save')
-    await waitFor(() => expect(sheet.textContent).toContain('In Gmail, saving this files 1 conversation as Primary, so in the Inbox here, and puts 3 conversations back where Gmail had them, so in Quiet here.'))
+    await waitFor(() => expect(sheet.textContent).toContain('In Gmail, saving this files 1 conversation as Primary, so in the Inbox here, and puts 3 conversations back where Gmail had them.'))
     expect(put).not.toHaveBeenCalled()
     fireEvent.change(within(sheet).getByLabelText('Subject has'), { target: { value: 'receipt' } })
     expect(sheet.textContent).not.toContain('In Gmail, saving this')
@@ -314,7 +322,7 @@ describe('Always keep in Inbox, with the service', () => {
     kept = { rev: 2, rules: [...kept.rules, rule('ada@example.org')] }
     fireEvent.click(yes)
     await within(sheet).findByText('Your rules were changed in another window. Try again.')
-    change = { moves: 5, back: 0 }
+    change = { moves: 5, back: 0, kept: 0 }
     fireEvent.click(within(sheet).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(sheet.textContent).toContain('files 5 conversations'))
     expect(asked).toHaveLength(2)
@@ -338,7 +346,7 @@ describe('Always keep in Inbox, with the service', () => {
     await showSettings()
     fireEvent.click(await screen.findByRole('button', { name: /^Edit/ }))
     const sheet = screen.getByRole('dialog', { name: 'Edit rule' })
-    change = { moves: 0, back: 0 }
+    change = { moves: 0, back: 0, kept: 0 }
     fireEvent.click(within(sheet).getByRole('button', { name: 'Save' }))
     fireEvent.change(within(sheet).getByLabelText('Subject has'), { target: { value: 'receipt' } })
     await waitFor(() => expect(within(sheet).getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(false))
@@ -352,7 +360,7 @@ describe('Always keep in Inbox, with the service', () => {
     kept = { rev: 1, rules: [{ ...rule('@shop.example'), gmail: true, keeps: 2, waiting: 1 }], back: 3 } as typeof kept
     await showSettings()
     await waitFor(() => expect(rules()[0]!.textContent).toContain('Changes Gmail too: 1 conversation still to go'))
-    expect(screen.getByText('3 conversations have still to go back to Quiet in Gmail.')).toBeTruthy()
+    expect(screen.getByText('3 conversations have still to be put back in Gmail.')).toBeTruthy()
   })
 
   it('sends the rule on top of those kept, offers it once, and Undo sends it taken away', async () => {

@@ -7,6 +7,7 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.QuietRuleList
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -49,11 +50,12 @@ class RevokeTest {
         store.close()
     }
 
+    @Volatile private var rules: () -> QuietRuleList = { QuietRuleList(1) }
     private val revoke get() = GoogleRevoke("http://127.0.0.1:${server.address.port}/revoke")
 
     private fun accounts(revoke: ((String) -> Boolean)? = this.revoke) = Accounts(
         store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
-        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, revoke = revoke,
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, revoke = revoke, quietRules = { rules() },
     )
 
     private fun token(email: String) = json.createObjectNode().put("refresh_token", "rt-$email").put("token", "at").put("account", email)
@@ -68,6 +70,18 @@ class RevokeTest {
         for (id in listOf(ada, bob)) a.quietMoved.done(id, "$id:t:1", "$id:m:1")
         assertEquals(Accounts.SignedOut(revoked = true), a.signOut(ada))
         assertEquals(listOf(bob), a.quietMoved.all().map { it.account })
+        // Still in the list, though its mail isn't here for now (a new store): what was moved can still be put back.
+        store.removeAccount(bob)
+        a.forgetQuietMoves()
+        assertEquals(listOf(bob), a.quietMoved.all().map { it.account })
+        // The rules can't be read: they aren't lost.
+        rules = { throw java.io.UncheckedIOException(java.io.IOException("no disk")) }
+        a.forgetQuietMoves()
+        assertEquals(listOf(bob), a.quietMoved.all().map { it.account })
+        // Their file is gone or damaged: nobody removed them, so nothing is to be put back, now or once one is made.
+        rules = { QuietRuleList() }
+        a.forgetQuietMoves()
+        assertEquals(emptyList(), a.quietMoved.all())
         assertEquals(listOf("token=rt-ada@example.org"), revoked)
         assertNull(secrets.get("ada@example.org"))
     }
