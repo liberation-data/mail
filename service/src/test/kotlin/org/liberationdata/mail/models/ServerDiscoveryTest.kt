@@ -309,6 +309,21 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `a link for all users is followed as fornax-api follows one, into no folder others could write (#805)`() {
+        // As update-alternatives makes /usr/bin/fornax a link: to a launcher no one else could change, it is said by the link's name.
+        val safe = Files.createDirectories(home.resolve(".local/opt/fornax"))
+        val launcher = Files.writeString(safe.resolve("fornax"), "#!/bin/sh\necho linked >> '$launched'\n")
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwx------"))
+        val link = Files.createSymbolicLink(Files.createDirectories(home.resolve(".local/usr/bin")).resolve("fornax"), launcher)
+        val d = discovery(forAllUsers = listOf(link))
+        assertEquals(Stuck.ALL_USERS to link.toString(), assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).let { it.stuck to it.launcher })
+        // In a folder its group could write, someone else could put their own in its place: not taken for an install.
+        Files.setPosixFilePermissions(safe, PosixFilePermissions.fromString("rwxrwx---"))
+        assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        assertEquals(emptyList(), runs())
+    }
+
+    @Test
     fun `Mail's own tests never look for an install for all users on the real machine (#805)`() {
         val d = ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, startWithin = Duration.ofSeconds(10), mayStart = true)
         assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
