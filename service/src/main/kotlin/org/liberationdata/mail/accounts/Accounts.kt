@@ -1659,9 +1659,13 @@ class Accounts(
      * stopping partway finishes it at the next start; before the store is marked, the next start does it all again.
      */
     private fun eraseLeftovers() {
+        // The list read first: one that can't be read, or isn't written yet ([migrate] waiting for the keyring), leaves
+        // it all, unmarked, for a later start, as an account signed in to might be taken for one signed out of.
+        if (!list.exists()) return log("What an earlier Mail left of accounts signed out of isn't erased yet: their list isn't written (tried again at the next start)")
+        val listed = list.all().map { it.id }
         Files.write(files.root.resolve(ERASING), ByteArray(0))
         runCatching { erasePassages() }.onFailure { log("What Mail's AI forgot before isn't erased from the disk yet (${it.javaClass.simpleName}): done as it is next opened") }
-        val gone = store.eraseLeftovers(list.all().map { it.id })
+        val gone = store.eraseLeftovers(listed)
         log("Erasing what an earlier Mail left on the disk of accounts signed out of" + if (gone.isEmpty()) "" else ": " + gone.entries.joinToString { (kind, n) -> "$n $kind" })
     }
 

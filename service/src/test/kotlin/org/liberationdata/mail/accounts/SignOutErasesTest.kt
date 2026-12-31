@@ -203,7 +203,8 @@ class SignOutErasesTest {
         }
 
         override fun close() {
-            accounts.ids().forEach(addressBooks::stop)
+            // None, with a list that can't be read.
+            runCatching { accounts.ids() }.getOrDefault(emptyList()).forEach(addressBooks::stop)
             accounts.runs().forEach { it.stop() }
             passages.close()
             index.close()
@@ -619,6 +620,58 @@ class SignOutErasesTest {
             assertEquals(emptySet(), filesIn(data).filter { it in TRANSIENT_FILES }.toSet())
         }
         assertEquals(emptyList(), said)
+    }
+
+    @Test
+    fun `while the list of accounts can't be read, what an earlier Mail left stays and the store stays unmarked`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        val listFile = data.resolve("accounts.json")
+        val kept = Mail().use { mail ->
+            mail.signIn(bea)
+            mail.signOutAsBefore(mail.signIn(ada))
+            people(mail.store) to tombstones(mail.store)
+        }
+        val words = found(ada).map { it.substringBefore(" in ") }.toSet()
+        val listed = Files.readAllBytes(listFile)
+        // Damaged, or cut to nothing. One not there is made from the store's accounts as Mail starts ([Accounts.migrate]).
+        for (list in listOf("[{\"email\": ".toByteArray(), ByteArray(0))) {
+            Files.write(listFile, list)
+            Mail().use { mail ->
+                mail.accounts.eraseLeft()
+                assertEquals(kept, people(mail.store) to tombstones(mail.store), "nothing done")
+                assertEquals(false, mail.store.leftoversErased())
+                assertEquals(emptySet(), filesIn(data).filter { it in TRANSIENT_FILES }.toSet(), "nothing owed")
+            }
+            assertEquals(words, found(ada).map { it.substringBefore(" in ") }.toSet(), "nothing erased")
+        }
+        Files.write(listFile, listed)
+        Mail().use { mail ->
+            mail.accounts.eraseLeft()
+            assertEquals(true, mail.store.leftoversErased(), "done once the list can be read")
+            assertEquals(6, mail.index.search(bea.body, 100).size)
+        }
+    }
+
+    @Test
+    fun `with the list of accounts empty, an account still in the store keeps its data`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        val listFile = data.resolve("accounts.json")
+        Mail().use { mail ->
+            mail.signIn(bea)
+            mail.signOutAsBefore(mail.signIn(ada))
+        }
+        Files.writeString(listFile, "[]")
+        Mail().use { mail ->
+            mail.accounts.eraseLeft()
+            val b = id(bea)
+            assertEquals(6L, mail.store.counts(b).fetched)
+            assertEquals(6, mail.index.search(bea.body, 100).size)
+            assertNotNull(mail.store.draftTombstone("gone-${bea.owner}"))
+            assertTrue(mail.store.summary(mail.store.thread(Ids.thread(b, "t1"))!!.conversationOf) != null)
+            assertNull(mail.store.draftTombstone("gone-${ada.owner}"), "the other's left over goes")
+        }
     }
 
     /** The id of [w]'s account. */
