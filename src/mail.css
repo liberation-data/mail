@@ -2515,14 +2515,6 @@ button.attached-open:focus-visible {
   font-weight: 600;
 }
 
-/* An account's heading folds its mailboxes away (#734): its name is in Desk's fold button, which cuts it with an
-   ellipsis on one line. It wraps as the other headings do (#709), whole, the count and the chevron beside it. */
-.mail-side .desk-sidebar-fold-label {
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
-}
-
 /* The settings for every account at once, under Add account; nothing, not even a gap, while there are none. */
 .accounts-every { padding-top: var(--desk-space-4); }
 .accounts-every:empty { display: none; }
