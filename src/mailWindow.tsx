@@ -770,6 +770,8 @@ export function MailWindow({
   }
   /** What the person says is wrong with a conversation being in Quiet, read by a model of that name; then the rules it made of that, to check. */
   const [telling, setTelling] = useState<{ readonly thread: Thread; readonly model: string; readonly suggested?: SuggestedRules } | null>(null)
+  /** The rules there are with [rules], each once: one tried before may be kept already, only its answer lost. */
+  const withRules = (rules: readonly QuietRule[]) => [...quietRulesNow().filter(r => !rules.some(made => made.id === r.id)), ...rules]
   /** Makes [rules], on [t], saying [done] with Undo; or why not, in words. */
   const keepRules = async (t: Thread, rules: readonly QuietRule[], done: string): Promise<string | null> => {
     const goes = (x: Thread) => {
@@ -780,7 +782,7 @@ export function MailWindow({
     // Shown at once, as a move is: gone only once the service sends them, the selection wouldn't go on to the next.
     const filed = new Map(SOURCE === 'service' ? allThreads().filter(goes).map(x => [x.id, x.quiet]) : [])
     sortQuiet(x => (filed.has(x.id) ? undefined : x.quiet))
-    const failed = await saveQuietRules([...quietRulesNow(), ...rules])
+    const failed = await saveQuietRules(withRules(rules))
     if (failed) {
       sortQuiet(x => (x.mailbox === 'inbox' ? (filed.get(x.id) ?? x.quiet) : x.quiet))
       // The rule may be kept all the same, its answer lost: then they are where the service has them.
@@ -1526,7 +1528,7 @@ export function MailWindow({
       <QuietRuleSheet
         rules={telling.suggested.rules}
         suggested={telling.suggested}
-        onAsk={rules => changeOf([...quietRulesNow(), ...rules])}
+        onAsk={rules => changeOf(withRules(rules))}
         onSave={rules => keepRules(telling.thread, rules, 'Mail that matches your rule stays in your Inbox.')}
         onDone={() => setTelling(null)}
       />

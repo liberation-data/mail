@@ -69,15 +69,16 @@ object RuleInWords {
     /** Whether [address], as found in what was said, is [email]: also after a quote mark, which an address may have in it too. */
     private fun isOf(address: String, email: String) = address.trimStart('\'', '`').equals(email.trimStart('\'', '`'), ignoreCase = true)
 
-    /** Whether [said] has a word of the sender's name or domain, one long enough to mean them. */
+    /** Whether [said] has a word of the sender's name or domain, one long enough to mean them, and not a word of any mail's ("mail.shop.example"). */
     private fun names(said: String, name: String?, email: String): Boolean {
-        val theirs = QuietRule.wordsOf("${name.orEmpty()} ${domainOf(email)}").filter { it.length >= 4 }.toSet()
+        val theirs = QuietRule.wordsOf("${name.orEmpty()} ${domainOf(email)}").filter { it.length >= 4 && it !in ANY_MAILS }.toSet()
         return QuietRule.wordsOf(said).any { it in theirs }
     }
 
     private fun domainOf(email: String) = email.substringAfterLast('@').lowercase()
 
     private const val KINDS = 3
+    private val ANY_MAILS = setOf("mail", "mails", "email", "emails", "news", "newsletter", "newsletters")
     private val ADDRESS = Regex("[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\\p{L}\\p{N}-]+(\\.[\\p{L}\\p{N}-]+)+")
     private val JSON = jacksonObjectMapper()
 

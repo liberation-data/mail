@@ -91,6 +91,10 @@ class RuleInWordsTest {
         assertEquals("rule" to listOf(Rule("@northwind.example", "")), read("whoever writes from Northwind", "others", who = "domain"))
         assertEquals("others" to emptyList(), read("nothing from anyone in Quiet", "others", who = "domain"))
         assertEquals("others" to emptyList(), read("whoever writes from Northwind", "others"))
+        // A word of any mail's is no company's, though many a sender's domain or name has it.
+        assertEquals("others" to emptyList(), read("all my mail, from everyone", "others", who = "domain", email = "orders@mail.northwind.example"))
+        assertEquals("others" to emptyList(), read("newsletters from everyone", "others", who = "domain", name = "Northwind Newsletters"))
+        assertEquals("rule" to listOf(Rule("@mail.northwind.example", "")), read("mail from anyone at Northwind", "others", who = "domain", email = "orders@mail.northwind.example"))
     }
 
     @Test

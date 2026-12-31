@@ -49,6 +49,7 @@ class ScaleIndexesTest {
         MailStore(dir.resolve("mail.db")).use { store ->
             store.searchesBy("MessagedmarcDomain", MailStore.THREADS_PASSING, mapOf("ds" to listOf("example.net")), equalities = 2)
             store.searchesBy("MessageaccountfromEmail", MailStore.SENT_BEFORE, mapOf("a" to acct, "e" to "ada@example.org", "b" to 5L), equalities = 4)
+            store.searchesBy("MessageaccountfromEmail", MailStore.SUBJECTS_FROM, mapOf("a" to acct, "e" to "ada@example.org"), equalities = 4)
             store.searchesBy("MessageaccountfromEmail", MailStore.newestMessageIdsCypher(bySender = true),
                 mapOf("accounts" to listOf(acct), "from" to listOf("ada@example.org", "bo@example.org"), "since" to 0L, "until" to 9L, "n" to 10), equalities = 4)
         }

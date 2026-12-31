@@ -49,6 +49,7 @@ class ApiRuleInWordsTest {
         mail(ada, "m2", "r", 2, "New arrivals", "CATEGORY_PROMOTIONS")
         mail(ada, "m3", "s", 3, "New arrivals", "CATEGORY_PROMOTIONS")
         mail(ada, "m4", "i", 4, "Lunch?")
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("m0", "spam", listOf("SPAM"), null, 6000, 100, "text/plain", mapOf("from" to "Northwind <orders@northwind.example>", "subject" to "You won", "message-id" to "<m0>")))))
         mail(eve, "m1", "q", 5, "Theirs alone", "CATEGORY_UPDATES")
     }
 
@@ -83,7 +84,7 @@ class ApiRuleInWordsTest {
         assertEquals(json.readTree("""{"answer":"rule","rules":[{"from":"orders@northwind.example","subject":"receipt"}],"model":"Gemma 4 E4B"}"""), got)
         val data = json.readTree(model.sent.last().text)
         assertEquals("the receipts matter" to "Northwind <orders@northwind.example>", data.path("said").asText() to data.path("sender").asText())
-        // Newest first, each once, and none of another account's.
+        // Newest first, each once, and none of Spam or another account's.
         assertEquals(listOf("Lunch?", "New arrivals", "Your receipt for order 4471"), data.path("subjects").map { it.asText() })
         assertEquals("newsletter", store.thread(Ids.thread(ada, "r"))?.quiet)
     }

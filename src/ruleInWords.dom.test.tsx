@@ -15,6 +15,7 @@ describe('Tell Mail what’s wrong, with the service', () => {
   let threads: ((ids: string[]) => unknown) | null
   let hold: Promise<void> | null
   let refuse: boolean
+  let lose: boolean
   let change: { moves: number; back: number; kept: number } | null
   const told = vi.fn()
   const counted = vi.fn()
@@ -44,6 +45,7 @@ describe('Tell Mail what’s wrong, with the service', () => {
     threads = null
     hold = null
     refuse = false
+    lose = false
     change = { moves: 1, back: 0, kept: 0 }
     for (const f of [told, counted, put]) f.mockClear()
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
@@ -65,6 +67,10 @@ describe('Tell Mail what’s wrong, with the service', () => {
       put(body)
       if (refuse) return Response.json(kept, { status: 409 })
       kept = { rev: kept.rev + 1, rules: body!.rules }
+      if (lose) {
+        lose = false
+        throw new TypeError('Failed to fetch')
+      }
       return Response.json(kept)
     })
   })
@@ -155,6 +161,36 @@ describe('Tell Mail what’s wrong, with the service', () => {
     press(sheet, 'Always keep in Inbox')
     await waitFor(() => expect(put).toHaveBeenCalled())
     expect((put.mock.calls[0]![0] as typeof kept).rules.map(r => r.subject)).toEqual(['arrivals'])
+  })
+
+  it('makes the rules asked for once, when they were kept but the answer to that was lost', async () => {
+    lose = true
+    await start()
+    await tell('receipts')
+    const sheet = await check()
+    press(sheet, 'Always keep in Inbox')
+    await within(sheet).findByText('Mail couldn’t reach its service.')
+    // What is kept is read again, with the rule in it.
+    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    press(sheet, 'Check again')
+    await waitFor(() => within(sheet).getByRole('button', { name: 'Always keep in Inbox' }))
+    expect(counted.mock.lastCall![0]).toMatchObject({ rules: [{ from: shop, subject: 'receipt' }] })
+    expect((counted.mock.lastCall![0] as typeof kept).rules).toHaveLength(1)
+    press(sheet, 'Always keep in Inbox')
+    await waitFor(() => expect(kept.rev).toBe(5))
+    expect(kept.rules.map(r => r.subject)).toEqual(['receipt'])
+  })
+
+  it('takes back all it made with one Undo, and no other rule', async () => {
+    kept = { rev: 3, rules: [{ id: 'a', from: 'tess@example.org', subject: '', madeAt: 1, gmail: true }] }
+    suggestion = { answer: 'rule', rules: [{ from: shop, subject: 'receipt' }, { from: shop, subject: 'arrivals' }], model: 'Gemma 4 E4B' }
+    await start()
+    await tell('receipts and arrivals')
+    press(await check(), 'Always keep in Inbox')
+    await waitFor(() => expect(kept.rules.map(r => r.subject)).toEqual(['', 'receipt', 'arrivals']))
+    expect(quiet()).toEqual([])
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(kept.rules.map(r => r.id)).toEqual(['a']))
   })
 
   it.each([
