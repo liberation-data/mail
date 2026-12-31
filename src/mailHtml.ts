@@ -66,6 +66,9 @@ const BASE = `
   ${APPLE_QUOTE_START}::before { content: ""; position: absolute; top: -14px; left: calc(-0.5em - 2px); right: 0;
     border-top: 1px solid #d2d2d7; }
   .gmail_attr, .moz-cite-prefix { color: #6e6e73; }
+  /* The words a summary's sentence rests on (citedWords.ts), with an ink of their own: the message's may be white. */
+  ::highlight(mail-cited) { background-color: #bcd9fb; color: #1d1d1f; }
+  @media (forced-colors: active) { ::highlight(mail-cited) { background-color: Highlight; color: HighlightText; } }
 `
 
 export function srcdoc(html: string, opts: { readonly origin: string; readonly images: boolean }): string {

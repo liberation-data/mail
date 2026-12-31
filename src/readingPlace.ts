@@ -95,7 +95,7 @@ class Place {
 }
 
 /** Where what is read begins: under the reader's toolbar, which stays at the pane's top over the messages. */
-function edgeOf(pane: HTMLElement): number {
+export function edgeOf(pane: HTMLElement): number {
   const top = pane.getBoundingClientRect().top
   return Math.max(top, pane.querySelector('.reader-tools')?.getBoundingClientRect().bottom ?? top)
 }
