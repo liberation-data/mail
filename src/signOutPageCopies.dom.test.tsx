@@ -95,4 +95,98 @@ describe('signing out drops what the page keeps of the account', () => {
     await drafts.flush('d-00000000000000b2')
     await waitFor(() => expect(keys()).toEqual(['mail.draftCopy:d-00000000000000b1', 'mail.draftCopy:d-00000000000000b2', 'mail.outbox:send-0000000000b1']))
   })
+
+  describe('in the desktop app, which keeps the copies in files of its own (#814)', () => {
+    const FOLD = (a: string) => `desk.mail.sidebar.mail.account.${a}`
+    /** The app's files, by kind and id. */
+    let files: Map<string, { account: string | null; value: string }>
+    /** What localStorage held each time the app cleared it. */
+    let cleared: string[][]
+    let told: string[]
+    let adopts: boolean
+    const fileKeys = () => [...files.keys()].sort()
+
+    beforeEach(() => {
+      files = new Map()
+      cleared = []
+      told = []
+      adopts = true
+      localStorage.setItem('mail.newestFirst', '0')
+      localStorage.setItem(FOLD(ADA), 'folded')
+      localStorage.setItem(FOLD(BOB), 'folded')
+      localStorage.setItem('mail.whereLeft', JSON.stringify({ place: 'inbox', threads: [`gmail:${ADA}:t:1`] }))
+      ;(globalThis as { mailNative?: unknown }).mailNative = {
+        pageCopies: {
+          list: (kind: string) => [...files].filter(([k]) => k.startsWith(`${kind}:`)).map(([k, c]) => ({ id: k.slice(kind.length + 1), value: c.value })),
+          put: (kind: string, id: string, account: string | null, value: string) => files.set(`${kind}:${id}`, { account, value }),
+          remove: (kind: string, id: string) => files.delete(`${kind}:${id}`),
+          adopt: (list: { kind: string; id: string; account: string | null; value: string }[]) => {
+            if (!adopts) return false
+            for (const c of list) if (!files.has(`${c.kind}:${c.id}`)) files.set(`${c.kind}:${c.id}`, { account: c.account, value: c.value })
+            return true
+          },
+        },
+        clearPageStorage: async () => {
+          cleared.push(Object.keys(localStorage).sort())
+          localStorage.clear()
+          return true
+        },
+        signedOut: (address: string) => told.push(address),
+      }
+    })
+    afterEach(() => {
+      delete (globalThis as { mailNative?: unknown }).mailNative
+    })
+
+    it('moves what localStorage kept into the app’s files, each with its account, then has the storage written anew', async () => {
+      await import('./drafts')
+      await import('./outbox')
+      expect(fileKeys()).toEqual(['draft:d-00000000000000a1', 'draft:d-00000000000000b1', 'outbox:send-0000000000a1', 'outbox:send-0000000000b1'])
+      expect(files.get('draft:d-00000000000000a1')!.account).toBe(ADA)
+      expect(files.get('outbox:send-0000000000b1')!.account).toBe(BOB)
+      // Cleared once each had moved its own (here imported one after the other: twice). None of the copies moved is
+      // written back, the rest is.
+      await waitFor(() => expect(cleared).toHaveLength(2))
+      expect(cleared[0]).not.toContain('mail.draftCopy:d-00000000000000a1')
+      expect(cleared[1]).not.toContain('mail.outbox:send-0000000000a1')
+      await waitFor(() => expect(Object.keys(localStorage).sort()).toEqual([FOLD(ADA), FOLD(BOB), 'mail.newestFirst', 'mail.whereLeft']))
+    })
+
+    it('leaves them in localStorage, and uses them there, when the app can’t keep them', async () => {
+      adopts = false
+      const { drafts } = await import('./drafts')
+      await import('./outbox')
+      expect(files.size).toBe(0)
+      expect(keys()).toHaveLength(4)
+      expect(cleared).toEqual([])
+      drafts.change('d-00000000000000b9', () => ({ ...draft('d-00000000000000b9', BOB), open: true }))
+      saves = () => Response.json({ error: 'away' }, { status: 503 })
+      await drafts.flush('d-00000000000000b9')
+      expect(keys()).toContain('mail.draftCopy:d-00000000000000b9')
+    })
+
+    it('signing out deletes the account’s files, then has the storage written anew without what named it', async () => {
+      await signOutOfAda()
+      await waitFor(() => expect(told).toEqual([ADA]))
+      expect(fileKeys()).toEqual(['draft:d-00000000000000b1', 'outbox:send-0000000000b1'])
+      await waitFor(() => expect(cleared).toHaveLength(3))
+      // What it held as it was cleared: the account's fold and where Mail was left removed already, so not written back.
+      expect(cleared[2]).toEqual([FOLD(BOB), 'mail.newestFirst'])
+      expect(Object.keys(localStorage).sort()).toEqual([FOLD(BOB), 'mail.newestFirst'])
+      expect(localStorage.getItem('mail.newestFirst')).toBe('0')
+    })
+
+    it('a draft of the other account whose save fails after is kept in the app’s files, none of the account signed out of', async () => {
+      await signOutOfAda()
+      const { drafts } = await import('./drafts')
+      saves = () => Response.json({ error: 'away' }, { status: 503 })
+      drafts.change('d-00000000000000a2', () => ({ ...draft('d-00000000000000a2', ADA), open: true }))
+      await drafts.flush('d-00000000000000a2')
+      drafts.change('d-00000000000000b2', () => ({ ...draft('d-00000000000000b2', BOB), open: true }))
+      await drafts.flush('d-00000000000000b2')
+      expect(fileKeys()).toEqual(['draft:d-00000000000000b1', 'draft:d-00000000000000b2', 'outbox:send-0000000000b1'])
+      expect(files.get('draft:d-00000000000000b2')!.account).toBe(BOB)
+      expect(keys()).toEqual([])
+    })
+  })
 })

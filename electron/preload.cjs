@@ -22,7 +22,7 @@
 //   doNotDisturb()  whether the system's Do Not Disturb is on, true or false: false when it can't be told
 //                   (do-not-disturb.cjs)
 //   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of { unsaved, saved }: the ids of
-//                   those the service didn't take, kept in the page's storage, and how many open in Compose it has); the
+//                   those the service didn't take, kept by the app (page-copies.cjs), and how many open in Compose it has); the
 //                   app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
 //   composeWindows(n)  how many Compose windows are open, as that changes: a count for the app's log (#489)
 //   slowWindow(what, waited, worked, drawn)  a click or key ('click', 'key') that was slow to show anything, or a time the
@@ -35,6 +35,13 @@
 //   window          a Desk HostWindow ({ minimize, zoom, close, state, onState }) for <MenuBar frame={…}>: the window
 //                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls; on a
 //                   Mac, for <Desktop frame={…}>, whose top drags it under the system's own controls (windowBar)
+//   pageCopies      the page's copies of drafts the service hasn't taken, of Discards it hasn't answered and of the
+//                   Outbox's messages that are no draft, kept by the app in files (page-copies.cjs, #814): { list(kind),
+//                   put(kind, id, account, value), remove(kind, id), adopt(copies) }. Read once, then kept here, so each
+//                   call is at once, as localStorage's are; each change goes to the app in order. adopt: copies from
+//                   localStorage, true once the app has each in a file
+//   clearPageStorage()  clears the page's whole localStorage, for the page to write again what it keeps: Chromium then
+//                   writes its files anew, without the values removed (src/pageStorage.ts)
 //   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
 //                   app's log (src/swipe.tsx), as console lines the app picks out
 const { contextBridge, ipcRenderer } = require('electron');
@@ -73,6 +80,21 @@ let updates = ipcRenderer.sendSync('mail:updates') ?? null;
 ipcRenderer.on('mail:updates', (_event, state) => (updates = state));
 const updatesDo = (what, value) => ipcRenderer.send('mail:updates-do', what, value);
 
+// The page's copies, by kind and id: read from the app at the first use, then changed here as the app is told.
+const COPY_KINDS = ['draft', 'removal', 'outbox'];
+const copyKey = (kind, id) => `${kind}:${id}`;
+let copies = null;
+function heldCopies() {
+  if (copies) return copies;
+  copies = new Map();
+  const listed = ipcRenderer.sendSync('mail:page-copies');
+  for (const c of Array.isArray(listed) ? listed : []) {
+    if (COPY_KINDS.includes(c?.kind) && typeof c.id === 'string' && typeof c.value === 'string') copies.set(copyKey(c.kind, c.id), { kind: c.kind, id: c.id, account: null, value: c.value });
+  }
+  return copies;
+}
+const accountOf = account => (typeof account === 'string' && account ? account.toLowerCase() : null);
+
 contextBridge.exposeInMainWorld('mailNative', {
   platform: process.platform,
   service: () => ipcRenderer.invoke('mail:service'),
@@ -82,8 +104,33 @@ contextBridge.exposeInMainWorld('mailNative', {
   // Opens Microsoft's sign-in page in the browser; gives {ok} or {error}. With an account's address: to sign in to it again.
   startMicrosoftSignIn: again => ipcRenderer.invoke('mail:start-microsoft-sign-in', again == null ? null : String(again)),
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
-  // An account was signed out of, and the page has dropped what it kept of it: the app writes that and drops its cache.
-  signedOut: () => ipcRenderer.send('mail:signed-out'),
+  // An account was signed out of, and the page has dropped what it kept of it: the app deletes its copies' files and its cache.
+  signedOut: address => {
+    const account = accountOf(address);
+    if (copies) for (const [key, c] of copies) if (account && c.account === account) copies.delete(key);
+    ipcRenderer.send('mail:signed-out', account);
+  },
+  pageCopies: {
+    list: kind => [...heldCopies().values()].filter(c => c.kind === kind).map(c => ({ id: c.id, value: c.value })),
+    put: (kind, id, account, value) => {
+      const c = { kind: String(kind), id: String(id), account: accountOf(account), value: String(value) };
+      heldCopies().set(copyKey(c.kind, c.id), c);
+      ipcRenderer.send('mail:page-copy-put', c.kind, c.id, c.account, c.value);
+    },
+    remove: (kind, id) => {
+      heldCopies().delete(copyKey(String(kind), String(id)));
+      ipcRenderer.send('mail:page-copy-remove', String(kind), String(id));
+    },
+    adopt: list => {
+      const given = (Array.isArray(list) ? list : []).map(c => ({ kind: String(c?.kind), id: String(c?.id), account: accountOf(c?.account), value: String(c?.value) }));
+      const held = heldCopies();
+      if (ipcRenderer.sendSync('mail:page-copies-adopt', given) !== true) return false;
+      // Those kept already stay as they are, as the app keeps them.
+      for (const c of given) if (!held.has(copyKey(c.kind, c.id))) held.set(copyKey(c.kind, c.id), c);
+      return true;
+    },
+  },
+  clearPageStorage: () => ipcRenderer.invoke('mail:clear-page-storage'),
   onSignIn: listener => hear('mail:sign-in', listener),
   onOpenAccounts: listener => hear('mail:open-accounts', listener),
   menus: {

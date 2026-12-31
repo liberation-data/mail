@@ -1,0 +1,149 @@
+// The page's copies in the app's files (#814): made-up drafts in a temp folder, and crashes made at each step.
+import * as realFs from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import copies from './page-copies.cjs'
+const { createPageCopies, folderOf } = copies
+
+const ADA = 'ada@example.org'
+const BOB = 'bob@example.org'
+const draft = (id, account, words = 'Hi') => JSON.stringify({ id, account, subject: `Plans of ${account}`, html: `<p>${words}</p>` })
+
+/** Node's fs, but the step named throws once, as if Mail stopped there. */
+const crashingAt = step => {
+  let crashed = false
+  return new Proxy(realFs, {
+    get(target, name) {
+      if (name !== step) return target[name]
+      return (...args) => {
+        if (!crashed) {
+          crashed = true
+          throw Object.assign(new Error(`stopped at ${step}`), { code: 'ECRASH' })
+        }
+        return target[name](...args)
+      }
+    },
+  })
+}
+
+describe('the page’s copies in the app’s files', () => {
+  let dir
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'page-copies-'))
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+  const files = () => readdirSync(dir, { recursive: true }).filter(f => f.endsWith('.json') || f.endsWith('.tmp')).sort()
+
+  it('keeps each by kind and id, in its account’s folder, and lists them at the next start', () => {
+    const one = createPageCopies(dir)
+    expect(one.put('draft', 'd-1', ADA, draft('d-1', ADA))).toBe(true)
+    expect(one.put('outbox', 'send-1', BOB, '{"message":{}}')).toBe(true)
+    expect(one.put('removal', 'd-2', null, '{"rev":3}')).toBe(true)
+    expect(files()).toEqual([join(folderOf(BOB), 'outbox-send-1.json'), join(folderOf(ADA), 'draft-d-1.json'), join('none', 'removal-d-2.json')].sort())
+    const again = createPageCopies(dir).list()
+    expect(again).toHaveLength(3)
+    expect(again.find(c => c.kind === 'draft')).toEqual({ kind: 'draft', id: 'd-1', value: draft('d-1', ADA) })
+  })
+
+  it('names an account’s folder by no address, the same for any case, of fixed length', () => {
+    expect(folderOf('Ada@Example.org')).toBe(folderOf(ADA))
+    expect(folderOf(ADA)).toMatch(/^[0-9a-f]{32}$/)
+    expect(folderOf(null)).toBe('none')
+    expect(folderOf('x'.repeat(321))).toBe(null)
+  })
+
+  it('refuses a kind, an id or a value it doesn’t know, so no path is made of what the page says', () => {
+    const c = createPageCopies(dir)
+    expect(c.put('cookie', 'd-1', ADA, '{}')).toBe(false)
+    expect(c.put('draft', '../d-1', ADA, '{}')).toBe(false)
+    expect(c.put('draft', 'd-1', ADA, 7)).toBe(false)
+    expect(c.put('draft', 'd-1', 12, '{}')).toBe(false)
+    expect(files()).toEqual([])
+  })
+
+  it('replaces a copy with a newer one, and moves it when its account changes', () => {
+    const c = createPageCopies(dir)
+    c.put('draft', 'd-1', ADA, draft('d-1', ADA, 'first'))
+    c.put('draft', 'd-1', ADA, draft('d-1', ADA, 'second'))
+    expect(c.list()).toEqual([{ kind: 'draft', id: 'd-1', value: draft('d-1', ADA, 'second') }])
+    c.put('draft', 'd-1', BOB, draft('d-1', BOB))
+    expect(files()).toEqual([join(folderOf(BOB), 'draft-d-1.json')])
+  })
+
+  it('removes one, and signing out deletes the account’s folder, the other account’s kept', () => {
+    const c = createPageCopies(dir)
+    c.put('draft', 'd-1', ADA, draft('d-1', ADA))
+    c.put('draft', 'd-2', ADA, draft('d-2', ADA))
+    c.put('draft', 'd-3', BOB, draft('d-3', BOB))
+    c.remove('draft', 'd-2')
+    expect(c.list().map(x => x.id).sort()).toEqual(['d-1', 'd-3'])
+    c.eraseAccount('ADA@example.org')
+    expect(existsSync(join(dir, folderOf(ADA)))).toBe(false)
+    expect(c.list().map(x => x.id)).toEqual(['d-3'])
+    expect(createPageCopies(dir).list().map(x => x.id)).toEqual(['d-3'])
+    // None kept for it: nothing to do.
+    c.eraseAccount('kai@example.org')
+    c.eraseAccount(null)
+    expect(files()).toEqual([join(folderOf(BOB), 'draft-d-3.json')])
+  })
+
+  it('takes copies from localStorage, keeping one it has already', () => {
+    const c = createPageCopies(dir)
+    c.put('draft', 'd-1', ADA, draft('d-1', ADA, 'newer'))
+    expect(c.adopt([{ kind: 'draft', id: 'd-1', account: ADA, value: draft('d-1', ADA, 'older') }, { kind: 'outbox', id: 'send-1', account: null, value: '{}' }])).toBe(true)
+    expect(c.list().sort((a, b) => a.id.localeCompare(b.id))).toEqual([{ kind: 'draft', id: 'd-1', value: draft('d-1', ADA, 'newer') }, { kind: 'outbox', id: 'send-1', value: '{}' }])
+    expect(c.adopt([{ kind: 'draft', id: '../x', account: null, value: '{}' }])).toBe(false)
+    expect(c.adopt('nothing')).toBe(false)
+  })
+
+  describe('Mail stopping at any step leaves the copy before or the one after, never neither', () => {
+    for (const step of ['openSync', 'writeSync', 'fsyncSync', 'renameSync']) {
+      it(`a replacement stopped at ${step}`, () => {
+        createPageCopies(dir).put('draft', 'd-1', ADA, draft('d-1', ADA, 'before'))
+        const logError = vi.fn()
+        const c = createPageCopies(dir, { fs: crashingAt(step), logError })
+        expect(c.put('draft', 'd-1', ADA, draft('d-1', ADA, 'after'))).toBe(false)
+        expect(logError).toHaveBeenCalledTimes(1)
+        expect(createPageCopies(dir).list()).toEqual([{ kind: 'draft', id: 'd-1', value: draft('d-1', ADA, 'before') }])
+      })
+    }
+
+    it('a temp file a crash left is never read, and goes at the next start', () => {
+      createPageCopies(dir).put('draft', 'd-1', ADA, draft('d-1', ADA, 'before'))
+      writeFileSync(join(dir, folderOf(ADA), 'draft-d-1.json.99-1.tmp'), '{"half')
+      expect(createPageCopies(dir).list()).toEqual([{ kind: 'draft', id: 'd-1', value: draft('d-1', ADA, 'before') }])
+      expect(files()).toEqual([join(folderOf(ADA), 'draft-d-1.json')])
+    })
+
+    it('a move to another account stopped before the old copy went keeps the newer one alone', () => {
+      const c = createPageCopies(dir, { fs: crashingAt('rmSync') })
+      c.put('draft', 'd-1', ADA, draft('d-1', ADA))
+      c.put('draft', 'd-1', BOB, draft('d-1', BOB)) // the old one's removal fails, as if Mail stopped
+      // Made older than the new one, as it was written first.
+      realFs.utimesSync(join(dir, folderOf(ADA), 'draft-d-1.json'), new Date(1000), new Date(1000))
+      expect(createPageCopies(dir).list()).toEqual([{ kind: 'draft', id: 'd-1', value: draft('d-1', BOB) }])
+      expect(files()).toEqual([join(folderOf(BOB), 'draft-d-1.json')])
+    })
+
+    it('an account’s erase stopped part way is finished at the next start', () => {
+      const c = createPageCopies(dir)
+      c.put('draft', 'd-1', ADA, draft('d-1', ADA))
+      c.put('draft', 'd-2', BOB, draft('d-2', BOB))
+      const stopped = createPageCopies(dir, { fs: new Proxy(realFs, { get: (t, n) => (n === 'rmSync' ? () => { throw new Error('stopped') } : t[n]) }) })
+      stopped.eraseAccount(ADA)
+      expect(existsSync(join(dir, `${folderOf(ADA)}.erasing`))).toBe(true)
+      expect(createPageCopies(dir).list().map(x => x.id)).toEqual(['d-2'])
+      expect(existsSync(join(dir, `${folderOf(ADA)}.erasing`))).toBe(false)
+    })
+  })
+
+  it('takes a folder of no copies’ shape for none of its own', () => {
+    mkdirSync(join(dir, 'other'))
+    writeFileSync(join(dir, 'other', 'draft-d-1.json'), '{}')
+    mkdirSync(join(dir, 'none'))
+    writeFileSync(join(dir, 'none', 'notes.txt'), 'x')
+    expect(createPageCopies(dir).list()).toEqual([])
+  })
+})

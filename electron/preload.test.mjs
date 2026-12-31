@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 const source = readFileSync(new URL('./preload.cjs', import.meta.url), 'utf8')
 
-function load({ argv = [] } = {}) {
+function load({ argv = [], answers = {} } = {}) {
   class Element {
     constructor(textField) { this.textField = textField }
     closest() { return this.textField ? this : null }
@@ -18,7 +18,7 @@ function load({ argv = [] } = {}) {
   const heard = {}
   const electron = {
     contextBridge: { exposeInMainWorld: (name, api) => (exposed[name] = api) },
-    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: (channel, ...args) => (args.length && sent.push([channel, ...args]), null), on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke: (...args) => void invoked.push(args) },
+    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: (channel, ...args) => (args.length && sent.push([channel, ...args]), channel in answers ? answers[channel](...args) : null), on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke: (...args) => void invoked.push(args) },
   }
   const window = { addEventListener: (type, fn) => (listeners[type] = fn) }
   runInNewContext(source, { require: () => electron, process: { platform: 'darwin', argv }, window, document, Element, setTimeout: fn => fn() })
@@ -191,8 +191,55 @@ describe('preload: after a page that died', () => {
   })
 })
 
-it('the preload says an account was signed out of, so the app writes what the page dropped and drops its cache', () => {
+it('the preload says which account was signed out of, so the app deletes its copies and drops its cache', () => {
   const { native, sent } = load()
-  native.signedOut()
-  expect(sent).toEqual([['mail:signed-out']])
+  native.signedOut('Ada@Example.org')
+  expect(sent).toEqual([['mail:signed-out', 'ada@example.org']])
+})
+
+describe('preload, the page’s copies in the app’s files (#814)', () => {
+  const kept = [{ kind: 'draft', id: 'd-1', value: '{"subject":"Plans"}' }, { kind: 'outbox', id: 'send-1', value: '{}' }, { kind: 'cookie', id: 'x', value: '{}' }]
+
+  it('reads them from the app once, at the first use, and lists each kind’s', () => {
+    let asked = 0
+    const { native } = load({ answers: { 'mail:page-copies': () => (asked++, kept) } })
+    expect(asked).toBe(0)
+    expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-1', value: '{"subject":"Plans"}' }])
+    expect(native.pageCopies.list('outbox')).toEqual([{ id: 'send-1', value: '{}' }])
+    expect(native.pageCopies.list('cookie')).toEqual([])
+    expect(asked).toBe(1)
+  })
+
+  it('changes them at once for the page, and tells the app each change in order', () => {
+    const { native, sent } = load({ answers: { 'mail:page-copies': () => kept } })
+    native.pageCopies.put('draft', 'd-2', 'Ada@Example.org', '{"rev":2}')
+    native.pageCopies.remove('draft', 'd-1')
+    expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-2', value: '{"rev":2}' }])
+    expect(sent).toEqual([['mail:page-copy-put', 'draft', 'd-2', 'ada@example.org', '{"rev":2}'], ['mail:page-copy-remove', 'draft', 'd-1']])
+  })
+
+  it('takes those of localStorage only once the app has kept them, the ones it had already staying', () => {
+    const answers = { 'mail:page-copies': () => kept, 'mail:page-copies-adopt': () => true }
+    const { native } = load({ answers })
+    expect(native.pageCopies.adopt([{ kind: 'draft', id: 'd-1', account: null, value: 'older' }, { kind: 'removal', id: 'd-3', account: null, value: '{"rev":1}' }])).toBe(true)
+    expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-1', value: '{"subject":"Plans"}' }])
+    expect(native.pageCopies.list('removal')).toEqual([{ id: 'd-3', value: '{"rev":1}' }])
+    answers['mail:page-copies-adopt'] = () => false
+    expect(native.pageCopies.adopt([{ kind: 'removal', id: 'd-4', account: null, value: '{}' }])).toBe(false)
+    expect(native.pageCopies.list('removal')).toHaveLength(1)
+  })
+
+  it('forgets those of an account signed out of', () => {
+    const { native } = load({ answers: { 'mail:page-copies': () => [] } })
+    native.pageCopies.put('draft', 'd-1', 'ada@example.org', '{}')
+    native.pageCopies.put('draft', 'd-2', 'bob@example.org', '{}')
+    native.signedOut('ada@example.org')
+    expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-2', value: '{}' }])
+  })
+
+  it('asks the app to clear the page’s storage', () => {
+    const { native, invoked } = load()
+    native.clearPageStorage()
+    expect(invoked).toEqual([['mail:clear-page-storage']])
+  })
 })

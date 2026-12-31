@@ -23,6 +23,7 @@ const { createPageLife, pageQuestion } = require('./page-life.cjs');
 const { createQuit, outOfFullScreen, printsToNobody, quitOnSignals } = require('./quit.cjs');
 const { connectUpdates } = require('./updates-app.cjs');
 const { doNotDisturb } = require('./do-not-disturb.cjs');
+const { createPageCopies } = require('./page-copies.cjs');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -760,7 +761,7 @@ ipcMain.on('mail:slow-window', (event, what, waited, worked, drawn) => fromPage(
 /** What a flush left unsaved, in the log by draft id only. */
 const logFlush = (when, { answered, unsaved }) => {
   if (!answered) log(`${when}: the page did not confirm its drafts were saved`);
-  else if (unsaved.length) log(`${when}: the Mail service didn't take ${unsaved.length} draft(s), kept in the page's storage until it does:`, unsaved.join(' '));
+  else if (unsaved.length) log(`${when}: the Mail service didn't take ${unsaved.length} draft(s), kept by the app until it does:`, unsaved.join(' '));
 };
 /** New versions (updates-app.cjs), once the app is ready. */
 let updates = null;
@@ -854,20 +855,39 @@ ipcMain.handle('mail:start-microsoft-sign-in', async (event, again) => {
 ipcMain.on('mail:accounts-changed', event => {
   if (fromPage(event)) void readAccounts();
 });
-// An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. What the page
-// dropped from its storage is written now, not when Chromium next gets to it, and Chromium's cache goes, which keeps the
-// pictures of mail shown with its pictures loaded, with the cookies those set (Mail's own page keeps none). Chromium's
-// LevelDB still holds a removed value's bytes until it next compacts (some MB of later writes); neither Electron nor
-// Chromium offers a way to compact it, or to drop one origin's removed values from the disk, short of clearing the whole
-// session's storage.
-ipcMain.on('mail:signed-out', event => {
-  if (!fromPage(event)) return;
-  const ses = session.defaultSession;
+// The page's copies of drafts the service hasn't taken, of Discards it hasn't answered and of the Outbox's messages that
+// are no draft, in files of the app's rather than the page's localStorage, so signing out can delete them (#814,
+// page-copies.cjs). Read whole once as the page starts; then each change, in the order the page makes them.
+const pageCopies = createPageCopies(path.join(app.getPath('userData'), 'page-copies'), { logError });
+ipcMain.on('mail:page-copies', event => {
+  event.returnValue = fromPage(event) ? pageCopies.list() : [];
+});
+ipcMain.on('mail:page-copy-put', (event, kind, id, account, value) => fromPage(event) && pageCopies.put(kind, id, account, value));
+ipcMain.on('mail:page-copy-remove', (event, kind, id) => fromPage(event) && pageCopies.remove(kind, id));
+// Copies the page kept in its localStorage before: answered once each is in a file, so the page removes them only then.
+ipcMain.on('mail:page-copies-adopt', (event, copies) => {
+  event.returnValue = fromPage(event) && pageCopies.adopt(copies);
+});
+// The page's whole localStorage cleared, for the page to write again what it keeps (src/pageStorage.ts): Chromium then
+// writes its database anew, without the values removed from it (StoragePartitionImpl::ClearData with no origin and all
+// time runs LocalStorageImpl::CleanUpStorage, which rewrites the LevelDB). Cleared for one origin, they would stay.
+ipcMain.handle('mail:clear-page-storage', async event => {
+  if (!fromPage(event)) return false;
   try {
-    ses.flushStorageData();
-  } catch {
-    // Written when Chromium next gets to it.
+    await session.defaultSession.clearStorageData({ storages: ['localstorage'] });
+    return true;
+  } catch (error) {
+    logError('The page’s storage could not be cleared:', error);
+    return false;
   }
+});
+// An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. Its copies'
+// files go, and Chromium's cache, which keeps the pictures of mail shown with its pictures loaded, with the cookies those
+// set (Mail's own page keeps none). The page then has its localStorage cleared and written again ('mail:clear-page-storage').
+ipcMain.on('mail:signed-out', (event, address) => {
+  if (!fromPage(event)) return;
+  if (typeof address === 'string') pageCopies.eraseAccount(address);
+  const ses = session.defaultSession;
   void ses.clearCache().catch(() => {});
   void ses.clearStorageData({ storages: ['cookies'] }).catch(() => {});
 });

@@ -24,6 +24,7 @@ import { draftIdOf, draftRoute, drafts, elsewhereRoute, serverDraftOf } from './
 import type { Draft, Drafts } from './drafts'
 import type { ChangeStart } from './invites'
 import { quietStorage } from './storage'
+import { COPY_PREFIXES, copyStorage } from './pageStorage'
 import { messageHolding } from './store'
 
 /** How long a sent message waits, with Undo, before it goes. */
@@ -120,7 +121,7 @@ export interface KeptMessages {
   readonly list: () => readonly Kept[]
 }
 
-const KEPT_KEY = 'mail.outbox:'
+const KEPT_KEY = COPY_PREFIXES.outbox
 
 /** Whether [v], read from storage, is one [KeptMessages.put] there. */
 function isKept(v: unknown, sendId: string): v is Kept {
@@ -154,7 +155,16 @@ export const needsFrom = (item: Pick<Queued, 'message'>): boolean => Boolean(ite
 /** What the Outbox says of a message [needsFrom]. */
 export const NEEDS_FROM = 'Mail can’t tell which account it goes from. Choose Edit to send it from there.'
 
-/** Kept in the page's localStorage, as drafts the service hasn't taken are (drafts.ts, storageCopies). */
+/** Kept where drafts the service hasn't taken are (drafts.ts, pageCopies): in the desktop app, files of the app's (#814). */
+export const pageMessages = (): KeptMessages => {
+  const files = copyStorage(['outbox'], (_, v) => {
+    const message = (v as Partial<Kept> | null)?.message
+    return message && typeof message === 'object' ? accountOfMessage(message) : null
+  })
+  return storedMessages(files ? () => files : undefined)
+}
+
+/** Kept in a Storage: localStorage unless given another. */
 export function storedMessages(storage: () => Storage | undefined = () => globalThis.localStorage): KeptMessages {
   const quietly = quietStorage(storage)
   return {
@@ -444,7 +454,7 @@ const pretend: Send = async () => ({ sent: true, id: 'prototype' })
 /** The app's Outbox: every window of the app shares the page, so this one queue. */
 export const outbox = createOutbox(
   SOURCE === 'service'
-    ? { send: sendMessage, kept: storedMessages(), log: toAppLog, accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
+    ? { send: sendMessage, kept: pageMessages(), log: toAppLog, accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
     : { send: pretend },
 )
 whenKeyringOpens(() => outbox.release())

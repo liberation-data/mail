@@ -10,6 +10,7 @@ import { serviceSetting } from './serviceSetting'
 import { loadFromService, setAccountsTold, SOURCE } from './source'
 import { dropPhotos, setChangePlace, setKeyringOpens } from './store'
 import { forgetWhereLeft } from './whereLeft'
+import { rewritePageStorage } from './pageStorage'
 
 export interface AccountJson {
   readonly id: string
@@ -116,8 +117,11 @@ interface Native {
   /** Opens Microsoft's sign-in page in the browser; [again], an account's address, to sign in to it again. */
   readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
   readonly accountsChanged?: () => void
-  /** An account was signed out of, and the page has dropped what it kept of it: the desktop app writes that and drops its cache. */
-  readonly signedOut?: () => void
+  /**
+   * The account [address] was signed out of, and the page has dropped what it kept of it: the desktop app deletes its
+   * copies' files (electron/page-copies.cjs) and drops its cache.
+   */
+  readonly signedOut?: (address: string) => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
 
@@ -506,7 +510,10 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
       // Storage refused: what is left is dropped at the next start, as its account is gone.
     }
   }
-  native()?.signedOut?.()
+  native()?.signedOut?.(address)
+  // Then the page's localStorage is written anew, without the bytes of what was removed of it (where Mail was left, the
+  // account's fold), which Chromium's files would keep until they next compact (#814). Nothing else there names it.
+  await rewritePageStorage(undefined, key => key.toLowerCase().includes(address))
   forgetSavedPeople()
   dropPhotos()
   await changed(fetcher)
