@@ -256,6 +256,25 @@ class SignOutErasesTest {
         return found
     }
 
+    /** The drafts not of [account], each as the store's file holds it: its id, and its properties' bytes there. */
+    private fun draftRows(account: String): Map<String, String> = buildMap {
+        DriverManager.getConnection("jdbc:sqlite:${data.resolve("mail.db")}").use { c ->
+            val table = c.createStatement().use { st ->
+                st.executeQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%labels%' AND sql LIKE '%props%'").use { it.next(); it.getString(1) }
+            }
+            c.createStatement().use { st ->
+                st.executeQuery("SELECT labels, props FROM \"$table\"").use { rs ->
+                    while (rs.next()) {
+                        if (json.readValue(rs.getString(1), List::class.java) != listOf("Draft")) continue
+                        val raw = rs.getString(2)
+                        val props = json.readValue(raw, Map::class.java)
+                        if (props["account"] != account) put(props["id"] as String, raw)
+                    }
+                }
+            }
+        }
+    }
+
     private fun contains(hay: ByteArray, needle: ByteArray): Boolean {
         outer@ for (i in 0..hay.size - needle.size) {
             for (j in needle.indices) if (hay[i + j] != needle[j]) continue@outer
@@ -315,8 +334,8 @@ class SignOutErasesTest {
         val fileB = outgoing.keep("${bea.outgoing}.txt", "words ${bea.outgoing} inside".byteInputStream())
         store.saveDraftIfNewer(DraftNode(id = "files-${ada.owner}", rev = 1, account = a, kind = "new", route = "new", html = "<p>Files</p>", attachments = listOf(fileA.id), modifiedAt = 1))
         // The other's reply to the first's message (From changed to the other's), quoting it, from the first's mailbox,
-        // with a file of the message it answers still to be fetched: what it says is the other's own, its links to the
-        // first's mail aren't.
+        // with a file of the message it answers still to be fetched: all of it the other's own, its links to the first's
+        // mail too, which hold the first's address.
         store.saveDraftIfNewer(DraftNode(
             id = "reply-${bea.owner}", rev = 1, account = b, kind = "reply", route = "reply@${ada.email}:$tA0", threadId = tA0, inReplyTo = mA0,
             to = shared, subject = "Re: a word", html = "<p>${bea.draft} answers</p><blockquote>${ada.body}</blockquote>",
@@ -377,6 +396,8 @@ class SignOutErasesTest {
             assertEquals(words.toSet(), found(words).map { it.substringBefore(" in ") }.toSet(), "every word is somewhere before")
             assertEquals(emptySet(), filesIn(data) - KNOWN_FILES - TRANSIENT_FILES, "every file under the data folder is named by the inventory")
             val peopleOfBea = 4L
+            val drafts = draftRows(a)
+            assertEquals(setOf("kept-${bea.owner}", "reply-${bea.owner}", "opened-${bea.owner}", "loose-open"), drafts.keys)
             assertTrue(mail.accounts.remove(a))
             // The shared person stays, named by the other's mail, as do its owner, its correspondent and the one it wrote
             // to; the other's discarded draft is still known; and none of the first's words is anywhere, as a quit leaves
@@ -387,19 +408,12 @@ class SignOutErasesTest {
             assertEquals(6, mail.index.search(bea.body, 100).size)
             assertEquals(1, mail.passages.search(bea.passage, 10).size)
             assertTrue(mail.store.summary(mail.store.thread(Ids.thread(b, "t1"))!!.conversationOf) != null)
-            // Its first conversation is its own again; and what was kept of the first's in its drafts, sends and notes is
-            // gone, what it wrote and the first's address the message may have gone from staying.
-            assertNull(mail.store.thread(Ids.thread(b, "t0"))!!.conversation)
-            val reply = assertNotNull(mail.store.draft("reply-${bea.owner}"))
-            assertEquals(listOf(null, null, "new", "new"), listOf(reply.threadId, reply.inReplyTo, reply.route, reply.kind))
-            assertEquals(1, reply.attachments.size)
+            // Its first conversation keeps its name, the first's thread, as its reply names it so (Compose finds it by that);
+            // its drafts, and the one of no account, are as they were, byte for byte; and the address the message may have
+            // gone from stays. What a tombstone of its own noted of the first's Drafts goes.
+            assertEquals(Ids.thread(a, "t0"), mail.store.thread(Ids.thread(b, "t0"))!!.conversationOf)
+            assertEquals(drafts, draftRows(a))
             assertEquals(a, mail.store.sends("send-moved").single().wentFrom)
-            // Saved again as the window that was open had it, or from a copy the page kept: what it named of the first's mail stays out.
-            mail.store.saveDraftIfNewer(reply.copy(rev = 2, kind = "reply", route = "reply@${ada.email}:${Ids.thread(a, "t0")}", threadId = Ids.thread(a, "t0"), inReplyTo = Ids.message(a, "m0")))
-            assertEquals(listOf(null, null, "new"), mail.store.draft("reply-${bea.owner}")!!.let { listOf(it.threadId, it.inReplyTo, it.route) })
-            val opened = assertNotNull(mail.store.draft("opened-${bea.owner}"))
-            assertEquals(listOf(null, null, null, "", null, null), listOf(opened.adopt, opened.adopted, opened.changedTo, opened.bccFrom, opened.goneIn, opened.sentAs))
-            assertNull(mail.store.draft("loose-open")!!.adopt)
             assertNull(mail.store.draftTombstone("dropped-${bea.owner}")!!.adopt)
             assertNotNull(mail.quietMoved.of(Ids.message(b, "m0")))
             assertEquals(setOf(b), mail.preferences.get().contactsOff)
@@ -490,8 +504,14 @@ class SignOutErasesTest {
         fun nodes(w: Words) = mapOf(
             // The other's reply quoting its message: what the other wrote.
             w.body to setOf("Draft.html"),
-            // Its address, in the other's invitation to it, and as where the other's message may have gone from.
-            w.owner to setOf("OrganisedEvent.calendar", "OrganisedEvent.guests", "Send.wentFrom"),
+            // Its address: in the other's invitation to it, and as where the other's message may have gone from; in the
+            // other's drafts' links to its mail (the conversation and message a reply answers, its route and the file it
+            // is to fetch, the draft one was opened from, where its copy went and was sent as), unchanged; and naming
+            // the other's conversation, as that reply names it.
+            w.owner to setOf(
+                "OrganisedEvent.calendar", "OrganisedEvent.guests", "Send.wentFrom", "Thread.conversation",
+                "Draft.threadId", "Draft.inReplyTo", "Draft.route", "Draft.attachments", "Draft.adopt", "Draft.bccFrom", "Draft.goneIn", "Draft.sentAs",
+            ),
         )
     }
 

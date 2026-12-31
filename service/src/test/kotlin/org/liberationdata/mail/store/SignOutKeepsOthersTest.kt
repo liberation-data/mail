@@ -10,15 +10,15 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /**
- * Signing out of one account forgets what the other's drafts and people kept of its mail, and nothing of the other's
- * own: a reply to its own mail stays one, and a name its own mail gave stays.
+ * Signing out of one account leaves the other's own: its drafts as they were, the conversations they name found still,
+ * a name its own mail gave, its logos.
  */
 class SignOutKeepsOthersTest {
     private lateinit var dir: Path
     private lateinit var store: MailStore
-    // The address of the one signed out of is the end of the other's.
     private val gone = Ids.account("bob@example.com")
     private val kept = Ids.account("jimbob@example.com")
 
@@ -42,32 +42,41 @@ class SignOutKeepsOthersTest {
     private fun reply(threadId: String, route: String, inReplyTo: String) =
         DraftNode(id = "reply", rev = 1, account = kept, kind = "reply", route = route, threadId = threadId, inReplyTo = inReplyTo, html = "<p>Yes</p>", sendId = "send-1", modifiedAt = 1)
 
-    private fun DraftNode.link() = listOf(kind, route, threadId, inReplyTo, sendId)
-
-    @Test
-    fun `a reply to the other account's own mail stays one, though the address signed out of ends its address`() {
-        receive(kept, "m1", "t1", mapOf("from" to "Pat <pat@example.org>"))
-        val t = Ids.thread(kept, "t1")
-        store.saveDraftIfNewer(reply(t, "reply@jimbob@example.com:$t", Ids.message(kept, "m1")))
-        val before = store.draft("reply")!!.link()
-        store.removeAccount(gone)
-        assertEquals(before, store.draft("reply")!!.link())
-    }
-
-    @Test
-    fun `a reply to the other account's own message in a conversation the one signed out of named stays one, named by the other's thread`() {
+    /** The threads, the one signed out of's and the other's, of a conversation of both. */
+    private fun oneToBoth(): Pair<String, String> {
         // One message came to both: one conversation, named by the smaller thread id, the one signed out of's.
         for (acct in listOf(gone, kept)) receive(acct, "m1", "t1", mapOf("from" to "Pat <pat@example.org>", "message-id" to "<both@example.org>"))
         val tGone = Ids.thread(gone, "t1")
         val tKept = Ids.thread(kept, "t1")
         assertEquals(tGone, store.thread(tKept)!!.conversationOf)
-        val answers = Ids.message(kept, "m1")
-        store.saveDraftIfNewer(reply(tGone, "reply:$tGone", answers))
+        return tGone to tKept
+    }
+
+    @Test
+    fun `the other's conversation a thread of the one signed out of named is named by its own again`() {
+        val (_, tKept) = oneToBoth()
         store.removeAccount(gone)
-        assertEquals(listOf("reply", "reply:$tKept", tKept, answers, "send-1"), store.draft("reply")!!.link())
-        // Saved again as a window open through the sign-out had it: the same.
-        store.saveDraftIfNewer(reply(tGone, "reply:$tGone", answers).copy(rev = 2))
-        assertEquals(listOf("reply", "reply:$tKept", tKept, answers, "send-1"), store.draft("reply")!!.link())
+        assertNull(store.thread(tKept)!!.conversation)
+    }
+
+    @Test
+    fun `a draft of the other's naming its conversation by the one signed out of's thread still finds it`() {
+        val (tGone, tKept) = oneToBoth()
+        // As Compose keeps a reply begun in the conversation: named by its id, the one signed out of's thread.
+        store.saveDraftIfNewer(reply(tGone, "reply:$tGone", Ids.message(kept, "m1")))
+        val before = store.draft("reply")
+        store.removeAccount(gone)
+        assertEquals(before, store.draft("reply"))
+        // Compose finds the conversation by the id the draft names (conversationById): the other's thread still has it.
+        assertEquals(tGone, store.thread(tKept)!!.conversationOf)
+    }
+
+    @Test
+    fun `a draft naming the conversation in its route only still finds it`() {
+        val (tGone, tKept) = oneToBoth()
+        store.saveDraftIfNewer(reply(tKept, "forward:$tGone", Ids.message(kept, "m1")).copy(kind = "forward"))
+        store.removeAccount(gone)
+        assertEquals(tGone, store.thread(tKept)!!.conversationOf)
     }
 
     @Test
