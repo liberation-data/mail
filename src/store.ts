@@ -595,7 +595,7 @@ export const conversationOf = (t: Thread): string => t.conversation ?? t.id
 
 /**
  * [rows] (thread ids, or the ids of rows standing for a conversation) as the loaded threads they reach: every thread in
- * the same conversation as one named, in every account. What reading a row marks read; an action changes `rowThreads`.
+ * the same conversation as one named, in every account. What reading a row marks read; an action stays within `rowThreads`.
  */
 export function withConversations(rows: readonly string[], threads: readonly Thread[] = state.threads): string[] {
   const wanted = new Set(rows)
