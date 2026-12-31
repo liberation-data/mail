@@ -354,7 +354,8 @@ class MailStore(
      * nothing ([Checkpoints.erase]): the other accounts' writes wait for the rewrite and the cut, with the store's lock held,
      * not for the copy of the rewrite from the log into the store between (SignOutEraseBench). Giving back the free pages
      * in steps, with writes between, left those copies. True when it is all done; false when a long read kept the log from
-     * being cut, for [Checkpoints.ERASE_WAIT].
+     * being cut, for [Checkpoints.ERASE_WAIT]. Not with the store's lock held: the copying after a write, which the erase
+     * waits for, may be waiting for that lock.
      */
     fun erase(): Boolean = checkpoints.erase { alone(it) }
 

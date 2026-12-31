@@ -94,8 +94,9 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
      * log then holds the whole store written again, which is copied into it as the writes go on, as [copy] does, and only
      * the last of that is copied, and the log cut, with them waiting again (#821). The rewrite isn't put on the disk as it
      * ends (synchronous NORMAL): the copy does that, and until the log is cut, `erasing` stays, so a power cut before has
-     * it done again at the next start. Reads going on are waited for [readsMillis] at most each time; the copying after a
-     * write ([copy]) waits for it.
+     * it done again at the next start. Reads going on are waited for [readsMillis] at most, as [copy] waits for them: with
+     * the lock let go while one keeps [pages] pages or more from being copied, and then [READS] ms at most with it held, for
+     * each try at the cut. The copying after a write ([copy]) waits for it.
      */
     fun erase(readsMillis: Int = ERASE_WAIT, alone: (() -> Boolean) -> Boolean = { lock.withLock(it) }): Boolean {
         // Opening it would make an empty one.
@@ -103,11 +104,21 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
         return copying.withLock { DriverManager.getConnection("jdbc:sqlite:${name(file)}").use { conn ->
             conn.createStatement().use { st ->
                 st.execute("PRAGMA synchronous=NORMAL")
-                st.execute("PRAGMA busy_timeout=$readsMillis")
+                st.execute("PRAGMA busy_timeout=${minOf(READS, readsMillis)}")
                 alone { st.execute("VACUUM"); true }
                 // Twice, as [copy]: the second for what was written during the first.
                 repeat(2) { copyAside(conn) }
-                alone { cut(st) }
+                val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(readsMillis.toLong())
+                fun cutSoon(): Boolean {
+                    while (true) {
+                        val tried = checkpoint(conn, "PASSIVE").left < pages
+                        if (tried && alone { cut(st) }) return true
+                        if (System.nanoTime() >= until) return false
+                        // After a try the writes waited for, as long again for them before the next.
+                        Thread.sleep(if (tried) READS.toLong() else ERASE_POLL)
+                    }
+                }
+                cutSoon()
             }
         } }
     }
@@ -172,6 +183,9 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
 
         /** How long [erase] waits for reads going on, in ms. */
         const val ERASE_WAIT = 10_000
+
+        /** How often the store's [erase] looks again whether reads still keep its log from being cut, in ms: with the lock let go. */
+        private const val ERASE_POLL = 50L
 
         /**
          * What was deleted from [file] gone from the disk too (signing out: the store, the search index, the AI's passages):

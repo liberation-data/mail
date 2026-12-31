@@ -223,6 +223,34 @@ class CheckpointsTest {
     }
 
     @Test
+    fun `a read going on through an erase keeps no write waiting for it, and the erase says the log is left`() {
+        Checkpoints(file, lock, pages = 5).use { c ->
+            write(200)
+            write(50)
+            conn.createStatement().use { it.execute("DELETE FROM t WHERE rowid = 1") }
+            DriverManager.getConnection("jdbc:sqlite:$file${Checkpoints.OFF}").use { r ->
+                // From before the rewrite, so the pages it rewrote can't be copied in while it goes on.
+                r.autoCommit = false
+                r.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM t").use { it.next() } }
+                var done: Boolean? = null
+                val eraser = thread { done = c.erase(readsMillis = 3000) }
+                var longest = 0L
+                while (eraser.isAlive) {
+                    val from = System.nanoTime()
+                    lock.withLock { }
+                    longest = maxOf(longest, (System.nanoTime() - from) / 1_000_000)
+                    Thread.sleep(20)
+                }
+                eraser.join()
+                assertTrue(longest < 1000, "a write waited $longest ms")
+                assertEquals(false, done)
+            }
+            assertTrue(c.erase())
+            assertEquals(0L, Files.size(dir.resolve("mail.db-wal")))
+        }
+    }
+
+    @Test
     fun `a store that was deleted is not made again`() {
         val gone = dir.resolve("gone.db")
         Checkpoints(gone, lock).use { it.copy() }
