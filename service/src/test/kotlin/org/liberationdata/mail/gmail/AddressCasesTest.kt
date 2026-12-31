@@ -14,7 +14,8 @@ import kotlin.test.assertTrue
 class AddressCasesTest {
     private data class Case(val field: String, val emails: List<String>, val bad: List<String>)
     private data class Recipient(val to: String, val cc: String, val bcc: String = "", val emails: List<String>)
-    private data class Table(val about: String, val aboutAround: String, val unseen: String, val quotes: String, val cases: List<Case>, val aboutRecipients: String, val noOne: String, val recipients: List<Recipient>)
+    private data class Strange(val entry: String, val why: String)
+    private data class Table(val about: String, val aboutAround: String, val unseen: String, val quotes: String, val cases: List<Case>, val aboutStrange: String, val strange: List<Strange>, val aboutRecipients: String, val noOne: String, val recipients: List<Recipient>)
 
     private val table: Table = jacksonObjectMapper().readValue(javaClass.getResource("/address-cases.json")!!)
 
@@ -41,6 +42,16 @@ class AddressCasesTest {
             assertEquals(listOf("ada@example.org"), Addresses.parse("Ada <${c}ada@example.org$c>").map { it.email }, "U+%04X".format(c.code))
         }
         for (c in table.unseen) assertFailsWith<IllegalArgumentException>("U+%04X".format(c.code)) { Addresses.parse("ad${c}a@example.org") }
+    }
+
+    @Test
+    fun `an entry with a character Mail doesn't know, or one for private use, is refused with the reason the table says (#797)`() {
+        assertTrue(table.strange.size > 3)
+        for ((entry, why) in table.strange) {
+            assertFailsWith<IllegalArgumentException>(entry) { Addresses.parse(entry) }
+            assertEquals(why, Addresses.whyNot(entry), entry)
+        }
+        for (entry in listOf("ada", "ad\u200ba@example.org", "ada\uE000", "Ada \u2067 <a\uE000da@example.org>", "ada@example.org")) assertEquals(null, Addresses.whyNot(entry), entry)
     }
 
     @Test

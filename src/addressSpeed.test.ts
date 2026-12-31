@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { enteredOf, entriesOf, entryParts, fieldOf, listed, notAddress, notAddressWords, open, readField, recipients, sameAddress } from './addresses'
+import { enteredOf, entriesOf, entryParts, fieldOf, listed, notAddress, notAddressWords, open, readField, recipients, sameAddress, whyNot } from './addresses'
 import { addressText, automated, fieldShown, isTyped, shownAs, suggested } from './people'
 import { brandsOf, nameClaim, withoutEnd, wordOf } from './senderCheck'
 
@@ -35,6 +35,7 @@ describe('address text is read in time that grows as its length, not its square 
     enteredOf,
     open,
     notAddress,
+    whyNot,
     recipients: t => recipients(t, t, t),
     entryParts,
     'a token drawn': t => entriesOf(t).map(e => {

@@ -219,6 +219,13 @@ class SendingTest {
     }
 
     @Test
+    fun `an address with a character for private use sends nothing, and says why (#797)`() {
+        val e = assertFailsWith<SendRefusedException> { outbox().send(acct, reply().copy(bcc = "a\uE000da@example.org")) }
+        assertEquals("Nothing was sent: in Bcc, “a\uE000da@example.org” has a private-use character (U+E000), which computers show differently, so Mail doesn’t send to it. Type the address without it.", e.message)
+        assertTrue(sends.isEmpty())
+    }
+
+    @Test
     fun `a Bcc entry that is not an address sends nothing, and says so (#254)`() {
         val e = assertFailsWith<SendRefusedException> { outbox().send(acct, reply().copy(bcc = "boss")) }
         assertEquals("Bcc has something that isn't an email address: boss", e.message)

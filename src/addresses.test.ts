@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import cases from '../service/src/test/resources/address-cases.json'
-import { enteredOf, entriesOf, entryParts, fieldOf, isAddress, noOneWords, notAddress, notAddressWords, open, readField, recipients } from './addresses'
+import { enteredOf, entriesOf, entryParts, fieldOf, isAddress, noOneWords, notAddress, notAddressWords, open, readField, recipients, whyNot } from './addresses'
 
 /* The table the service's own test reads too (AddressCasesTest.kt): Compose and the service read a field alike (#235). */
 describe('a To or Cc field, read as the service reads it to send', () => {
@@ -48,6 +48,18 @@ describe('what Compose says of an entry that is not an address', () => {
   it('names each, when there are more', () => {
     expect(notAddressWords(['te', 'Bo Smith'])).toBe('“te” and “Bo Smith” aren’t email addresses. Choose people from the list or type whole addresses.')
     expect(notAddressWords(['a', 'b', 'c'])).toBe('“a”, “b” and “c” aren’t email addresses. Choose people from the list or type whole addresses.')
+  })
+  it('says why, by the table the service reads too, when only a character Mail does not know or a private-use one is wrong (#797)', () => {
+    expect(cases.strange.length).toBeGreaterThan(3)
+    for (const { entry, why } of cases.strange) {
+      expect([entry, notAddress(entry), whyNot(entry)]).toEqual([entry, true, why])
+      expect(notAddressWords([entry])).toBe(`“${entry}” ${why}`)
+    }
+    for (const entry of ['ada', 'ad\u200ba@example.org', 'ada\u{e000}', 'Ada \u2067 <a\u{e000}da@example.org>']) expect([entry, notAddress(entry), whyNot(entry)]).toEqual([entry, true, null])
+  })
+  it('says the usual of the others beside it', () => {
+    const { entry, why } = cases.strange[0]!
+    expect(notAddressWords(['te', entry, 'bo'])).toBe(`“te” and “bo” aren’t email addresses. Choose people from the list or type whole addresses. “${entry}” ${why}`)
   })
 })
 
