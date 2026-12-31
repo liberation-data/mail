@@ -2,6 +2,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { flushSync } from 'react-dom'
 import type { ReactNode } from 'react'
 import {
+  Alert,
   Button,
   InfoTip,
   menuAction,
@@ -30,7 +31,8 @@ import type { RowAction } from './swipe'
 import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
-import { quietRulesNow, quietSender, ruleFor, useQuietRules } from './quietRules'
+import { askWords, changeOf, quietRulesNow, quietSender, ruleFor, useQuietRules } from './quietRules'
+import type { GmailChange } from './quietRules'
 import { contactPhoto, useSavedPeople } from './savedPeople'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
@@ -748,6 +750,16 @@ export function MailWindow({
     const who = quietSender(t)
     return Boolean(who && quietRules && !quietRules.some(r => r.from === who.email.toLowerCase() && !r.subject))
   }
+  /** Whose mail is asked about before it is kept in the Inbox for good, as that changes Gmail; and what it changes there. */
+  const [always, setAlways] = useState<{ readonly thread: Thread; readonly email: string; readonly change: GmailChange } | null>(null)
+  const askAlways = async (t: Thread) => {
+    const email = quietSender(t)?.email.toLowerCase()
+    if (!email) return
+    if (SOURCE !== 'service') return alwaysInbox(t)
+    const change = await changeOf([...quietRulesNow(), ruleFor(email)])
+    if (typeof change === 'string') return toast.show({ message: change, tone: 'bad' })
+    setAlways({ thread: t, email, change })
+  }
   const alwaysInbox = async (t: Thread) => {
     const who = quietSender(t)
     if (!who) return
@@ -1460,7 +1472,7 @@ export function MailWindow({
         onSplit={splitMessage}
         onMoveBack={moveMessageBack}
         onQuietToInbox={t => toInbox(t)}
-        onAlwaysInbox={inReader && canAlways(inReader) ? t => void alwaysInbox(t) : undefined}
+        onAlwaysInbox={inReader && canAlways(inReader) ? t => void askAlways(t) : undefined}
         actions={cardActions}
         back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
         // The list is loading its first page: the reader stays blank until it has a row to show (issue #37),
@@ -1471,6 +1483,7 @@ export function MailWindow({
   )
 
   return (
+    <>
     <Split side={sidebar} size={210} min={SIDEBAR_MIN + sideBar} max="30%" remember="mail.sidebar" label="Resize mailboxes">
       {/* Media fills the window beside the sidebar, as Photos does: the list column is for mail. */}
       {mediaBrowse && !showOutbox ? (
@@ -1481,5 +1494,18 @@ export function MailWindow({
         </Split>
       )}
     </Split>
+    <Alert
+      open={always !== null}
+      title={always ? `Always keep mail from ${always.email} in the Inbox?` : ''}
+      message={always && askWords(always.change)}
+      confirmLabel="Always keep in Inbox"
+      onCancel={() => setAlways(null)}
+      onConfirm={() => {
+        setAlways(null)
+        // Not once there is one: made in Settings, or another window, while this asked.
+        if (always && canAlways(always.thread)) void alwaysInbox(always.thread)
+      }}
+    />
+    </>
   )
 }

@@ -122,18 +122,17 @@ class QuietRulesTest {
         // Told as mail only where they moved: a window loads each it is told of, and a sender may have thousands archived.
         assertEquals(listOf("t1", "t2").map { Ids.thread(a, it) }.toSet(), mail)
         assertEquals(mapOf(Place.INBOX to listOf("t1", "t2", "t4"), Place.QUIET to listOf("t3", "t5")), store.places())
-        assertEquals(mapOf("r1" to 1, "r2" to 1), store.keptByRules(listOf(a)))
-        assertEquals(emptyMap(), store.keptByRules(emptyList()))
+        assertEquals(mapOf("r1" to 1, "r2" to 1), store.keptIn(a).values.groupingBy { it }.eachCount())
         assertEquals(0, store.applyQuietRules(), "nothing left to move")
         // Suggested in Compose: heard from, though filed for Quiet. Three times: the archived one too.
         assertEquals(listOf(3), store.correspondents(a).first.filter { it.email == "ada@example.org" }.groupBy { it.email }.map { (_, h) -> h.sumOf { it.count } })
 
         store.saveFetched(a, listOf(mail("m8", "t8", "ada@example.org", "New", "INBOX", "CATEGORY_UPDATES")))
         assertTrue("t8" in store.places().getValue(Place.INBOX))
-        assertEquals(2, store.keptByRules(listOf(a))["r1"])
+        assertEquals(2, store.keptIn(a).values.count { it == "r1" })
         // Archived, it is no longer one of those kept.
         store.setLabels(a, mapOf(Ids.message(a, "m8") to setOf("CATEGORY_UPDATES")))
-        assertEquals(1, store.keptByRules(listOf(a))["r1"])
+        assertEquals(1, store.keptIn(a).values.count { it == "r1" })
 
         rules.put(1, listOf(shop))
         assertEquals(1, store.applyQuietRules(listOf(ada, shop)))

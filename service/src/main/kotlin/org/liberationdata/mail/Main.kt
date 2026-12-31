@@ -55,6 +55,7 @@ import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
+import org.liberationdata.mail.store.QuietMoved
 import org.liberationdata.mail.store.QuietRules
 import org.liberationdata.mail.store.StoreInUseException
 import org.liberationdata.mail.store.StoreLock
@@ -182,6 +183,8 @@ fun main(args: Array<String>) {
                 secrets = keyring,
                 list = list,
                 preferences = preferences,
+                quietMoved = QuietMoved(dataDir.resolve(QuietMoved.FILE)),
+                quietRules = quietRules::get,
                 revoke = GoogleRevoke(),
                 // Senders' pictures: BIMI records through the system's DNS, mark certificates over HTTPS, their CAs'
                 // CRLs over http:// (Settings › Privacy).
@@ -211,6 +214,7 @@ fun main(args: Array<String>) {
             accounts.migrate(tokenFile)
             // From a name on each account to one name for all, once.
             accounts.adoptOneName()
+            runCatching { accounts.forgetQuietMoves() }.onFailure { say("What Mail noted of its changes in Gmail couldn't be read or written: ${it.javaClass.simpleName}") }
             // The app's secret for this run: without one, this service changes nothing (ApiServer).
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }

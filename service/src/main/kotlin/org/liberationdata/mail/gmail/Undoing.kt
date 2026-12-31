@@ -1,6 +1,7 @@
 package org.liberationdata.mail.gmail
 
 import org.liberationdata.mail.store.FolderRole
+import org.liberationdata.mail.store.quietOf
 
 /**
  * What a change did to one message ([ThreadChanger.apply]), kept for its Undo: the labels it was given and those it lost,
@@ -14,7 +15,10 @@ data class Did(
     val removed: Set<String> = emptySet(),
     val from: FolderRole? = null,
     val to: FolderRole? = null,
-)
+) {
+    /** For a move to Primary: whether the message, with [labels] now, is still as it left it, not filed elsewhere since. */
+    fun stillPrimary(labels: Set<String>): Boolean = quietOf(labels) == null && labels.containsAll(added)
+}
 
 /**
  * What each step the window made did, by the step's id and thread, for Undo to take back just that (#336, #337): the

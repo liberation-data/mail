@@ -79,6 +79,7 @@ import org.liberationdata.mail.store.PageCursor
 import org.liberationdata.mail.store.QuietRule
 import org.liberationdata.mail.store.QuietRuleList
 import org.liberationdata.mail.store.QuietRules
+import org.liberationdata.mail.sync.QuietCounts
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.facts
 import org.liberationdata.mail.store.sortedBy
@@ -149,8 +150,10 @@ import java.util.concurrent.TimeUnit
  *                                       name, words, trash}]} ([SmartMailboxes]); PUT, with the `rev` it was read as, keeps all
  *                                       of them in place of those (409, with those kept: changed since by another window)
  *   GET /api/quiet-rules                what keeps mail in the Inbox though it is filed for Quiet (#428): {rev, rules: [{id,
- *                                       from, subject, madeAt, keeps}]} ([QuietRules]; `keeps`: how many conversations now); PUT
- *                                       as smart mailboxes are
+ *                                       from, subject, madeAt, gmail, keeps, waiting}], back} ([QuietRules]; `keeps`: how many
+ *                                       conversations now, `waiting`: those Gmail is still to be told of, `back`: those still to
+ *                                       be put back there; [QuietCounts]); PUT as smart mailboxes are; POST …/change {rules}: what
+ *                                       they would change in Gmail: {moves, kept, back}
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest
  *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
@@ -319,7 +322,7 @@ data class MessageJson(
 data class AnsweredJson(val id: String, val thread: String)
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
 /** A [QuietRule], and how many conversations it keeps in the Inbox now ([keeps]). */
-data class QuietRuleJson(val id: String, val from: String, val subject: String, val madeAt: Long, val keeps: Int)
+data class QuietRuleJson(val id: String, val from: String, val subject: String, val madeAt: Long, val gmail: Boolean, val keeps: Int, val waiting: Int)
 data class ThreadJson(
     val id: String,
     val subject: String?,
@@ -584,6 +587,7 @@ class ApiServer(
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/smart-mailboxes") return putSmartMailboxes(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/quiet-rules") return putQuietRules(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/quiet-rules/change") return changeOfQuietRules(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/contacts/computer") return putComputerContacts(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
@@ -1004,7 +1008,7 @@ class ApiServer(
      * mail couldn't be sorted: it says so, as asking the same again would.
      */
     private fun putQuietRules(ex: HttpExchange) = try {
-        putRevised(ex, "rules over Quiet", quietRules, "rules", QuietRule::class.java, { rev, all -> get().rules.let { was -> put(rev, all)?.also { sortByRules(was) } }?.let(::rulesJson) }, { rulesJson(get()) })
+        putRevised(ex, "rules over Quiet", quietRules, "rules", QuietRule::class.java, { rev, all -> if (rev == 0L) accounts?.forgetQuietMoves(); get().rules.let { was -> put(rev, all)?.also { sortByRules(was) } }?.let(::rulesJson) }, { rulesJson(get()) })
     } catch (e: NotSortedException) {
         log("Sorting by the rules over Quiet failed (${e.cause?.javaClass?.simpleName})")
         send(ex, 500, mapOf("error" to "Your rules are saved, but Mail couldn’t sort your mail by them. It tries again when it next starts."))
@@ -1013,15 +1017,32 @@ class ApiServer(
     private class NotSortedException(cause: Exception) : RuntimeException(cause)
 
     private fun sortByRules(was: List<QuietRule>) = try {
-        store.applyQuietRules(was)
+        store.applyQuietRules(was).also { accounts?.quietRulesChanged() }
     } catch (e: Exception) {
         throw NotSortedException(e)
     }
 
     /** The rules, each with how many conversations it keeps in the Inbox now (`keeps`). */
     private fun rulesJson(list: QuietRuleList): Map<String, Any> {
-        val kept = store.keptByRules(shown())
-        return mapOf("rev" to list.rev, "rules" to list.rules.map { QuietRuleJson(it.id, it.from, it.subject, it.madeAt, kept[it.id] ?: 0) })
+        val counted = quietCounts.now(shown(), list.rules)
+        return mapOf("rev" to list.rev, "back" to counted.back, "rules" to list.rules.map { r ->
+            val n = counted.byRule[r.id] ?: QuietCounts.Of()
+            QuietRuleJson(r.id, r.from, r.subject, r.madeAt, r.gmail, n.keeps, n.waiting)
+        })
+    }
+
+    private val quietCounts = QuietCounts(store, accounts?.quietMoved)
+
+    /**
+     * POST /api/quiet-rules/change {rules}: what those in place of the ones kept would change in Gmail, {moves, kept, back} ([QuietCounts.Change]), to
+     * be asked about before they are saved. Changes nothing. Needs the secret, as saving them does.
+     */
+    private fun changeOfQuietRules(ex: HttpExchange) {
+        val kept = quietRules ?: return send(ex, 404, mapOf("error" to "This Mail service keeps no rules over Quiet."))
+        val body = writeBody(ex, MOST_LIST_BYTES) ?: return
+        val next = body.path("rules").takeIf { it.isArray }?.let { a -> runCatching { a.map { requireNotNull(json.treeToValue(it, QuietRule::class.java)) } }.getOrNull() }
+            ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+        send(ex, 200, quietCounts.change(shown(), kept.get().rules, next))
     }
 
     /** A PUT of JSON {rev, [field]: [[type]]}, all of [what] in place of those of `rev`: [put] by [kept], null where they have changed since `rev`, and then 409 with those there are ([now]). */
@@ -1189,10 +1210,10 @@ class ApiServer(
     private fun keyringSays(): String? = accounts?.keyringState?.takeIf { it != KeyringState.OPEN }?.let { KeyringNotOpenException(it).message }
 
     /** A write's JSON body after the secret, or null with the refusal sent. */
-    private fun writeBody(ex: HttpExchange): com.fasterxml.jackson.databind.JsonNode? {
+    private fun writeBody(ex: HttpExchange, most: Int = 64 * 1024): com.fasterxml.jackson.databind.JsonNode? {
         if (!authorized(ex)) return null.also { send(ex, 403, mapOf("error" to "Only the Mail app can change mail.")) }
         if (!jsonBody(ex)) return null.also { send(ex, 415, mapOf("error" to "JSON only")) }
-        return runCatching { json.readTree(ex.requestBody.readNBytes(64 * 1024)) }.getOrNull()
+        return runCatching { json.readTree(ex.requestBody.readNBytes(most)) }.getOrNull()
             ?: null.also { send(ex, 400, mapOf("error" to "Not something Mail understands.")) }
     }
 

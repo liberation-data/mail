@@ -20,6 +20,9 @@ import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.gmail.SignInEndedException
+import org.liberationdata.mail.gmail.Did
+import org.liberationdata.mail.gmail.ThreadChange
+import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.imap.ImapSignInException
 import org.liberationdata.mail.store.Changes
@@ -27,6 +30,8 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.QuietMoved
+import org.liberationdata.mail.store.QuietRule
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.GmailContent
 import org.liberationdata.mail.sync.Looks
@@ -34,6 +39,7 @@ import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.NamesSource
 import org.liberationdata.mail.sync.Progress
+import org.liberationdata.mail.sync.QuietAtGmail
 import org.liberationdata.mail.sync.SyncProblem
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -95,10 +101,10 @@ class GetNewMailTest {
         return GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = base)
     }
 
-    private fun run(engine: MailSync, everyMillis: Long = 600_000, sendRefused: () -> Boolean = { false }, stateChanged: () -> Unit = {}, drafts: DraftUploader? = null, names: NamesAgain? = null, afterLook: ((() -> Boolean) -> Unit)? = null, afterSync: ((() -> Boolean) -> Unit)? = null): AccountRun {
+    private fun run(engine: MailSync, everyMillis: Long = 600_000, sendRefused: () -> Boolean = { false }, stateChanged: () -> Unit = {}, drafts: DraftUploader? = null, names: NamesAgain? = null, afterLook: ((() -> Boolean) -> Unit)? = null, quiet: QuietAtGmail? = null, afterSync: ((() -> Boolean) -> Unit)? = null): AccountRun {
         val gmail = gmail()
         val content = ContentFetcher(GmailContent(gmail), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {})
-        return AccountRun(acct, "me@example.com", engine, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail), LinkedBlockingQueue(), everyMillis, {}, sendRefused = sendRefused, afterSync = afterSync, afterLook = afterLook, drafts = drafts, stateChanged = stateChanged, names = names)
+        return AccountRun(acct, "me@example.com", engine, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail), LinkedBlockingQueue(), everyMillis, {}, sendRefused = sendRefused, afterSync = afterSync, afterLook = afterLook, drafts = drafts, stateChanged = stateChanged, names = names, quiet = quiet)
             .also { runs += it; it.start(sync = true) }
     }
 
@@ -106,6 +112,28 @@ class GetNewMailTest {
         val end = System.nanoTime() + 10_000_000_000
         while (!test() && System.nanoTime() < end) Thread.sleep(10)
         assertTrue(test(), what)
+    }
+
+    @Test
+    fun `Gmail is changed by the rules over Quiet once a round has worked, not while one runs (#428)`() {
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+        store.quietRules = { listOf(QuietRule("r", "ada@example.org", gmail = true)) }
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("q1", "tq", listOf("INBOX", "CATEGORY_UPDATES"), "hi", 3000L, 100, "text/plain", mapOf("from" to "ada@example.org", "to" to "me@example.com", "subject" to "Accounts", "message-id" to "<q1@example.org>")))))
+        val moved = AtomicInteger()
+        val changer = object : ThreadChanger {
+            override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
+                moved.incrementAndGet()
+            }
+            override fun undo(did: List<Did>, deadline: Long?) {}
+        }
+        val quiet = QuietAtGmail(store, acct, changer, QuietMoved(null))
+        val rounds = Rounds()
+        run(rounds, quiet = quiet, afterSync = { quiet.wake() })
+        quiet.wake()
+        Thread.sleep(700)
+        assertEquals(0, moved.get())
+        rounds.go.release()
+        until("it is moved") { moved.get() == 1 }
     }
 
     @Test
