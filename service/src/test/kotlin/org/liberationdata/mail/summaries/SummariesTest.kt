@@ -613,7 +613,7 @@ class SummariesTest {
     }
 
     @Test
-    fun `who each message went to, the reader as "you", and the reader's names less one someone else has here (#783)`() {
+    fun `who each message went to, the reader as 'you', and the reader's names less one someone else has here (#783)`() {
         val named = Summaries(store, files, models, work, preferences, { logs += it }, { now }, readers = { _, mine -> Reader.of(mine, listOf("Alex Blake")) })
         put(1, to = "Ada <ada@example.org>")
         put(2, from = "Alex Morgan <alexm@example.com>", to = "Tess <tess@example.com>", cc = "ada@example.org, Sam <sam@example.com>")

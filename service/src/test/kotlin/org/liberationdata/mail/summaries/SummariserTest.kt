@@ -343,7 +343,7 @@ class SummariserTest {
     }
 
     @Test
-    fun `still wrong, it says "you" where that is safe, else the sentence is left out`() {
+    fun `still wrong, it says 'you' where that is safe, else the sentence is left out`() {
         val models = StandIn { "notes" to "Alex has the keys. Alex will let the plumber in while you are away." }
         models.again = { it.path("sentence").asText() }
         val done = Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!
@@ -354,7 +354,7 @@ class SummariserTest {
     }
 
     @Test
-    fun `a German summary is checked too, and not said with "you" by code`() {
+    fun `a German summary is checked too, and not said with 'you' by code`() {
         val mail = listOf(alexWrote(1, "Hallo Alex, der Klempner kann am Dienstag kommen. Ist das für dich in Ordnung?"), alexWrote(2, "Danke, ich bin dann nicht da. Kannst du ihn bitte hereinlassen? Alex", to = "Sam"))
         val models = StandIn { "Notizen" to "Der Klempner kommt am Dienstag. Alex lässt ihn herein, während du weg bist." }
         models.again = { "Sam lässt ihn herein, während du weg bist." }
@@ -386,7 +386,7 @@ class SummariserTest {
     }
 
     @Test
-    fun `"you" only for a sentence of one simple shape, else null`() {
+    fun `'you' only for a sentence of one simple shape, else null`() {
         val check = ThirdPerson(listOf("Alex Blake", "Alex", "Mr Blake", "Papa", "Will"))
         val english = listOf(
             "Alex has the keys." to "You have the keys.",
@@ -452,7 +452,7 @@ class SummariserTest {
     }
 
     @Test
-    fun `a sentence too long to write again is said with "you", and the summary kept`() {
+    fun `a sentence too long to write again is said with 'you', and the summary kept`() {
         val models = StandIn { "notes" to "Sam offered Tuesday. Alex has the keys." }
         models.again = { throw ModelsException.TooLong("qwen3-4b") }
         assertEquals("Sam offered Tuesday. You have the keys.", Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!.text)
@@ -460,7 +460,7 @@ class SummariserTest {
     }
 
     @Test
-    fun `a sentence whose asking again fails in any way is said with "you" or left out, and the summary kept`() {
+    fun `a sentence whose asking again fails in any way is said with 'you' or left out, and the summary kept`() {
         val models = StandIn { "notes" to "Sam offered Tuesday. Alex has the keys. Alex will let the plumber in while you are away." }
         models.again = { throw java.io.IOException("made-up failure") }
         assertEquals("Sam offered Tuesday. You have the keys.", Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!.text)
