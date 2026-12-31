@@ -4,9 +4,10 @@ package org.liberationdata.mail.summaries
  * Whether a sentence of a summary names the reader as someone else (#783): one of their [names] as a whole word, written
  * as a name is (its first letter a capital where the name's is). Not after a possessive ("your Papa", "deine Mama"): that
  * is someone of theirs, not them. Names the conversation also means someone else by are not among [names] ([Reader.namesIn]).
+ * A name alone that is a month ("May", "Juni", "Avril") isn't looked for: a summary's dates have them.
  */
 class ThirdPerson(names: List<String>) {
-    private val patterns = names.sortedByDescending { it.length }.map { it to pattern(it) }
+    private val patterns = names.filter { it.lowercase() !in MONTHS }.sortedByDescending { it.length }.map { it to pattern(it) }
 
     /** The first of the names [sentence] calls the reader by as someone else, or null. */
     fun named(sentence: String): String? = patterns.firstOrNull { (_, p) -> p.findAll(sentence).any { !owned(sentence, it.range.first) } }?.first
@@ -61,6 +62,8 @@ class ThirdPerson(names: List<String>) {
         /** Words after a name that end as a verb may and aren't one. */
         private val NOT_VERBS = setOf("always", "also", "perhaps", "sometimes", "nevertheless", "thus", "towards", "plus")
         private val TITLES = setOf("Mr", "Ms", "Mrs", "Dr")
+        /** Months that are names too, English, German and French. */
+        private val MONTHS = setOf("april", "may", "june", "july", "august", "mai", "juni", "juli", "avril", "juin", "juillet")
         private val SAME = setOf("will", "would", "can", "could", "should", "must", "might", "may", "shall", "had", "did",
             "sent", "paid", "told", "said", "made", "got", "gave", "took", "met", "left", "found", "kept", "put", "bought",
             "brought", "wrote", "spoke", "came", "went", "set", "let", "rang", "forgot", "chose", "sold", "felt", "heard", "thought")

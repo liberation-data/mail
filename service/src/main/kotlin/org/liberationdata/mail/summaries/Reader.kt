@@ -3,6 +3,7 @@ package org.liberationdata.mail.summaries
 import com.embabel.agent.rag.model.SimpleNamedEntityData
 import com.embabel.dice.common.KnownEntity
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.People
 
 /**
  * Who reads the mail (#783): their own [addresses], in lower case, and the [names] the mail calls them by. A summary says
@@ -10,8 +11,8 @@ import org.liberationdata.mail.store.MailStore
  * else beside "you". The names, longest first:
  *  - each account's display name, and the names on the reader's own sent mail, with the first word of each;
  *  - "Mr", "Ms", "Mrs" and "Dr" before the surname of an account's display name;
- *  - learned from the mail ([learn]): what greetings call the reader in mail sent to them alone, and the name they sign
- *    their own with, each seen [SEEN] times at least. This is how a child's "Papa" is found, which no setting holds.
+ *  - learned from the mail ([learn]): what greetings call the reader in mail sent to them alone (neither Spam nor Quiet's), and the name they sign
+ *    their sent mail with, each seen [SEEN] times at least. This is how a child's "Papa" is found, which no setting holds.
  * Of one letter, an address, or "you": none. Kept in memory only.
  *
  * The same reader is the one a summary is told about ([namesIn]) and the user Dice's extraction is told about ([asCurrentUser]).
@@ -65,13 +66,14 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
          * address's mail goes out under. Reads the newest [OWN] of their own messages and the newest [ALL] of everyone's.
          */
         fun learn(store: MailStore, accounts: Collection<String>, mine: Set<String>, accountName: (String) -> String?): Reader {
-            val sentNames = accounts.flatMap { a -> store.heardFrom(a).filter { it.email.lowercase() in mine }.mapNotNull { it.name } }
+            // Only what the reader sent: spam, or any mail, can claim their address as its From.
+            val sentNames = accounts.flatMap { a -> store.heardFrom(a).filter { it.email.lowercase() in mine && MailStore.isSent(it.labels) }.mapNotNull { it.name } }
             val accountNames = mine.mapNotNull(accountName)
-            val own = store.messages(store.newestMessageIds(accounts, mine, null, null, OWN).map { it.first })
+            val own = store.messages(store.newestMessageIds(accounts, mine, null, null, OWN).map { it.first }).filter { MailStore.isSent(it.labelIds.orEmpty()) }
             val bodies = store.bodies(own.map { it.id })
             val signed = own.mapNotNull { m -> bodies[m.id]?.text?.takeIf { !it.isBlank() }?.let { signOff(OwnWords().of(it, null, answersHeld = true)) } }
             val toThem = store.messages(store.newestMessageIds(accounts, emptyList(), null, null, ALL).map { it.first })
-                .filter { m -> m.fromEmail?.lowercase() !in mine && toReaderAlone(m.toEmails.orEmpty(), mine) }
+                .filter { m -> m.fromEmail?.lowercase() !in mine && People.heardCounts(m.labelIds.orEmpty()) && toReaderAlone(m.toEmails.orEmpty(), mine) }
             val theirs = store.bodies(toThem.map { it.id })
             val greeted = toThem.mapNotNull { m -> (theirs[m.id]?.text?.takeIf { !it.isBlank() } ?: m.snippet)?.let(::greeting) }
             return of(mine, sentNames, accountNames, greeted + signed)
@@ -84,7 +86,10 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
         fun greeting(text: String): String? {
             val line = text.trimStart().lineSequence().firstOrNull()?.trim() ?: return null
             val m = GREETING.find(line) ?: BARE.find(line) ?: return null
-            return m.groups["name"]?.value?.trim()?.takeIf { n -> words(n).let { it.isNotEmpty() && it.none { w -> w in GROUPS } } }
+            // Written as a name: its first word, less a title, with a capital ("Hello again," names no one).
+            return m.groups["name"]?.value?.trim()?.takeIf { n -> words(n).let { it.isNotEmpty() && it.none { w -> w in GROUPS || w in NOT_NAMES } } }
+                ?.takeIf { n -> n.split(' ').firstOrNull { it.lowercase().trimEnd('.') !in TITLE_WORDS }?.first()?.isUpperCase() == true }
+                ?.takeIf { n -> !CLOSING.matches(n) && GREETING_WORD.matchEntire(n) == null }
         }
 
         /** The name [text] is signed with, after its closing ("Thanks, Alex" or "Cheers," and "Alex" below), or null. */
@@ -113,7 +118,13 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
         private val WORD = Regex("[\\p{L}\\p{N}'’-]+")
         private const val NAME = "(?:Mr\\.?|Mrs\\.?|Ms\\.?|Dr\\.?|Herr|Frau|Monsieur|Madame)?\\s*\\p{L}[\\p{L}'’-]*(?:\\s+\\p{Lu}[\\p{L}'’-]*){0,2}"
         /** A greeting word, then the name. English, German and French. */
-        private val GREETING = Regex("^(?i:hi|hello|hey|hiya|dear|good morning|morning|hallo|moin|servus|liebe[rs]?|sehr geehrte[rs]?|guten (?:morgen|tag)|bonjour|salut|coucou|cher|chère)\\s+(?<name>$NAME)\\s*[,!:.]")
+        private val GREETING = Regex("^(?i:$GREETINGS)\\s+(?<name>$NAME)\\s*[,!:.]")
+        private const val GREETINGS = "hi|hello|hey|hiya|dear|good morning|morning|hallo|moin|servus|liebe[rs]?|sehr geehrte[rs]?|guten (?:morgen|tag)|bonjour|salut|coucou|cher|chère"
+        /** A greeting word alone ("Hi," on its own line): no name. */
+        private val GREETING_WORD = Regex("(?i:$GREETINGS)")
+        /** Words a first line may be alone that aren't a name ("Thanks!", "Great!"). */
+        private val NOT_NAMES = setOf("yes", "no", "ok", "okay", "sure", "great", "sorry", "perfect", "done", "wow", "oh", "ah", "hmm", "fyi", "ps", "update", "reminder",
+            "welcome", "congratulations", "urgent", "important", "attention", "ja", "nein", "genau", "super", "bitte", "achtung", "oui", "non", "parfait", "bravo")
         /** A name alone: "Alex," on its own line. */
         private val BARE = Regex("^(?<name>\\p{Lu}[\\p{L}'’-]*(?:\\s+\\p{Lu}[\\p{L}'’-]*)?)\\s*[,!]$")
         /** Words a greeting uses for anyone it is sent to: never a name. */

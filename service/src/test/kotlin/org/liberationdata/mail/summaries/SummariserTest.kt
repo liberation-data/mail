@@ -391,4 +391,27 @@ class SummariserTest {
         assertNull(check.asYou("Alex hat die Schlüssel.", Language.GERMAN))
         assertEquals(listOf("The invoice is for Mr. Blake.", "It is paid."), ThirdPerson.sentences("The invoice is for Mr. Blake. It is paid."))
     }
+
+    @Test
+    fun `a month that is the reader's name too isn't the reader in a date`() {
+        val check = ThirdPerson(listOf("May Blake", "May"))
+        assertNull(check.named("The plumber comes on 3 May."))
+        assertNull(check.named("In May the roof is mended."))
+        assertEquals("May Blake", check.named("The plumber calls May Blake."))
+    }
+
+    @Test
+    fun `whom an email went to counts toward a part's size`() {
+        val many = (1..6).joinToString(", ") { "Someone With A Long Name Number $it" } + ", cc: you"
+        val messages = (1..60).map { OwnMessage("m$it", "Sam", it.toLong(), words(300), many) }
+        assertTrue(Summariser.cut(messages).size > Summariser.cut(messages.map { it.copy(to = null) }).size)
+    }
+
+    @Test
+    fun `a sentence too long to write again is said with "you", and the summary kept`() {
+        val models = StandIn { "notes" to "Sam offered Tuesday. Alex will let the plumber in while you are away." }
+        models.again = { throw ModelsException.TooLong("qwen3-4b") }
+        assertEquals("Sam offered Tuesday. You will let the plumber in while you are away.", Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!.text)
+        assertEquals(2, models.sent.size, "the summary isn't asked for again in halves")
+    }
 }
