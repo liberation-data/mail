@@ -11,6 +11,7 @@ import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.html.Snippets
 import org.liberationdata.mail.search.FileDoc
 import org.liberationdata.mail.search.SearchIndex
+import org.liberationdata.mail.search.beside
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Attachments
 import org.liberationdata.mail.store.BodyNode
@@ -287,9 +288,12 @@ class ContentFetcher(
      * [block], which writes to the store, the search index or the disk, with nothing else written meanwhile: not once this
      * is closed. [close] waits for this lock, so it is looked at inside it.
      */
-    private fun <T> writing(block: () -> T): T = store.alone {
-        if (closed) throw SyncStoppedException()
-        block()
+    private fun <T> writing(block: () -> T): T = index.beside(store) {
+        // After an erase of the search index going on, not with the store's lock held waiting for it.
+        store.alone {
+            if (closed) throw SyncStoppedException()
+            block()
+        }
     }
 
     /** Wakes the background loop now (new mail came in) rather than at its next look. */

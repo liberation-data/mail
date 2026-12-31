@@ -325,6 +325,15 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     expect(reason).toBe(`ada: ${NOT_AN_ADDRESS}`)
   })
 
+  it('one with a character for private use says so (#797)', async () => {
+    render(<Form />)
+    await type('a\ue000da@example.org')
+    key('Enter')
+    const token = tokenNamed(field(), 'a\ue000da@example.org')
+    const reason = token.getAttribute('aria-describedby')!.split(' ').map(id => document.getElementById(id)?.textContent).join(' ')
+    expect(reason).toContain('It has a private-use character (U+E000)')
+  })
+
   it('a list pasted from another mail app makes a token of each', async () => {
     render(<Form />)
     const paste = createEvent.paste(field(), { clipboardData: { getData: () => 'Ada Lindqvist <ada@example.org>; bo@example.net\n"Berg, Adam" <adam@example.net>' } })

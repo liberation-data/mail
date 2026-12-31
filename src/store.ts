@@ -533,17 +533,28 @@ export const markRead = (id: string) => {
 export const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 'archive' || t.mailbox === 'trash'
 
 /**
- * Whether Move to Inbox can put any thread of row [t] in the Inbox: the row is where its newest thread is, which may be a
- * sent one (on IMAP a reply sent last), its conversation's older threads archived.
+ * Whether Archive can take [t] (#806): from the Inbox, Quiet or the Trash. Sent mail and drafts stay where they are, at
+ * every service.
  */
-export const rowCanBackIn = (t: Thread) => canBackIn(t) || rowThreads(t).some(id => { const x = threadById(id); return Boolean(x && canBackIn(x)) })
+export const canArchive = (t: Thread) => t.mailbox === 'inbox' || t.mailbox === 'trash'
+
+/** Whether Move to Trash can take [t]: from anywhere else, Sent and Drafts too. */
+export const canTrash = (t: Thread) => t.mailbox !== 'trash'
+
+/**
+ * The threads of row [t] that an action can take, by its [can] ([canBackIn], [canArchive], [canTrash]): it is offered
+ * when there are any, and moves only those. The row is where its newest thread is, which may be a sent one (on IMAP a
+ * reply sent last), its conversation's older threads elsewhere.
+ */
+export const rowThreadsThat = (t: Thread, can: (t: Thread) => boolean): readonly string[] =>
+  t.members ? t.members.filter(id => { const x = threadById(id); return Boolean(x && can(x)) }) : can(t) ? [t.id] : []
 
 /**
  * Move to Inbox, out of Quiet, the Archive or the Trash (#803): in the Inbox, and out of any Gmail category that would
- * file it in Quiet. Only the threads of [ids] that [canBackIn]: a conversation's row may hold a sent one too, left as it is.
+ * file it in Quiet. For threads that [canBackIn].
  */
 export const backToInbox = (ids: readonly string[]) =>
-  change('Move to Inbox', state.threads.filter(t => ids.includes(t.id) && canBackIn(t)).map(t => t.id), t => ({ ...t, mailbox: 'inbox', quiet: undefined }))
+  change('Move to Inbox', ids, t => ({ ...t, mailbox: 'inbox', quiet: undefined }))
 
 /** Files each thread in Quiet, or out of it, as [quiet] says: by the person's rules (the made-up mail's in quietRules.tsx; real mail's until the service sends it so), not a step to undo. */
 export const sortQuiet = (quiet: (t: Thread) => Thread['quiet']) => {
@@ -584,7 +595,7 @@ export const conversationOf = (t: Thread): string => t.conversation ?? t.id
 
 /**
  * [rows] (thread ids, or the ids of rows standing for a conversation) as the loaded threads they reach: every thread in
- * the same conversation as one named, in every account. What reading a row marks read; an action changes `rowThreads`.
+ * the same conversation as one named, in every account. What reading a row marks read; an action stays within `rowThreads`.
  */
 export function withConversations(rows: readonly string[], threads: readonly Thread[] = state.threads): string[] {
   const wanted = new Set(rows)
@@ -715,7 +726,7 @@ export const accountHolding = (id: string): string | undefined => threadHolding(
  */
 export const threadsShowing = (t: Thread): string[] => [...new Set(t.messages.map(m => threadHolding(m.id)?.id ?? t.id))]
 
-/** The threads an action on row [t] changes: those it stands for in its list, or itself. */
+/** The threads row [t] stands for in its list, or itself: what Flag and read change. A move takes those it can ([rowThreadsThat]). */
 export const rowThreads = (t: Thread): readonly string[] => t.members ?? [t.id]
 
 /** How many threads [rows] stand for: a place's total from the service counts threads, not rows. */

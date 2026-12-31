@@ -1,10 +1,15 @@
 package org.liberationdata.mail.search
 
 import org.liberationdata.mail.store.BodyNode
+import org.liberationdata.mail.store.Checkpoints
+import org.liberationdata.mail.store.MailStore
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.PreparedStatement
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.withLock
 
 /*
  * Full-text search over message bodies, subjects and senders, ranked by BM25.
@@ -59,6 +64,14 @@ interface Search {
     fun searchFiles(query: String, limit: Int, since: Long? = null, until: Long? = null, names: List<String> = emptyList(), newest: Boolean = false): List<FileHit>
 }
 
+/**
+ * [block], which writes to [store] with its lock held and indexes in [this]: after an erase of the index going on
+ * ([SearchIndex.erase]), which waits for those going on, so the store's lock isn't held waiting for it, keeping the
+ * window's writes waiting too. Within the store's lock already, as it is.
+ */
+fun <T> SearchIndex?.beside(store: MailStore, block: () -> T): T =
+    if (this == null || store.holdsLock()) block() else erasing.readLock().withLock(block)
+
 /** FTS5's query for [words]: every word, the last a prefix (a search typed so far). Quoted, so nothing typed is syntax. */
 internal fun ftsMatch(words: List<String>): String =
     words.mapIndexed { i, w -> "\"$w\"" + if (i == words.lastIndex) "*" else "" }.joinToString(" ")
@@ -77,6 +90,8 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     init {
         conn.createStatement().use { st ->
             st.execute("PRAGMA journal_mode=WAL")
+            // What is deleted is overwritten, so signing out erases an account's words from disk, not only from Mail's view ([Checkpoints.SECURE]).
+            st.execute("PRAGMA secure_delete=FAST")
             // `at`: the message's time, for the score (#285). An index from before it had none: it is added, and the
             // index is built again from the Body nodes, as a missing one is (ContentFetcher), while it is searched as it
             // is (a message not yet dated counts as from 1970).
@@ -110,7 +125,7 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
      * What searches read by, one at a time: they never wait for mail being indexed, on [conn], which can take seconds on
      * a busy disk (#665). Each read finds what was indexed when it began.
      */
-    private val reading: Connection = DriverManager.getConnection("jdbc:sqlite:$file")
+    private val reading: Connection = DriverManager.getConnection("jdbc:sqlite:$file").also { r -> r.createStatement().use { it.execute("PRAGMA secure_delete=FAST") } }
 
     override fun close() {
         synchronized(reading) { reading.close() }
@@ -135,6 +150,37 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
             conn.autoCommit = true
         }
     }
+
+    /**
+     * What was deleted gone from the disk too, after signing out ([MailStore.erase]). FTS5 keeps each word, lowercased, in
+     * its index, and a deleted row's are only marked deleted there until its part of the index is merged with the others,
+     * which may be never: so the index is merged into one part (`optimize`), which leaves them out. Then the file is
+     * rewritten whole and its log (`search.db-wal`) cut to nothing ([Checkpoints.erase]). Indexing waits meanwhile, searches
+     * don't; those that index with the store's lock held wait before taking it ([beside]), so the window's writes to the
+     * store don't wait for this (1 GB, 200,000 messages: 7 s to 10 s; the writes waited 10 ms at most). FTS5's own
+     * secure-delete, which takes a row's words out as it is deleted, made deleting ten times as slow (10,000 messages: 7 s
+     * to 80 s), and merging the index in steps never ended with mail being indexed between. True when the log was cut.
+     */
+    fun erase(): Boolean {
+        // Those writing now are waited for a moment, not for ever: one may wait for this sign-out to be over. Past that,
+        // it goes on all the same, and those that come wait with the store's lock held, as before.
+        val gated = erasing.writeLock().tryLock(GATE_WAIT, TimeUnit.MILLISECONDS)
+        try {
+            return synchronized(this) {
+                erasingNow?.invoke()
+                conn.createStatement().use { st -> for (table in listOf("body", "file")) st.execute("INSERT INTO $table($table) VALUES('optimize')") }
+                Checkpoints.erase(conn)
+            }
+        } finally {
+            if (gated) erasing.writeLock().unlock()
+        }
+    }
+
+    /** Taken whole by [erase], and shared by those who index with the store's lock held ([beside]), before they take that. */
+    internal val erasing = ReentrantReadWriteLock(true)
+
+    /** For tests: run by [erase] as it begins, with this index's lock held, once nothing of [beside] is going on and none can start (or [GATE_WAIT] has passed). */
+    @Volatile internal var erasingNow: (() -> Unit)? = null
 
     /** Forgets messages (deleted): their text and their files, by the messages' ids. */
     @Synchronized
@@ -190,17 +236,22 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
             val addDoc = conn.prepareStatement("INSERT INTO fdoc (aid, mid, tid) VALUES (?, ?, ?)")
             val drop = conn.prepareStatement("DELETE FROM file WHERE rowid = ?")
             val add = conn.prepareStatement("INSERT INTO file (rowid, name, subject, sender) VALUES (?, ?, ?, ?)")
-            for (f in files) {
-                find.setString(1, f.attachmentId)
-                val existing = find.executeQuery().use { if (it.next()) it.getLong(1) else null }
-                val rowid = if (existing != null) {
-                    drop.setLong(1, existing); drop.executeUpdate(); existing
-                } else {
-                    addDoc.setString(1, f.attachmentId); addDoc.setString(2, f.messageId); addDoc.setString(3, f.threadId); addDoc.executeUpdate()
-                    conn.createStatement().use { st -> st.executeQuery("SELECT last_insert_rowid()").use { it.next(); it.getLong(1) } }
+            // Closed after, as one left open keeps [erase] from rewriting the file.
+            try {
+                for (f in files) {
+                    find.setString(1, f.attachmentId)
+                    val existing = find.executeQuery().use { if (it.next()) it.getLong(1) else null }
+                    val rowid = if (existing != null) {
+                        drop.setLong(1, existing); drop.executeUpdate(); existing
+                    } else {
+                        addDoc.setString(1, f.attachmentId); addDoc.setString(2, f.messageId); addDoc.setString(3, f.threadId); addDoc.executeUpdate()
+                        conn.createStatement().use { st -> st.executeQuery("SELECT last_insert_rowid()").use { it.next(); it.getLong(1) } }
+                    }
+                    add.setLong(1, rowid); add.setString(2, f.name); add.setString(3, f.subject ?: ""); add.setString(4, f.sender ?: "")
+                    add.executeUpdate()
                 }
-                add.setLong(1, rowid); add.setString(2, f.name); add.setString(3, f.subject ?: ""); add.setString(4, f.sender ?: "")
-                add.executeUpdate()
+            } finally {
+                listOf(find, addDoc, drop, add).forEach { it.close() }
             }
             conn.commit()
         } catch (e: Exception) {
@@ -249,19 +300,24 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
             val redate = conn.prepareStatement("UPDATE doc SET at = ? WHERE rowid = ?")
             val drop = conn.prepareStatement("DELETE FROM body WHERE rowid = ?")
             val add = conn.prepareStatement("INSERT INTO body (rowid, subject, sender, text) VALUES (?, ?, ?, ?)")
-            for (b in bodies) {
-                find.setString(1, b.id)
-                val existing = find.executeQuery().use { if (it.next()) it.getLong(1) else null }
-                val rowid = if (existing != null) {
-                    drop.setLong(1, existing); drop.executeUpdate()
-                    redate.setObject(1, b.at); redate.setLong(2, existing); redate.executeUpdate()
-                    existing
-                } else {
-                    addDoc.setLong(1, lastRow); addDoc.setString(2, b.id); addDoc.setString(3, b.threadId); addDoc.setObject(4, b.at); addDoc.executeUpdate()
-                    conn.createStatement().use { st -> st.executeQuery("SELECT last_insert_rowid()").use { it.next(); it.getLong(1) } }.also { lastRow = it }
+            // Closed after, as one left open keeps [erase] from rewriting the file.
+            try {
+                for (b in bodies) {
+                    find.setString(1, b.id)
+                    val existing = find.executeQuery().use { if (it.next()) it.getLong(1) else null }
+                    val rowid = if (existing != null) {
+                        drop.setLong(1, existing); drop.executeUpdate()
+                        redate.setObject(1, b.at); redate.setLong(2, existing); redate.executeUpdate()
+                        existing
+                    } else {
+                        addDoc.setLong(1, lastRow); addDoc.setString(2, b.id); addDoc.setString(3, b.threadId); addDoc.setObject(4, b.at); addDoc.executeUpdate()
+                        conn.createStatement().use { st -> st.executeQuery("SELECT last_insert_rowid()").use { it.next(); it.getLong(1) } }.also { lastRow = it }
+                    }
+                    add.setLong(1, rowid); add.setString(2, b.subject ?: ""); add.setString(3, b.sender ?: ""); add.setString(4, b.text ?: "")
+                    add.executeUpdate()
                 }
-                add.setLong(1, rowid); add.setString(2, b.subject ?: ""); add.setString(3, b.sender ?: ""); add.setString(4, b.text ?: "")
-                add.executeUpdate()
+            } finally {
+                listOf(find, addDoc, redate, drop, add).forEach { it.close() }
             }
             conn.commit()
         } catch (e: Exception) {
@@ -418,6 +474,8 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     private companion object {
         /** The `user_version` of an index built in full, with messages' times (#285). */
         const val BUILT = 1
+        /** How long [erase] waits for those writing beside it ([beside]) to be done, in ms. */
+        const val GATE_WAIT = 1000L
         /** How much more a message counts that names the times asked for than one that only came then. */
         const val NAMED = 4
         /** The messages that say one of the names asked for, or have a file whose name does: read once for a search, not for each match. */
