@@ -41,7 +41,7 @@ import java.time.Instant
  *     current/bin/fornax, or ~/.local/bin/fornax): Mail names no launcher of its own (no serverCommand), and fornax-api
  *     never looks on PATH. FORNAX_SERVER_COMMAND, an operator's override that names any program, makes Mail start none.
  *     The server it starts is detached: it keeps running after Mail quits, for every app, until Fornax4j Studio's Stop
- *     server (or kill) ends it. A server stopped while Mail runs is not started again until someone asks, or Mail next opens.
+ *     server, `fornax server stop` (0.4.11 on) or a kill ends it. A server stopped while Mail runs is not started again until someone asks, or Mail next opens.
  *   - In a service run by Mail's own tests (mail.test) none is looked for unless FORNAX_DATA_DIR names a data directory:
  *     never the account's real one, which fornax-api finds from the OS whatever HOME the test gives.
  *

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SOURCE } from './source'
+// The one list of Mail's models: the service's own (RoleModels), read here too.
+import MANIFEST from '../service/src/main/resources/org/liberationdata/mail/models/models.json'
 
 /*
  * Mail's local models, as the Mail service finds them (GET /api/models; POST /api/models/check for Start Fornax4j and Check again): whether Fornax4j runs on this computer, and
@@ -24,7 +26,7 @@ export interface RoleStatus {
   readonly role: ModelJob
   /** The model's Fornax4j id: `qwen3-4b`. */
   readonly model: string
-  /** Fornax4j's name for it, once it has listed it: "Qwen3 4B Instruct 2507". */
+  /** Its name to show, as the service gives it: "Qwen3 4B" for those Mail names, else Fornax4j's, once it has listed it. */
   readonly title: string | null
   /** On this computer for Fornax4j to run; null when not known (no server running). */
   readonly available: boolean | null
@@ -149,8 +151,29 @@ export function useModelsStatus(
   return { status, loaded, checking, check, download }
 }
 
-/** A role's model as Settings names it: Fornax4j's name for it, else its id. */
-export const modelName = (r: Pick<RoleStatus, 'model' | 'title'>): string => r.title ?? r.model
+/** What Mail asks a model to do, as the service has it (RoleModels): a job shown is one of these, or reads a search ('understand'). */
+export type Role = 'understand' | 'summary' | 'draft' | 'embed' | 'vision'
+
+/** Each role's model, by its Fornax4j id: models.json, as the service uses it unless preferences.json says otherwise. */
+export const ROLE_MODELS: Readonly<Record<Role, string>> = MANIFEST.roles
+
+/** Each model's name as people say it ("Gemma 4 E4B", "Qwen3-VL 4B"), by its Fornax4j id: models.json. */
+const NAMES: Readonly<Record<string, string>> = MANIFEST.names
+
+/** The role whose model does [job]: an answer and what goes to Quiet are read by the one that reads a search. */
+const roleOf = (job: ModelJob): Role => (job === 'answer' || job === 'quiet' ? 'understand' : job)
+
+/** The name of the model that does [job], as Mail names it wherever it says what a model did. */
+export const jobModelName = (job: ModelJob): string => {
+  const id = ROLE_MODELS[roleOf(job)]
+  return NAMES[id] ?? id
+}
+
+/**
+ * A role's model as Settings names it: Mail's name for the models it names (Fornax4j's titles come from the model's file,
+ * "Qwen3Vl 4b Instruct"), else the name the service gave, else its id.
+ */
+export const modelName = (r: Pick<RoleStatus, 'model' | 'title'>): string => NAMES[r.model.toLowerCase()] ?? r.title ?? r.model
 
 /** A role's model's state in words, or null when not known. */
 export function roleState(r: Pick<RoleStatus, 'available' | 'loaded' | 'download'>): string | null {

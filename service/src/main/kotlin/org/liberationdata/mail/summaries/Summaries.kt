@@ -166,7 +166,7 @@ class Summaries(
     private fun view(asked: Asked, due: Boolean = false): SummaryView {
         // Before the summary is read: one kept in between would be neither there nor being written.
         val writing = synchronized(lock) { listOfNotNull(waiting, current).any { !it.ahead && it.node.id == asked.id && it.run == run } }
-        return SummaryView(asked.id, kept(asked)?.let { SummaryShown(it.node.text, it.node.modelTitle ?: it.node.model, it.node.writtenAt, it.node.covers.size, it.newer.size) }, writing, due && !writing)
+        return SummaryView(asked.id, kept(asked)?.let { SummaryShown(it.node.text, RoleModels.nameOf(it.node.model, it.node.modelTitle) ?: it.node.model, it.node.writtenAt, it.node.covers.size, it.newer.size) }, writing, due && !writing)
     }
 
     /** The one being prepared now, if it is [asked]'s, from these very messages. Call with [lock]. */

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { RestartOffer } from './fornaxRestart'
+import { RestartButton, RestartNote } from './fornaxRestart'
 import type { RestartView } from './fornaxRestart'
 import type { ModelsStatus } from './models'
 
@@ -39,16 +39,17 @@ afterEach(() => {
 })
 
 const open = async (s: ModelsStatus = old) => {
-  render(<RestartOffer status={s} onChanged={changed} fetcher={fetcher} />)
+  render(<RestartButton status={s} onChanged={changed} fetcher={fetcher} />)
   fireEvent.click(screen.getByRole('button', { name: 'Restart Fornax4j…' }))
   await settle()
 }
 
 describe('Restart Fornax4j (#752)', () => {
   it('is offered only where the one running is older than the one installed, saying so', () => {
-    const { container, rerender } = render(<RestartOffer status={old} onChanged={changed} fetcher={fetcher} />)
+    const { container, rerender } = render(<><RestartNote status={old} /><RestartButton status={old} onChanged={changed} fetcher={fetcher} /></>)
     expect(container.textContent).toContain('Fornax4j 0.4.11 is installed, but the one running is 0.4.10. Restart it to use the new one.')
-    rerender(<RestartOffer status={{ ...old, restart: false }} onChanged={changed} fetcher={fetcher} />)
+    expect(container.textContent).not.toContain('on this computer')
+    rerender(<><RestartNote status={{ ...old, restart: false }} /><RestartButton status={{ ...old, restart: false }} onChanged={changed} fetcher={fetcher} /></>)
     expect(container.textContent).toBe('')
     expect(asked).toEqual([])
   })

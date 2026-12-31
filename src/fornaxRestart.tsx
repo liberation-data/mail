@@ -42,8 +42,18 @@ async function restartView(asked: Promise<Response>): Promise<RestartView | null
 
 const going = (v: RestartView | null) => v?.state === 'stopping' || v?.state === 'starting'
 
-/** In Settings › On-device AI, where the running Fornax4j is older than the one installed: what that means, and Restart Fornax4j…. */
-export function RestartOffer({ status, onChanged, fetcher = fetch }: {
+/** In Settings › On-device AI's Fornax4j section, where the one running is older than the one installed: what that means. */
+export function RestartNote({ status }: { readonly status: ModelsStatus }) {
+  if (!status.restart || !status.installed || !status.version) return null
+  return (
+    <p className="desk-text-small desk-text-muted fornax-restart">
+      {`Fornax4j ${status.installed} is installed, but the one running is ${status.version}. Restart it to use the new one.`}
+    </p>
+  )
+}
+
+/** Restart Fornax4j…, on the Fornax4j section's title line, and the sheet it opens. */
+export function RestartButton({ status, onChanged, fetcher = fetch }: {
   readonly status: ModelsStatus
   /** Told once Fornax4j has been restarted, or checked again: the page asks for the status anew. */
   readonly onChanged: () => void
@@ -52,15 +62,10 @@ export function RestartOffer({ status, onChanged, fetcher = fetch }: {
   const [open, setOpen] = useState(false)
   if (!status.restart || !status.installed || !status.version) return null
   return (
-    <div className="models-absent fornax-restart">
-      <p className="desk-text-small desk-text-muted">
-        {`Fornax4j ${status.installed} is installed, but the one running is ${status.version}. Restart it to use the new one.`}
-      </p>
-      <div className="models-check">
-        <Button onClick={() => setOpen(true)}>Restart Fornax4j…</Button>
-      </div>
+    <>
+      <Button size="small" onClick={() => setOpen(true)}>Restart Fornax4j…</Button>
       {open && <RestartSheet fetcher={fetcher} onDone={() => { setOpen(false); onChanged() }} />}
-    </div>
+    </>
   )
 }
 

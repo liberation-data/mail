@@ -162,7 +162,7 @@ class FornaxModels(
                 RoleStatus(
                     role = role.json,
                     model = id,
-                    title = entry?.path("title")?.takeIf { it.isTextual }?.asText() ?: titles[id.lowercase()] ?: RoleModels.KNOWN_TITLES[id.lowercase()],
+                    title = RoleModels.nameOf(id, entry?.path("title")?.takeIf { it.isTextual }?.asText() ?: titles[id.lowercase()]),
                     available = available,
                     loaded = loaded,
                     bytes = RoleModels.KNOWN_BYTES[id.lowercase()],
@@ -189,7 +189,8 @@ class FornaxModels(
         val server = discovery.running() ?: return null
         val listed = runCatching { send(server, HttpRequest.newBuilder(server.url.resolve("/v1/models")).GET(), "models", Priority.INTERACTIVE, Duration.ofSeconds(10)) }.getOrNull() ?: return null
         fun titled(status: String) = listed.path("data").filter { it.path("state").path("status").asText() == status }
-            .map { m -> m.path("title").takeIf { it.isTextual }?.asText() ?: m.path("id").asText() }
+            // By the names people say (models.json's, RoleModels.nameOf), else Fornax4j's title, else the id.
+            .map { m -> m.path("id").asText().let { id -> RoleModels.nameOf(id, m.path("title").takeIf { it.isTextual }?.asText()) ?: id } }
         // GET /health's gpu: each device's calls running and parked, of every class. Asked without the token, as every
         // look at /health is: a caller its access policy doesn't let observe the server gets no gpu, and then it isn't known.
         val working = runCatching { health(server) }.getOrNull()?.path("gpu")?.takeIf { it.isObject }?.let { devices ->
@@ -233,7 +234,7 @@ class FornaxModels(
     /** Fornax4j's names for models, as GET /v1/models last gave them, by id in lower case. */
     @Volatile private var titles: Map<String, String> = emptyMap()
 
-    private fun nameOf(id: String) = ModelName(id, titles[id.lowercase()] ?: RoleModels.KNOWN_TITLES[id.lowercase()])
+    private fun nameOf(id: String) = ModelName(id, RoleModels.nameOf(id, titles[id.lowercase()]))
 
     /** GET /v1/models: every model the server can run here, by id in lower case (aliases are matched in any case). */
     private fun listModels(server: FornaxServer): Map<String, JsonNode> {

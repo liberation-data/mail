@@ -581,7 +581,7 @@ class ServerDiscoveryTest {
         installLauncher()
         write(json(v = "0.4.10"))
         health = """{"status": "ok", "gpu": {"vulkan:0": {"interactive_running": 1, "background_parked": 1, "batch_waiting": 3}}}"""
-        models = """{"data": [{"id": "gemma4-e4b-q4", "title": "Gemma 4 E4B", "state": {"status": "loaded"}}, {"id": "qwen3-8b", "state": {"status": "downloading"}}, {"id": "x", "state": {"status": "on-disk"}}]}"""
+        models = """{"data": [{"id": "gemma4-e4b-q4", "title": "gemma-4-E4B-it-Q4_K_M", "state": {"status": "loaded"}}, {"id": "qwen3-8b", "state": {"status": "downloading"}}, {"id": "x", "state": {"status": "on-disk"}}]}"""
         val d = discovery()
         val models = FornaxModels(d, log = { logs += it })
         val restart = FornaxRestart(models, d, stopWithin = Duration.ofSeconds(10), log = { logs += it })

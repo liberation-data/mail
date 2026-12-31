@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ModelsStatusView } from './modelsView'
-import { fetchModels, modelName, roleState } from './models'
+import { fetchModels, jobModelName, modelName, ROLE_MODELS, roleState } from './models'
 import type { ModelJob, ModelsStatus, RoleStatus } from './models'
 
 const role = (r: ModelJob, model: string, title: string | null, available: boolean | null, loaded = false): RoleStatus => ({ role: r, model, title, available, loaded })
@@ -13,10 +13,10 @@ const running: ModelsStatus = {
   version: '0.4.5',
   checked: 1,
   roles: [
-    role('understand', 'qwen3-4b', 'Qwen3 4B Instruct 2507', true, true),
-    role('summary', 'qwen3-4b', 'Qwen3 4B Instruct 2507', true, true),
-    role('draft', 'qwen3-4b', 'Qwen3 4B Instruct 2507', true, true),
-    role('embed', 'qwen3-embedding-0.6b', 'Qwen3 Embedding 0.6B', true),
+    role('understand', 'qwen3-4b', 'Qwen3-4B-Instruct-2507', true, true),
+    role('summary', 'qwen3-4b', 'Qwen3-4B-Instruct-2507', true, true),
+    role('draft', 'qwen3-4b', 'Qwen3-4B-Instruct-2507', true, true),
+    role('embed', 'qwen3-embedding-0.6b', 'Qwen3 Embedding 0.6b', true),
     role('vision', 'qwen3-vl-4b', null, false),
   ],
 }
@@ -28,20 +28,27 @@ const notRunning: ModelsStatus = {
 }
 
 /** The page as HTML, its text with tags dropped. */
-const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?: boolean; jobs?: readonly ModelJob[]; switches?: ReactNode } = {}) => {
-  const html = renderToStaticMarkup(<ModelsStatusView status={status} loaded={opts.loaded ?? true} checking={opts.checking ?? false} onCheck={() => {}} {...(opts.switches ? { switches: opts.switches } : {})} {...(opts.jobs ? { jobs: new Set(opts.jobs) } : {})} />)
+const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?: boolean; jobs?: readonly ModelJob[]; switches?: ReactNode; actions?: ReactNode; fornaxActions?: ReactNode } = {}) => {
+  const settings = opts.switches ? { summary: { setting: opts.switches, ...(opts.actions ? { actions: opts.actions } : {}) } } : undefined
+  const html = renderToStaticMarkup(
+    <ModelsStatusView status={status} loaded={opts.loaded ?? true} checking={opts.checking ?? false} onCheck={() => {}} {...(settings ? { settings } : {})} {...(opts.fornaxActions ? { fornaxActions: opts.fornaxActions } : {})} {...(opts.jobs ? { jobs: new Set(opts.jobs) } : {})} />,
+  )
   return { html, text: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') }
 }
 
 describe('Settings › On-device AI', () => {
-  it('names each role’s model, with its state, when Fornax4j is running', () => {
+  it('names each role’s model, with its state, when Fornax4j is running, in sections with headings (#782)', () => {
     const { text, html } = render(running)
-    expect(text).toContain('Fornax4j 0.4.5 is running on this computer. Its models do Mail’s AI here, and your mail is never sent anywhere to be read. Summaries Qwen3 4B Instruct 2507 Loaded Planned, and not used by Mail yet: Understanding searches')
-    expect(text).toContain('Understanding searches Qwen3 4B Instruct 2507 Loaded')
-    expect(text).toContain('Drafting replies Qwen3 4B Instruct 2507 Loaded')
-    expect(text).toContain('Matching by meaning Qwen3 Embedding 0.6B Ready')
-    // No title from Fornax4j: the id.
-    expect(text).toContain('Describing pictures qwen3-vl-4b Not downloaded')
+    // Where Mail's AI runs, said once on the page.
+    expect(text).toContain('Fornax4j Fornax4j 0.4.5 is running. Mail’s AI runs on this computer, and your mail isn’t sent anywhere to be read. Summaries Model Qwen3 4B Loaded Planned Mail doesn’t use these yet. Understanding searches')
+    expect(text.match(/on this computer/g)).toHaveLength(1)
+    expect([...html.matchAll(/<h3[^>]*>([^<]*)<\/h3>/g)].map(m => m[1])).toEqual(['Fornax4j', 'Summaries', 'Planned'])
+    // Named as people say them (models.json), not by Fornax4j's titles from the files.
+    expect(text).toContain('Understanding searches Qwen3 4B Loaded')
+    expect(text).toContain('Drafting replies Qwen3 4B Loaded')
+    expect(text).toContain('Matching by meaning Qwen3-Embedding 0.6B Ready')
+    expect(text).toContain('Describing pictures Qwen3-VL 4B Not downloaded')
+    expect(text).not.toContain('Instruct')
     // Nothing to download for work Mail doesn't do yet.
     expect(text).not.toContain('fornax pull')
     expect(html).not.toMatch(/models-state bad/)
@@ -52,7 +59,11 @@ describe('Settings › On-device AI', () => {
   it('once Mail uses some, says which, and how to download one of those that is missing', () => {
     const { text, html } = render(running, { jobs: ['draft', 'vision'] })
     expect(html).toMatch(/models-state bad/)
-    expect(text).toContain('Its models do Mail’s AI here, and your mail is never sent anywhere to be read. Drafting replies Qwen3 4B Instruct 2507 Loaded Describing pictures qwen3-vl-4b Not downloaded Planned, and not used by Mail yet: Understanding searches')
+    // A section for each job Mail's models do, in Settings' order, then Planned.
+    expect(text).toContain('sent anywhere to be read. Drafting replies Model Qwen3 4B Loaded Describing pictures Model Qwen3-VL 4B Not downloaded')
+    expect(text).toContain('Planned Mail doesn’t use these yet. Understanding searches')
+    // Its download in its own section.
+    expect(text).toMatch(/Describing pictures Model Qwen3-VL 4B Not downloaded To download Qwen3-VL 4B[^]*Planned/)
     expect(text).toContain('fornax pull qwen3-vl-4b')
     expect(text).toContain('Models window')
     expect(render(running, { jobs: ['draft'] }).text).not.toContain('fornax pull')
@@ -63,20 +74,20 @@ describe('Settings › On-device AI', () => {
     const at = (more: Partial<RoleStatus>, model = 'qwen3-4b') =>
       render({ ...running, roles: running.roles.map(r => (r.role === 'summary' ? { ...r, model, available: false, loaded: false, bytes: 2_497_281_120, download: null, problem: null, ...more } : r)) })
     const missing = at({})
-    expect(missing.text).toContain('Mail needs Qwen3 4B Instruct 2507, 2.3 GB to download. It is kept on this computer, for your other apps too.')
+    expect(missing.text).toContain('Mail needs Qwen3 4B, 2.3 GB to download. Fornax4j keeps it for your other apps too.')
     expect(missing.html).toContain('Download</button>')
     expect(missing.text).not.toMatch(/terminal|fornax pull|Studio/)
-    expect(at({ bytes: null }).text).toContain('Mail needs Qwen3 4B Instruct 2507. It is kept')
+    expect(at({ bytes: null }).text).toContain('Mail needs Qwen3 4B. Fornax4j keeps it')
     const begun = at({ download: { done: null, total: null } })
-    expect(begun.text).toContain('Downloading Qwen3 4B Instruct 2507…')
-    expect(begun.text).toContain('Summaries Qwen3 4B Instruct 2507 Downloading')
+    expect(begun.text).toContain('Downloading Qwen3 4B…')
+    expect(begun.text).toContain('Summaries Model Qwen3 4B Downloading')
     expect(begun.html).not.toContain('<progress')
     expect(begun.html).not.toMatch(/models-state bad/)
     const half = at({ download: { done: 1_063_256_064, total: 2_497_281_120 } })
-    expect(half.text).toContain('Downloading Qwen3 4B Instruct 2507: 1014.0 MB of 2.3 GB')
-    expect(half.html).toMatch(/<progress[^>]*aria-label="Downloading Qwen3 4B Instruct 2507"[^>]*value="1063256064"/)
+    expect(half.text).toContain('Downloading Qwen3 4B: 1014.0 MB of 2.3 GB')
+    expect(half.html).toMatch(/<progress[^>]*aria-label="Downloading Qwen3 4B"[^>]*value="1063256064"/)
     expect(half.html).toContain('Cancel</button>')
-    for (const [problem, words] of [['network', 'Check your internet connection.'], ['no-space', 'it needs 2.3 GB. Make room'], ['not-genuine', 'isn’t the file that was published'], ['failed', 'Qwen3 4B Instruct 2507 couldn’t be downloaded.']] as const) {
+    for (const [problem, words] of [['network', 'Check your internet connection.'], ['no-space', 'it needs 2.3 GB. Make room'], ['not-genuine', 'isn’t the file that was published'], ['failed', 'Qwen3 4B couldn’t be downloaded.']] as const) {
       const failed = at({ problem })
       expect(failed.text).toContain(words)
       expect(failed.html).toContain('Try again</button>')
@@ -88,10 +99,19 @@ describe('Settings › On-device AI', () => {
     }
   })
 
-  it('says when Mail started Fornax4j, and that it keeps running after Mail quits', () => {
-    expect(render({ ...running, startedByMail: true }).text).toContain(
-      'your mail is never sent anywhere to be read. Mail started it. It keeps running after you quit Mail, for your other apps too; stop it in Fornax4j Studio.',
+  it('says when Mail started Fornax4j, that it keeps running after Mail quits, and how to stop it without Studio (#782)', () => {
+    const started = render({ ...running, startedByMail: true })
+    expect(started.text).toContain(
+      'your mail isn’t sent anywhere to be read. Mail started it, and it keeps running for your other apps after you quit Mail. To stop it, use Fornax4j Studio if you have it, or run this in a terminal.',
     )
+    expect(started.text).toContain('fornax server stop')
+    expect(render(running).text).not.toContain('fornax server stop')
+  })
+
+  it('puts what acts on Fornax4j, and on a job, on its section’s title line', () => {
+    const { html } = render(running, { switches: <p>The summaries switch</p>, actions: <button>Write summaries again</button>, fornaxActions: <button>Restart</button> })
+    expect(html).toMatch(/<h3[^>]*>Fornax4j<\/h3><div class="desk-section-actions"><button>Restart<\/button>/)
+    expect(html).toMatch(/<h3[^>]*>Summaries<\/h3><div class="desk-section-actions"><button>Write summaries again<\/button>/)
   })
 
   it('starts Fornax4j when it isn’t running', () => {
@@ -102,7 +122,7 @@ describe('Settings › On-device AI', () => {
     expect(html).toContain('Start Fornax4j</button>')
     expect(text).not.toMatch(/Studio|terminal|fornax server|Check again/)
     // The models are still named, with no state.
-    expect(text).toContain('Summaries Qwen3 4B Instruct 2507')
+    expect(text).toContain('Summaries Model Qwen3 4B')
     expect(text).not.toContain('Ready')
     expect(text).not.toContain('Not downloaded')
     expect(text).not.toContain('fornax pull')
@@ -117,7 +137,7 @@ describe('Settings › On-device AI', () => {
     expect(missing.html).toContain('Check again</button>')
     expect(missing.html).not.toContain('Start Fornax4j</button>')
     const old = at('too-old', { needs: '0.4.11' })
-    expect(old.text).toContain('The Fornax4j on this computer is too old for Mail to start')
+    expect(old.text).toContain('The Fornax4j installed is too old for Mail to start')
     expect(old.text).toContain('Mail needs 0.4.11 or newer. Update Fornax4j the way you installed it.')
     expect(old.html).toContain('Check again</button>')
     // One running: both versions.
@@ -145,10 +165,17 @@ describe('Settings › On-device AI', () => {
     expect(windows.html).toContain('Check again</button>')
   })
 
+  it('offers a model several jobs share once, in the first of their sections (#782)', () => {
+    const status = { ...running, roles: running.roles.map(r => (r.model === 'qwen3-4b' ? { ...r, available: false, loaded: false } : r)) }
+    const { text } = render(status, { jobs: ['summary', 'draft'] })
+    expect(text.match(/fornax pull qwen3-4b/g)).toHaveLength(1)
+    expect(text).toMatch(/Summaries Model Qwen3 4B Not downloaded To download Qwen3 4B[^]*fornax pull qwen3-4b[^]*Drafting replies Model Qwen3 4B Not downloaded/)
+  })
+
   it('shows the switches for what the models do just above the models, whether or not Fornax4j is running (#719)', () => {
     const switches = <p>The summaries switch</p>
     for (const s of [running, notRunning]) {
-      expect(render(s, { switches }).text).toContain('The summaries switch Summaries Qwen3 4B Instruct 2507')
+      expect(render(s, { switches }).text).toContain('Summaries The summaries switch Model Qwen3 4B')
       expect(render(s).text).not.toContain('The summaries switch')
     }
     // Nothing found of the service: no switch.
@@ -175,6 +202,8 @@ describe('Settings › On-device AI', () => {
   it('says when Mail needs an update, and when its service can’t be reached', () => {
     const update = render({ ...notRunning, state: 'needs-update' })
     expect(update.text).toContain('Update Liberation Mail to use its models.')
+    // Where Mail's AI runs, said once here too (#782).
+    expect(update.text.match(/on this computer/g)).toHaveLength(1)
     // Looking again can't help: Mail itself needs the update.
     expect(update.html).not.toContain('Check again')
     const none = render(null)
@@ -213,9 +242,16 @@ describe('models', () => {
     expect(await fetchModels(false, (async () => Promise.reject(new Error('down'))) as unknown as typeof fetch)).toBeNull()
   })
 
-  it('names a model by its title, else its id, and its state in words', () => {
-    expect(modelName({ model: 'qwen3-4b', title: null })).toBe('qwen3-4b')
-    expect(modelName({ model: 'qwen3-4b', title: 'Qwen3 4B' })).toBe('Qwen3 4B')
+  it('names a model as people say it, else by its title, else its id, and its state in words', () => {
+    // models.json's names, the service's too, over Fornax4j's titles from the model's file.
+    expect(modelName({ model: 'qwen3-vl-4b', title: 'Qwen3Vl 4b Instruct' })).toBe('Qwen3-VL 4B')
+    expect(modelName({ model: 'gemma4-e4b-q4', title: 'gemma-4-E4B-it' })).toBe('Gemma 4 E4B')
+    expect(modelName({ model: 'QWEN3-4B', title: null })).toBe('Qwen3 4B')
+    expect(modelName({ model: 'qwen3-8b', title: null })).toBe('qwen3-8b')
+    expect(modelName({ model: 'qwen3-8b', title: 'Qwen3 8B' })).toBe('Qwen3 8B')
+    // The made-up mailbox names the same models, from the same list.
+    expect(jobModelName('summary')).toBe('Gemma 4 E4B')
+    expect(jobModelName('quiet')).toBe(modelName({ model: ROLE_MODELS.understand, title: null }))
     expect(roleState({ available: null, loaded: false })).toBeNull()
     expect(roleState({ available: false, loaded: false })).toBe('Not downloaded')
     expect(roleState({ available: true, loaded: false })).toBe('Ready')
