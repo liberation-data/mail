@@ -133,6 +133,7 @@ fun SendRequest.addressed(toNamed: String = "To"): Recipients {
         val entry = e.message?.substringAfter(": ")
         // Misread letters may hold a mark that doesn't show (a soft hyphen, of the byte 0xAD), which makes it no address (#776): said as misread, as it is.
         entry?.let { Headers.mailbox(it, copied = true) }?.takeIf { Misread.looksSo(it.email) }?.let { misread(which, it.email) }
+        entry?.let(Addresses::whyNot)?.let { throw SendRefusedException("$which has an address Mail can't send to, so nothing was sent: “$entry” $it") }
         throw SendRefusedException("$which has something that isn't an email address: $entry")
     }.onEach {
         // From mail stored before its letters were read right (#599), or a draft or suggestion made from it.

@@ -88,6 +88,9 @@ object Addresses {
      */
     private val HIDDEN = Regex("""[\p{Cn}\p{Co}\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\x{E0000}-\x{E0FFF}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]""")
 
+    /** Of [HIDDEN], a letter this JVM's Unicode may only be too old for, and one for private use: said, as nothing of it shows (#797). */
+    private val UNKNOWN = Regex("""[\p{Cn}\p{Co}]""")
+
     /**
      * Bidi embeddings, overrides and isolates: they reorder text as it is shown, so an address could be shown as another
      * (#776). An entry with one anywhere, name or address, isn't an address.
@@ -112,6 +115,18 @@ object Addresses {
      * would write as another (#776).
      */
     fun whole(email: String): Boolean = email.none(Char::isISOControl) && String(email.toByteArray()) == email
+
+    /**
+     * What is wrong with [entry] when it would be an address but for a character Mail doesn't know, or one for private
+     * use (#797): said after the entry. Null for any other, one with something else wrong too among them. Compose says the same (src/addresses.ts whyNot).
+     */
+    fun whyNot(entry: String): String? {
+        val email = if (REORDERS.containsMatchIn(entry)) null else Headers.mailbox(entry, copied = true)?.email?.takeIf { written(it) && valid(it.replace(UNKNOWN, "x")) }
+        val c = email?.let { UNKNOWN.find(it) }?.value?.codePointAt(0) ?: return null
+        val code = "U+%04X".format(c)
+        return if (Character.getType(c) == Character.PRIVATE_USE.toInt()) "has a private-use character ($code), which computers show differently, so Mail doesn’t send to it. Type the address without it."
+        else "has a character this version of Mail doesn’t know ($code), so it can’t send to it. A newer Mail may know it."
+    }
 
     /** The address of one entry of a field: null for none, or for one reordered as it is shown. */
     private fun addressOf(part: String): Address? =

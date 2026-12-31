@@ -34,7 +34,7 @@ import { quietStorage } from './storage'
 import { useSyncExternalStore } from 'react'
 import { answerRoute, newMessageRoute } from './compose'
 import type { ComposeMode } from './compose'
-import { refreshAccounts } from './accounts'
+import { isSignedOutOf, refreshAccounts, whenSignedOut } from './accounts'
 import { SOURCE } from './source'
 import { ME } from './data'
 import type { Message, Thread } from './data'
@@ -444,7 +444,8 @@ export function createDrafts({
    * marked so at once: its own save may wait behind one the service is slow to answer, longer than quitting does (#454).
    */
   const copy = (d: Draft) => {
-    if (!copies || d.rev <= (copyRevs.get(d.id) ?? 0)) return
+    // Not one of an account signed out of: signing out erases the account's data from disk, not only from Mail's view.
+    if (!copies || d.rev <= (copyRevs.get(d.id) ?? 0) || isSignedOutOf(d.account)) return
     if (overLimit(JSON.stringify(d))) return sized(d.id, true)
     copies.put({ ...d, modifiedAt: Math.max(d.modifiedAt, Date.now()) })
     copyRevs.set(d.id, d.rev)
@@ -781,6 +782,11 @@ export function createDrafts({
       pending.set(id, () => ({ ...kept, open: false }))
       await save(id)
     },
+    /** The account at [address] signed out of: the copies kept here of its drafts go now, not at the next start. */
+    forgetAccount(address: string) {
+      const its = (a: string | null) => a?.toLowerCase() === address.toLowerCase()
+      for (const c of copies?.list() ?? []) if (its(c.account)) uncopy(c.id)
+    },
     /** Whether a change waits to be saved. */
     get dirty(): boolean {
       return pending.size > 0
@@ -1026,3 +1032,4 @@ export const drafts = createDrafts(
     ? { backend: serviceBackend(), copies: storageCopies(), accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
     : { backend: memoryBackend() },
 )
+whenSignedOut(address => drafts.forgetAccount(address))

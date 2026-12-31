@@ -854,6 +854,23 @@ ipcMain.handle('mail:start-microsoft-sign-in', async (event, again) => {
 ipcMain.on('mail:accounts-changed', event => {
   if (fromPage(event)) void readAccounts();
 });
+// An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. What the page
+// dropped from its storage is written now, not when Chromium next gets to it, and Chromium's cache goes, which keeps the
+// pictures of mail shown with its pictures loaded, with the cookies those set (Mail's own page keeps none). Chromium's
+// LevelDB still holds a removed value's bytes until it next compacts (some MB of later writes); neither Electron nor
+// Chromium offers a way to compact it, or to drop one origin's removed values from the disk, short of clearing the whole
+// session's storage.
+ipcMain.on('mail:signed-out', event => {
+  if (!fromPage(event)) return;
+  const ses = session.defaultSession;
+  try {
+    ses.flushStorageData();
+  } catch {
+    // Written when Chromium next gets to it.
+  }
+  void ses.clearCache().catch(() => {});
+  void ses.clearStorageData({ storages: ['cookies'] }).catch(() => {});
+});
 ipcMain.handle('mail:service', event => {
   if (!fromPage(event)) return null;
   return { port: service.url ? Number(new URL(service.url).port) : null, reused: !service.owned && !!service.url, syncing: service.owned ? service.sync : null };

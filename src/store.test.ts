@@ -403,7 +403,7 @@ describe('saving changes to Gmail', () => {
       { ...quiet, id: 'mix-drafts', mailbox: 'drafts', quiet: undefined, conversation: 'mix' },
     ])
     const sent = sink()
-    store.backToInbox(['mix-archived', 'mix-sent', 'mix-drafts'])
+    store.backToInbox(store.rowThreadsThat(store.asConversations(store.allThreads())[0]!, store.canBackIn))
     await settle()
     expect(sent).toEqual([{ ids: ['mix-archived'], change: { mailbox: 'inbox', quiet: 'none' } }])
     expect(get('mix-sent').mailbox).toBe('sent')
