@@ -52,7 +52,9 @@ class AddressCasesTest {
             assertEquals(why, Addresses.whyNot(entry), entry)
         }
         // The last is 255 long, one too many, though 254 with a plain letter for its astral character.
-        for (entry in listOf("ada", "ad\u200ba@example.org", "ada\uE000", "a\u200bd\uE000a@example.org", "Ada \u2067 <a\uE000da@example.org>", "ada@example.org", "a".repeat(241) + "\uDBFF\uDFFD@example.org")) assertEquals(null, Addresses.whyNot(entry), entry)
+        for (entry in listOf("ada", "ad\u200ba@example.org", "ada\uE000", "a\u200bd\uE000a@example.org", "Ada \u2067 <a\uE000da@example.org>", "ada@example.org", "a".repeat(241) + "\uDBFF\uDFFD@example.org",
+            // A joiner in a domain of plain letters, before the @, or beside something else that is wrong (#798).
+            "ada@exam\u200Cple.org", "ad\u200Da@example.org", "a\u200Bda@\u0646\u0627\u0645\u0647\u200C\u0627\u06CC.example", "ada@exam\u200Cple.\u0646\u0627\u0645\u0647\u200C\u0627\u06CC.example")) assertEquals(null, Addresses.whyNot(entry), entry)
     }
 
     @Test
