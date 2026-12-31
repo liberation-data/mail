@@ -126,6 +126,24 @@ describe('Restart Fornax4j (#752)', () => {
     expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
   })
 
+  it('without Try again the keyboard still has a way on: focus stays in the sheet, and Return is Close (#793)', async () => {
+    then = [{ ...base, state: 'failed', failed: 'old-again' }]
+    await open()
+    const restart = screen.getByRole('button', { name: 'Restart' })
+    restart.focus()
+    fireEvent.click(restart)
+    await settle()
+    expect(screen.getByText('Fornax4j wasn’t restarted')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Try again|Retry/ })).toBeNull()
+    // The Restart pressed is gone and nothing took its place in the row: the keyboard is in the sheet, not on nothing.
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
+    expect(screen.getByRole('button', { name: 'Close' }).dataset.intent).toBe('default')
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' })
+    await settle()
+    expect(screen.queryByText('Fornax4j wasn’t restarted')).toBeNull()
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
   it('never kills a server too old to be asked to stop: says how to, by its process, and checks again', async () => {
     then = [{ ...base, state: 'stop-yourself', pid: 4242, process: 'java' }]
     await open()
