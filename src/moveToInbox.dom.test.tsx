@@ -10,6 +10,7 @@ import { replaceThreads, threadById } from './store'
  * Move to Inbox (#803): Message › Move to Inbox and a row's right-click menu offer it wherever the service can put the
  * conversation in the Inbox: from Quiet, the Archive and the Trash (Gmail adds INBOX; IMAP and Microsoft move it to
  * the Inbox folder). Not from Sent or Drafts, which IMAP and Microsoft leave where they are, nor from the Inbox itself.
+ * Archive and Move to Trash go by the same rule (#806): offered where they can take any of a row's threads, moving those.
  */
 
 const message = (id: string): Message => ({ id: `${id}:1`, from: 'tess', to: ['me'], at: '2026-12-14T02:00:00.000Z', body: `About the ${id} picnic.` })
@@ -32,6 +33,10 @@ const MAIL = [
   // The same, but with the sent thread newest, as on IMAP a reply sent last is: the row is in Sent, an older thread archived.
   thread('lateArchived', { mailbox: 'archive', flagged: true, conversation: 'late' }),
   thread('lateSent', { mailbox: 'sent', flagged: true, conversation: 'late', messages: [{ ...message('lateSent'), at: '2026-12-16T02:00:00.000Z' }] }),
+  // In three places, its newest archived.
+  thread('partInbox', { flagged: true, conversation: 'part' }),
+  thread('partSent', { mailbox: 'sent', flagged: true, conversation: 'part' }),
+  thread('partArchived', { mailbox: 'archive', flagged: true, conversation: 'part', messages: [{ ...message('partArchived'), at: '2026-12-17T02:00:00.000Z' }] }),
 ]
 const PLACES: Record<string, RegExp> = { archivedQuiet: /^Archive/, trashedQuiet: /^Trash/, inbox: /^Inbox/, quiet: /^Quiet/, archive: /^Archive/, trash: /^Trash/, sent: /^Sent/, drafts: /^Drafts/ }
 
@@ -137,6 +142,42 @@ describe('Move to Inbox, by mailbox (#803)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     expect(threadById('mixArchived')).toMatchObject({ mailbox: 'archive', quiet: 'newsletter' })
     expect(threadById('mixSent')!.mailbox).toBe('sent')
+  })
+
+  it('Archive takes only what is in the Inbox, Quiet or the Trash, and isn’t offered for a sent one or a draft (#806)', () => {
+    mailbox(/^Sent/)
+    fireEvent.contextMenu(option('sent'))
+    expect(screen.queryByRole('menuitem', { name: /^Archive/ })).toBeNull()
+    expect(screen.getAllByRole('menuitem', { name: /^Move to Trash/ })).toHaveLength(1)
+    closeMenu()
+    fireEvent.click(option('sent'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Message' }))
+    expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: /^Archive/ }).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Message' }))
+    mailbox(/^Flagged/)
+    // Its newest thread is archived, another is in the Inbox.
+    fireEvent.contextMenu(option('part'))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Archive/ }))
+    expect([threadById('partInbox')!.mailbox, threadById('partSent')!.mailbox, threadById('partArchived')!.mailbox]).toEqual(['archive', 'sent', 'archive'])
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(threadById('partInbox')!.mailbox).toBe('inbox')
+  })
+
+  it('Move to Trash takes the whole row, its sent mail too, and Undo puts each back where it was (#806)', () => {
+    mailbox(/^Flagged/)
+    const ids = ['partInbox', 'partSent', 'partArchived']
+    fireEvent.contextMenu(option('part'))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Move to Trash/ }))
+    expect(ids.map(id => threadById(id)!.mailbox)).toEqual(['trash', 'trash', 'trash'])
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(ids.map(id => threadById(id)!.mailbox)).toEqual(['inbox', 'sent', 'archive'])
+  })
+
+  it('in the Trash, a row’s menu has Archive and Move to Inbox, and no Move to Trash', () => {
+    mailbox(/^Trash/)
+    fireEvent.contextMenu(option('trash'))
+    expect(screen.getAllByRole('menuitem').map(e => e.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/^Archive/), expect.stringMatching(/^Move to Inbox/)]))
+    expect(screen.queryByRole('menuitem', { name: /^Move to Trash/ })).toBeNull()
   })
 
   it('a row whose newest thread is a sent one still offers Move to Inbox for the archived rest, and moves only that', () => {
