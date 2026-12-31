@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createOutbox, originalRoute, reopen, setComposeOpener, storedMessages, takenBack, tellCameBack, watchCameBack } from './outbox'
+import { accountOfMessage, createOutbox, needsFrom, originalRoute, reopen, setComposeOpener, storedMessages, takenBack, tellCameBack, watchCameBack } from './outbox'
 import { createDrafts, memoryBackend } from './drafts'
 import type { Draft } from './drafts'
 import type { OutboxEvent } from './outbox'
@@ -479,16 +479,70 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
       expect([...disk.held.keys()].sort()).toEqual(['mail.outbox:bob-000000000001', 'mail.outbox:bob-000000000002'])
     })
 
-    it('one that names no account, and answers none, is dropped too: it would go from whichever account is first now', async () => {
+    /** A new invitation naming [account], or none: the service would send one naming none from whichever account is first. */
+    const inviting = (sendId: string, account?: string) => {
+      const { invite: _, ...plain } = answer(sendId).message
+      return { ...answer(sendId), message: { ...plain, event: { summary: 'Planning' } as never, ...(account ? { account } : {}) }, route: 'invite' }
+    }
+    /** A cancellation of an event [account] organised, naming no account: the service sends it from the event's own. */
+    const cancelling = (sendId: string, account: string) => {
+      const { invite: _, ...plain } = answer(sendId).message
+      return { ...answer(sendId), message: { ...plain, cancel: { event: `gmail:${account}:o:0123456789abcdef0123456789abcdef`, sequence: 0 } } }
+    }
+
+    it('a new invitation that names no account stays, kept, and waits for Edit, never sent from a guessed account', async () => {
       const disk = storage()
-      const before = start(disk).box
-      before.add(answer('none-000000000001'))
+      start(disk).box.add(inviting('none-000000000001'))
       vi.clearAllTimers()
       const { box, sent } = restart(disk, [BOB])
       await vi.advanceTimersByTimeAsync(0)
+      expect(box.items).toHaveLength(1)
+      expect(box.items[0]!.state).toEqual({ k: 'failed', uncertain: false, error: 'Mail can’t tell which account it goes from. Choose Edit to send it from there.' })
+      expect(needsFrom(box.items[0]!)).toBe(true)
+      expect(disk.held.size).toBe(1)
+      box.retry('none-000000000001')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sent).toEqual([])
+      expect(box.items[0]!.state.k).toBe('failed')
+    })
+
+    it('one whose account can’t be told otherwise stays, as the service sends it from no account but its own', async () => {
+      const disk = storage()
+      start(disk).box.add(answer('none-000000000002'))
+      vi.clearAllTimers()
+      const { box } = restart(disk, [BOB])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(box.items).toHaveLength(1)
+      expect(needsFrom(box.items[0]!)).toBe(false)
+      expect(disk.held.size).toBe(1)
+    })
+
+    it('a cancellation naming no account is of the account that organised its event, at sign-out and at the next start', async () => {
+      expect(accountOfMessage(cancelling('c', 'Ada@example.org').message)).toBe(ADA)
+      const disk = storage()
+      const before = start(disk).box
+      before.add(cancelling('ada-000000000003', ADA))
+      before.add(cancelling('bob-000000000003', BOB))
+      vi.clearAllTimers()
+      const { box } = restart(disk, [BOB])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(box.items.map(i => i.message.sendId)).toEqual(['bob-000000000003'])
+      box.forgetAccount(BOB)
+      expect(disk.held.size).toBe(0)
+    })
+
+    it('is dropped once the service answers, when it didn’t as Mail started', async () => {
+      const disk = storage()
+      start(disk).box.add(named('ada-000000000001', ADA))
+      vi.clearAllTimers()
+      const answers: (readonly string[] | null)[] = [null, null, [BOB]]
+      const box = createOutbox({ send: async () => ({ sent: true, id: 'gm1' }), kept: storedMessages(() => disk), accounts: async () => (answers.length ? answers.shift()! : [BOB]) })
+      box.restore()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(box.items).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(10_000)
       expect(box.items).toEqual([])
       expect(disk.held.size).toBe(0)
-      expect(sent).toEqual([])
     })
 
     it('stays while it isn’t known which accounts are signed in, as drafts’ copies do', async () => {

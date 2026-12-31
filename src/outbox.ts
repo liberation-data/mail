@@ -84,6 +84,9 @@ type Send = (message: Outgoing) => Promise<SendResult>
 /** How late the Undo timer may fire before the log says so: a hidden window's timers are slowed to about once a second. */
 export const LATE_MS = 3000
 
+/** How long after the service didn't answer the restore asks again which accounts are signed in. */
+const ACCOUNTS_AGAIN_MS = 2000
+
 /** How long a send may take before the log says it is still going, once. */
 export const SLOW_SEND_MS = 30_000
 
@@ -130,15 +133,26 @@ function isKept(v: unknown, sendId: string): v is Kept {
 }
 
 /**
- * The address a message goes from, lowercased, as far as the page can tell: the one it names, else, for an answer to an
- * invitation, the account the invitation is in (its id begins with the account's); null when it can't tell (the service
- * then sends it from the first account).
+ * The address a message goes from, lowercased, as the service chooses it: for a change or cancellation, the account that
+ * organised the event (its id begins with the account's, whatever the message names); for an answer to an invitation, the
+ * account the invitation is in (the same); else the one it names. Null when it can't tell: only a new invitation naming
+ * none ([needsFrom]), which the service would send from whichever account is first.
  */
-export function accountOfMessage(message: Pick<Outgoing, 'account' | 'invite'>): string | null {
-  if (message.account) return message.account.toLowerCase()
-  const answered = message.invite?.message && /^(?:gmail|imap|microsoft):([^:]+):[mtl]:/.exec(message.invite.message)
-  return answered ? answered[1]!.toLowerCase() : null
+export function accountOfMessage(message: Pick<Outgoing, 'account' | 'invite' | 'change' | 'cancel'>): string | null {
+  const id = (message.change ?? message.cancel)?.event ?? message.invite?.message
+  const its = id && /^(?:gmail|imap|microsoft):([^:]+):[mtlo]:/.exec(id)
+  if (its) return its[1]!.toLowerCase()
+  return message.account ? message.account.toLowerCase() : null
 }
+
+/**
+ * A new invitation that names no account to go from (no account could send when it was made, or Mail made it before it
+ * named one): sent again as it is, it would go from whichever account is first. It waits for Edit, where From is chosen.
+ */
+export const needsFrom = (item: Pick<Queued, 'message'>): boolean => Boolean(item.message.event && !item.message.change && !item.message.account)
+
+/** What the Outbox says of a message [needsFrom]. */
+export const NEEDS_FROM = 'Mail can’t tell which account it goes from. Choose Edit to send it from there.'
 
 /** Kept in the page's localStorage, as drafts the service hasn't taken are (drafts.ts, storageCopies). */
 export function storedMessages(storage: () => Storage | undefined = () => globalThis.localStorage): KeptMessages {
@@ -329,30 +343,32 @@ export function createOutbox({
         const uncertain = item.tries > 0 && item.maybe === true
         say(sendId, `back from before Mail stopped, ${uncertain ? 'may have been sent' : 'not sent'}; it waits for Send again or Edit`)
         const error = why ?? (uncertain ? "Mail stopped before it could tell. Look in Sent; Send again won't send it twice." : 'Mail stopped before it went. Send again to send it.')
-        const back: Queued = { ...item, anyway: false, toldAt: now(), state: { k: 'failed', error, uncertain } }
+        const back: Queued = { ...item, anyway: false, toldAt: now(), state: { k: 'failed', error: needsFrom(item) ? NEEDS_FROM : error, uncertain } }
         set([...items, back])
         restored.push(sendId)
         watchers.forEach(w => w({ kind: 'failed', item: back, restored: why === undefined ? 'stopped' : 'failed' }))
       }
       if (!restored.length) return
       // Signing out erases the account's data from disk, not only from Mail's view: Mail may have stopped after the
-      // sign-out and before the page dropped what it kept of the account. One whose account can't be told would go from
-      // whichever account is first now, maybe not its own, so it goes too.
-      void Promise.resolve()
-        .then(() => accounts?.())
-        .then(signedIn => {
-          if (!signedIn) return
-          const now = new Set(signedIn.map(a => a.toLowerCase()))
-          for (const sendId of restored) {
-            const i = find(sendId)
-            if (!i || i.state.k !== 'failed') continue
-            const from = accountOfMessage(i.message)
-            if (from && now.has(from)) continue
-            say(sendId, from ? 'dropped: its account is signed out of' : 'dropped: it names no account, and its own may be signed out of')
-            remove(sendId)
-          }
-        })
-        .catch(() => {})
+      // sign-out and before the page dropped what it kept of the account. Asked until the service answers, as it may be
+      // starting still. One whose account can't be told isn't dropped: it waits for Edit ([needsFrom]).
+      const check = () =>
+        void Promise.resolve()
+          .then(() => accounts?.())
+          .catch(() => null)
+          .then(signedIn => {
+            if (signedIn === undefined) return
+            const left = restored.filter(sendId => find(sendId)?.state.k === 'failed')
+            if (!signedIn) return void (left.length && setTimeout(check, ACCOUNTS_AGAIN_MS))
+            const now = new Set(signedIn.map(a => a.toLowerCase()))
+            for (const sendId of left) {
+              const from = accountOfMessage(find(sendId)!.message)
+              if (!from || now.has(from)) continue
+              say(sendId, 'dropped: its account is signed out of')
+              remove(sendId)
+            }
+          })
+      check()
     },
     /** Whether a message is kept should Mail stop now: a draft of [drafts], or kept as one that is none. */
     isSafe: (item: Queued, isDraft: (id: string) => boolean): boolean => (item.message.draft ? isDraft(item.message.draft) : safe.has(item.message.sendId)),
@@ -377,7 +393,7 @@ export function createOutbox({
     /** A message that wasn't sent, tried again now; one that may have gone, only as its words say (`anyway`). */
     retry(sendId: string) {
       const item = find(sendId)
-      if (item?.state.k !== 'failed') return
+      if (item?.state.k !== 'failed' || needsFrom(item)) return
       const anyway = item.state.looked === true
       if (anyway && now() - (item.toldAt ?? 0) < UNREAD_MS) return
       update(sendId, i => ({ ...i, anyway }))
