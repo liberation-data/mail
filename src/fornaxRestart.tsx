@@ -145,7 +145,9 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
         actions={
           <Fragment key="ask">
             <Button onClick={once(onDone)}>Cancel</Button>
-            <Button intent="default" onClick={once(restart)}>Restart</Button>
+            {/* Work would be lost (or Fornax4j doesn't say there is none): Restart can't be taken back, so it isn't the default
+                (HIG §6), Return doesn't press it, and focus starts on Cancel. Known idle, it is the default. */}
+            <Button intent={idle(view) ? 'default' : 'destructive'} onClick={once(restart)}>Restart</Button>
           </Fragment>
         }
       >
@@ -217,16 +219,19 @@ function Activity({ view }: { readonly view: RestartView }) {
   const { loaded, downloading, working } = view
   // Spec gap (#752): Fornax4j says neither which apps use it nor whose work is whose, so this can't name them, nor wait
   // for their work: only what is loaded, downloading and how many requests run.
-  const idle = working === 0 && downloading.length === 0
   return (
     <ul className="fornax-restart-activity">
       {loaded.length > 0 && <li>{`Loaded now: ${list(loaded)}.`}</li>}
       {downloading.length > 0 && <li>{`Downloading now: ${list(downloading)}. The download stops, and has to be started again.`}</li>}
       {working !== null && working > 0 && <li>{`Working on ${working === 1 ? 'a request' : `${working} requests`} now. ${working === 1 ? 'It stops' : 'They stop'}, and the apps that asked may need to ask again.`}</li>}
-      {idle && <li>Fornax4j isn’t working on anything now.</li>}
+      {idle(view) && <li>Fornax4j isn’t working on anything now.</li>}
+      {working === null && <li>Fornax4j doesn’t say what it’s working on now. Anything it’s working on stops.</li>}
     </ul>
   )
 }
+
+/** Known to be working on nothing: no download, and no request under way (a count Fornax4j gives). */
+const idle = ({ working, downloading }: RestartView) => working === 0 && downloading.length === 0
 
 const list = (names: readonly string[]) => names.join(', ')
 

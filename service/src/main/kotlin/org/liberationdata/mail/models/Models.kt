@@ -113,6 +113,17 @@ data class ModelsStatus(
      */
     val restart: Boolean = false,
 ) {
+    /** How `mail-service models` says it, on its first line: with a later one installed, to restart, as Settings says (#752). */
+    fun said(): String {
+        val newer = if (restart && installed != null) ": $installed is installed, so restart Fornax4j to use it" else ""
+        return when (state) {
+            RUNNING -> "Fornax4j ${version ?: ""} is running on this computer$newer"
+            NEEDS_UPDATE -> "Mail needs an update for this Fornax4j"
+            else -> if (version != null) "Fornax4j $version is running on this computer, and Mail needs $needs or newer$newer"
+                else "No Fornax4j running on this computer: Mail starts it as it opens, or run fornax server"
+        }
+    }
+
     companion object {
         const val RUNNING = "running"
         const val NOT_RUNNING = "not-running"

@@ -54,7 +54,7 @@ describe('Restart Fornax4j (#752)', () => {
     expect(asked).toEqual([])
   })
 
-  it('asks first, saying what stops and for how long, with Restart the default and Cancel beside it', async () => {
+  it('asks first, saying what stops and for how long, with Cancel beside Restart', async () => {
     await open()
     expect(screen.getByText('Restart Fornax4j?')).toBeTruthy()
     const text = document.body.textContent ?? ''
@@ -123,13 +123,33 @@ describe('Restart Fornax4j (#752)', () => {
     expect(asked.filter(a => a === 'POST /api/models/check')).toHaveLength(2)
   })
 
-  it('by keyboard: Escape is Cancel, Return is Restart, and focus stays in the sheet as its buttons change', async () => {
+  it('with work that would stop, Restart isn’t the default: focus starts on Cancel, and Return stops nothing', async () => {
+    for (const busy of [{ working: 2 }, { working: 0, downloading: ['Qwen3 8B'] }, { working: null }]) {
+      view = { ...base, ...busy }
+      await open()
+      const restart = screen.getByRole('button', { name: 'Restart' })
+      expect(restart.dataset.intent).toBe('destructive')
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+      // Why it isn't: the work is said, or that Fornax4j doesn't say.
+      expect(document.body.textContent).toMatch(busy.working === null ? /doesn’t say what it’s working on now/ : /Working on 2 requests|Downloading now: Qwen3 8B/)
+      fireEvent.keyDown(screen.getByText(/Fornax4j 0.4.10 stops/), { key: 'Enter' })
+      await settle()
+      expect(asked.some(a => a.startsWith('POST'))).toBe(false)
+      expect(screen.getByText('Restart Fornax4j?')).toBeTruthy()
+      cleanup()
+    }
+  })
+
+  it('by keyboard: Escape is Cancel, Return is Restart when it’s idle, and focus stays in the sheet as its buttons change', async () => {
+    view = { ...base, working: 0 }
     await open()
+    expect(screen.getByRole('button', { name: 'Restart' }).dataset.intent).toBe('default')
+    expect(document.body.textContent).toContain('Fornax4j isn’t working on anything now.')
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     await settle()
     expect(screen.queryByText('Restart Fornax4j?')).toBeNull()
     expect(asked.some(a => a.startsWith('POST'))).toBe(false)
-    then = [{ ...base, state: 'stopping' }, { ...base, state: 'restarted' }]
+    then = [{ ...base, working: 0, state: 'stopping' }, { ...base, working: 0, state: 'restarted' }]
     fireEvent.click(screen.getByRole('button', { name: 'Restart Fornax4j…' }))
     await settle()
     // Return anywhere in the sheet but on another button: its default, Restart.

@@ -338,12 +338,7 @@ fun main(args: Array<String>) {
         "models" -> {
             val models = models(Preferences(dataDir.resolve("preferences.json")))
             val status = models.status(check = true)
-            say(when (status.state) {
-                ModelsStatus.RUNNING -> "Fornax4j ${status.version ?: ""} is running on this computer"
-                ModelsStatus.NEEDS_UPDATE -> "Mail needs an update for this Fornax4j"
-                else -> if (status.version != null) "Fornax4j ${status.version} is running on this computer, and Mail needs ${status.needs} or newer${if (status.restart) ": ${status.installed} is installed, so restart Fornax4j to use it" else ""}"
-                    else "No Fornax4j running on this computer: Mail starts it as it opens, or run fornax server"
-            })
+            say(status.said())
             status.roles.forEach { r ->
                 say("  ${r.role}: ${r.title ?: r.model} (${r.model})${when (r.available) { true -> if (r.loaded) ", loaded" else ", on this computer"; false -> ", not downloaded: fornax pull ${r.model}"; null -> "" }}")
             }
