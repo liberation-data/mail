@@ -8,7 +8,8 @@ import type { Message, Thread } from './data'
 import { Drawn } from './drawn'
 import { Icon } from './icons'
 import { MessageInvite } from './inviteBanner'
-import { heedGestures, keepPlace, settlePlace } from './readingPlace'
+import { showWords } from './citedWords'
+import { edgeOf, heedGestures, keepPlace, settlePlace } from './readingPlace'
 import { passKeys, SANDBOX, setMailTextScale, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
 import { letFilesFall } from './sendFiles'
@@ -459,6 +460,34 @@ export function Reader({
   }, { enabled: () => backTarget() !== null })
   useCommand(Commands.collapseAll, () => setOpen(new Set(thread ? [thread.messages.at(-1)!.id] : [])), { enabled: Boolean(thread && thread.messages.length > 1) })
 
+  // The words a sentence of the summary rests on (#736): their message is opened, and they are marked in it until others
+  // are shown, it is folded, or another conversation is. Each press is a new one, though its words are the same.
+  const [cited, setCited] = useState<{ readonly thread: string; readonly message: string; readonly words: string } | null>(null)
+  const [citedNote, setCitedNote] = useState('')
+  const citedIn = cited && thread?.id === cited.thread && open.has(cited.message) ? cited : null
+  useEffect(() => {
+    if (!citedIn) return
+    const item = [...(list.current?.children ?? [])].find(e => (e as HTMLElement).dataset.message === citedIn.message) as HTMLElement | undefined
+    if (!item) return
+    return showWords(item, citedIn.words, { pane: () => scrollerOf(list.current), edge: edgeOf }, found => {
+      const m = thread!.messages.find(m => m.id === citedIn.message)!
+      setCitedNote(`${found ? 'Shown in' : 'Mail couldn’t find the words in'} the message from ${m.fromName ?? person(m.from).name}, ${fullDate(m.at)}`)
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [citedIn])
+  // Folded, or another conversation: opened again later, it doesn't scroll to them by itself.
+  useEffect(() => {
+    if (cited && !citedIn) {
+      setCited(null)
+      setCitedNote('')
+    }
+  }, [cited, citedIn])
+  const showCite = (message: string, words: string) => {
+    setOpen(prev => (prev.has(message) ? prev : new Set([...prev, message])))
+    setCitedNote('')
+    setCited({ thread: thread!.id, message, words })
+  }
+
   if (!thread) return <ReaderEmpty waiting={waiting} />
 
   const people = [...new Set(thread.messages.flatMap(m => [m.from, ...m.to]))].filter(id => id !== ME)
@@ -502,7 +531,8 @@ export function Reader({
           {thread.messages.length > 1 && <span className="reader-count"> · {thread.messages.length} messages</span>}
         </p>
       </header>
-      <Drawn failed="Mail can’t show this conversation’s summary." of={thread.messages}><ConversationSummary thread={thread} account={account} leaving={leaving} /></Drawn>
+      <Drawn failed="Mail can’t show this conversation’s summary." of={thread.messages}><ConversationSummary thread={thread} account={account} leaving={leaving} onCite={showCite} /></Drawn>
+      <span className="visually-hidden" role="status">{citedNote}</span>
       <ol className="messages" ref={list}>
         {inReadingOrder(thread.messages, newest).map(m => {
           const isOpen = open.has(m.id)

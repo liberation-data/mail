@@ -116,6 +116,8 @@ interface Native {
   /** Opens Microsoft's sign-in page in the browser; [again], an account's address, to sign in to it again. */
   readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
   readonly accountsChanged?: () => void
+  /** An account was signed out of, and the page has dropped what it kept of it: the desktop app writes that and drops its cache. */
+  readonly signedOut?: () => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
 
@@ -126,9 +128,27 @@ const keyringListeners = new Set<() => void>()
 const set = (next: AccountsJson) => {
   const opens = known !== null && keyringOpen(next) && !keyringOpen(known)
   known = next
+  for (const a of next.accounts) if (hasSignIn(a)) signedOutOf.delete(a.email.toLowerCase())
   heldWith ??= aliasesIn(next)
   listeners.forEach(l => l())
   if (opens) keyringListeners.forEach(l => l())
+}
+
+/** The addresses of the accounts signed out of from this page, lowercased, until one is signed in to again. */
+const signedOutOf = new Set<string>()
+const signOutListeners = new Set<(address: string) => void>()
+
+/**
+ * Whether [address] is an account signed out of since the page started, and not signed in to again: nothing of it is
+ * kept in the page's storage (a draft's copy, a message of the Outbox), as signing out erases the account's data from
+ * disk, not only from Mail's view.
+ */
+export const isSignedOutOf = (address: string | null | undefined): boolean => !!address && signedOutOf.has(address.toLowerCase())
+
+/** Told the address of each account signed out of, once it is: to drop what is kept of it in the page's storage at once. */
+export function whenSignedOut(listener: (address: string) => void): () => void {
+  signOutListeners.add(listener)
+  return () => void signOutListeners.delete(listener)
 }
 
 /** The accounts as last known: null until the service has answered. */
@@ -476,6 +496,17 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
   forgetWhereLeft(id)
   forgetFold(id)
+  // What the page keeps of it in its own storage goes now, and none is kept again ([isSignedOutOf]).
+  const address = id.slice(id.indexOf(':') + 1).toLowerCase()
+  signedOutOf.add(address)
+  for (const l of signOutListeners) {
+    try {
+      l(address)
+    } catch {
+      // Storage refused: what is left is dropped at the next start, as its account is gone.
+    }
+  }
+  native()?.signedOut?.()
   forgetSavedPeople()
   dropPhotos()
   await changed(fetcher)

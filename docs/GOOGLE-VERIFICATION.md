@@ -295,8 +295,8 @@ Paste where the verification form asks how the app stores, transmits and protect
 >   the same computer; Mail finds it through the file Fornax4j writes for this user and talks to it
 >   only on the loopback address (`127.0.0.1`), never through a proxy, after it has proved it holds that file's token.
 >   For a conversation of at least three messages and 400 words of their own (not in Quiet, Spam or Trash), when the
->   user opens it, or before that when it is from the last 90 days, Mail sends that model, for each message: the sender's name (or address, or "you"), its date, and its own words
->   (what it quotes from earlier messages in the conversation, and its signature, are left out). The summary is kept on the computer with the mail, named with the model that wrote
+>   user opens it, or before that when it is from the last 90 days, Mail sends that model, for each message: the sender's name (or address, or "you"), whom it was sent to (the same way), its date, and its own words
+>   (what it quotes from earlier messages in the conversation, and its signature, are left out), and the names the user's mail calls the user by. The summary is kept on the computer with the mail, each sentence with the words of the emails it rests on, and for a long conversation the words picked from its emails, named with the model that wrote
 >   it, and deleted when the feature is turned off or the account is signed out. Nothing is sent to a cloud model: Mail
 >   has no cloud model and no setting for one. Mail uses the model as it is, to answer the user; it trains nothing.
 >   Downloading the model (from Settings › On-device AI) is done by Fornax4j and sends nothing of the user's mail.

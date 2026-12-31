@@ -36,6 +36,9 @@ const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?
   return { html, text: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') }
 }
 
+/** The words of the first code block, as copied: its highlighting's tags left out. */
+const code = (html: string): string | undefined => html.match(/<code[^>]*>(.*?)<\/code>/s)?.[1]?.replace(/<[^>]+>/g, '')
+
 describe('Settings › On-device AI', () => {
   it('names each role’s model, with its state, when Fornax4j is running, in sections with headings (#782)', () => {
     const { text, html } = render(running)
@@ -161,8 +164,19 @@ describe('Settings › On-device AI', () => {
     expect(waiting.html).toContain('Start Fornax4j</button>')
     const windows = at('not-here')
     expect(windows.text).toContain('Mail can’t start it on Windows yet.')
-    expect(windows.text).toContain('fornax server')
+    expect(code(windows.html)).toBe('fornax server')
     expect(windows.html).toContain('Check again</button>')
+  })
+
+  it('says where Fornax4j’s fornax command is, that Mail can’t start that one yet, and to start it by that path (#805)', () => {
+    const { text, html } = render({ ...notRunning, stuck: 'all-users', launcher: '/usr/local/bin/fornax' })
+    expect(text).toContain('Fornax4j isn’t running')
+    expect(text).toContain('Fornax4j’s fornax command is at /usr/local/bin/fornax, but Mail can’t start that one yet. Start it in a terminal, and Mail finds it by itself:')
+    // By the launcher's own path, as fornax-api never looks on PATH.
+    expect(code(html)).toBe('/usr/local/bin/fornax server')
+    expect(text).not.toMatch(/isn’t installed|fornax4j\.org|starts it by itself|all users/)
+    expect(html).toContain('Check again</button>')
+    expect(html).not.toContain('Start Fornax4j</button>')
   })
 
   it('offers a model several jobs share once, in the first of their sections (#782)', () => {

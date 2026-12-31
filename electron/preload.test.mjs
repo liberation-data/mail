@@ -190,3 +190,9 @@ describe('preload: after a page that died', () => {
     expect(invoked).toEqual([['mail:lost-outbox']])
   })
 })
+
+it('the preload says an account was signed out of, so the app writes what the page dropped and drops its cache', () => {
+  const { native, sent } = load()
+  native.signedOut()
+  expect(sent).toEqual([['mail:signed-out']])
+})

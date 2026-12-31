@@ -102,6 +102,114 @@ class ReaderTest {
         assertEquals(listOf("Alex Blake", "Alex"), sentOnly.names, "no account name: the one most used on sent mail says whose first name it is")
     }
 
+    /** The names learned when the main address goes out under [main], and the other one under [other]. */
+    private fun learnAs(main: String?, other: String? = null) = Reader.learn(store, setOf(alex), mine) { if (it == "alex@example.org") main else other }.names
+
+    /** Mail as a team's address has it: two colleagues write from it and are greeted in it, one under the team's name. */
+    private fun teamMail(address: String, team: String) {
+        repeat(3) { put("Sam at Acme <$address>", "client@example.org", "Hello,\n\nIt is fixed.\n\nThanks,\nSam", labels = listOf("SENT")) }
+        repeat(2) { put("$team <$address>", "client@example.org", "Hello,\n\nIt is sent.\n\nThanks,\nKim", labels = listOf("SENT")) }
+        repeat(2) { put(address, "client@example.org", "Hello,\n\nIt is here.\n\nThanks,\nJules", labels = listOf("SENT")) }
+        repeat(2) { put("Client <client@example.org>", address, "Hi Robin,\n\nIt is broken again.") }
+    }
+
+    @Test
+    fun `an account named for a company or a team has its whole name alone, and no colleague's (#792)`() {
+        teamMail("alex@example.org", "Acme Support")
+        // "Alex Sales" could be a person: read as a team's, as a colleague told as "you" is worse than a name not known.
+        for (team in listOf("Acme Support", "Alex Sales", "Acme GmbH")) assertEquals(listOf(team), learnAs(team), team)
+    }
+
+    @Test
+    fun `with no account name, a team's name most used on sent mail is no first name either (#792)`() {
+        repeat(4) { put("Acme Support <alex@example.org>", "client@example.org", "Hello,\n\nIt is sent.\n\nThanks,\nKim", labels = listOf("SENT")) }
+        teamMail("alex@example.org", "Acme Support")
+        assertEquals(listOf("Acme Support"), learnAs(null))
+    }
+
+    @Test
+    fun `a person with a team's address too is learned from their own, and on the team's by their name (#792)`() {
+        teamMail("alex.blake@example.org", "Acme Support")
+        put("Alex at Acme <alex.blake@example.org>", "client@example.org", "Hello,\n\nOn my way.", labels = listOf("SENT"))
+        repeat(2) { put("Robin <robin@example.org>", "alex@example.org", "Hi Papa,\n\nCan you pick me up at four?") }
+        val names = learnAs("Alex Blake", "Acme Support")
+        for (n in listOf("Alex Blake", "Alex", "Mr Blake", "Papa", "Alex at Acme", "Acme Support")) assertTrue(n in names, "$n in $names")
+        for (n in listOf("Sam at Acme", "Sam", "Kim", "Jules", "Robin", "Acme", "Mr Support")) assertFalse(n in names, "$n in $names")
+    }
+
+    @Test
+    fun `a team's address with no account name is known by its sent mail, and greetings to it aren't learned (#792)`() {
+        repeat(4) { put("Acme Support <alex.blake@example.org>", "client@example.org", "Hello,\n\nIt is sent.", labels = listOf("SENT")) }
+        teamMail("alex.blake@example.org", "Acme Support")
+        val names = learnAs("Alex Blake", null)
+        assertTrue("Alex" in names, "$names")
+        for (n in listOf("Robin", "Jules", "Kim", "Sam", "Acme")) assertFalse(n in names, "$n in $names")
+    }
+
+    @Test
+    fun `a person whose own account has no name is still learned from beside a team's (#792)`() {
+        teamMail("alex.blake@example.org", "Acme Support")
+        put("Alex Blake <alex@example.org>", "sam@example.org", "Sam,\n\nSee you there.", labels = listOf("SENT"))
+        repeat(2) { put("Robin <robin@example.org>", "alex@example.org", "Hi Papa,\n\nCan you pick me up at four?") }
+        val names = learnAs(null, "Acme Support")
+        for (n in listOf("Alex Blake", "Alex", "Papa", "Acme Support")) assertTrue(n in names, "$n in $names")
+        for (n in listOf("Sam at Acme", "Sam", "Kim", "Jules", "Robin", "Acme")) assertFalse(n in names, "$n in $names")
+    }
+
+    @Test
+    fun `a company's name before the reader's on sent mail isn't their first name (#792)`() {
+        val names = Reader.of(mine, listOf("Acme - Alex"), listOf("Alex Blake", "Acme Support")).names
+        assertTrue("Acme - Alex" in names && "Alex" in names, "$names")
+        assertFalse("Acme" in names, "$names")
+    }
+
+    @Test
+    fun `with no company named, the first word of each name of theirs is one, as a longer form of it (#792)`() {
+        val names = Reader.of(mine, listOf("Elizabeth (Liz) Blake"), listOf("Liz Blake")).names
+        for (n in listOf("Elizabeth", "Liz")) assertTrue(n in names, "$n in $names")
+    }
+
+    @Test
+    fun `each address's account name is asked for once, however much was sent (#792)`() {
+        teamMail("alex@example.org", "Acme Support")
+        val asked = mutableListOf<String>()
+        Reader.learn(store, setOf(alex), mine) { asked += it; if (it == "alex@example.org") "Acme Support" else null }
+        assertEquals(mine.toList(), asked)
+    }
+
+    @Test
+    fun `only a team's names, and an address used as one, leave colleagues out without the store too (#792)`() {
+        assertEquals(listOf("Acme Support"), Reader.of(mine, listOf("alex@example.org", "Acme Support", "Sam at Acme")).names)
+    }
+
+    @Test
+    fun `a joined word names a team too, and an address is no team's name (#792)`() {
+        for (n in listOf("Acme Support-Team", "L'Équipe Acme", "L’Équipe Acme", "Blake-Stiftung")) assertTrue(Reader.isOrganisation(n), n)
+        for (n in listOf("info@example.org", "Anne-Marie O'Brien")) assertFalse(Reader.isOrganisation(n), n)
+    }
+
+    @Test
+    fun `Dice's user is named as the person, and as the company only when no one else is named (#792)`() {
+        val both = Reader.of(mine, emptyList(), listOf("Alex Blake", "Acme Customer Support")).asCurrentUser()
+        assertEquals("Alex Blake", both.name)
+        assertTrue("Acme Customer Support" in both.aliases, "${both.aliases}")
+        val oneWord = Reader.of(mine, emptyList(), listOf("Alex", "Acme Support")).asCurrentUser()
+        assertEquals("Alex", oneWord.name, "a person's one word before a company's two")
+        val company = Reader.of(mine, listOf("Sam at Acme"), listOf("Acme Support")).asCurrentUser()
+        assertEquals("Acme Support", company.name)
+        assertEquals(emptyList(), company.aliases.toList())
+    }
+
+    @Test
+    fun `a person's account is learned from as before (#792)`() {
+        repeat(2) { put("Alex Blake <alex@example.org>", "sam@example.org", "Sam,\n\nThe keys are under the mat.\n\nCheers,\nAJ", labels = listOf("SENT")) }
+        put("Alex J. Blake <alex@example.org>", "sam@example.org", "Sam,\n\nSee you there.", labels = listOf("SENT"))
+        repeat(2) { put("Robin <robin@example.org>", "alex@example.org", "Hi Papa,\n\nCan you pick me up at four?") }
+        val names = learnAs("Alex Blake")
+        for (n in listOf("Alex Blake", "Alex J. Blake", "Alex", "Mr Blake", "AJ", "Papa")) assertTrue(n in names, "$n in $names")
+        for (n in listOf("Morgan Church", "Robin Price", "Alex")) assertFalse(Reader.isOrganisation(n), n)
+    }
+
     @Test
     fun `none of one letter, an address or 'you'`() {
         val reader = Reader.of(mine, listOf("A", "you", "alex@example.org", "  Alex   Blake "), learned = listOf("J", "J", "You", "You"))

@@ -222,11 +222,53 @@ export const listed = (entries: readonly string[]): string => {
   return quoted.length < 2 ? quoted.join('') : `${quoted.slice(0, -1).join(', ')} and ${quoted.at(-1)}`
 }
 
-/** What Compose says beside a field holding [bad] entries: which, and how to put it right. */
-export const notAddressWords = (bad: readonly string[]): string =>
-  bad.length === 1
-    ? `${listed(bad)} isn’t an email address. Choose someone from the list or type a whole address.`
-    : `${listed(bad)} aren’t email addresses. Choose people from the list or type whole addresses.`
+/** Of HIDDEN, a letter this computer's Unicode may only be too old for, and one for private use: said, as nothing of it shows (#797). */
+const UNKNOWN = /[\p{Cn}\p{Co}]/gu
+/** Joiners (ZWNJ, ZWJ), which don't show: some Persian and Indic domains are written with one (#798). */
+const JOINERS = /[\u200c\u200d]/g
+
+/** The joiner in [email]'s domain, when it is all that is wrong with it and is among letters that take one: in a domain of ASCII's it was only copied along. */
+function joinerIn(email: string): string | undefined {
+  const at = email.lastIndexOf('@') + 1
+  const domain = email.slice(at)
+  const joined = domain.split('.').filter(l => l.search(JOINERS) >= 0)
+  const takesOne = joined.every(l => /[^\x00-\x7f]/.test(l.replace(JOINERS, '')))
+  return takesOne && valid(email.slice(0, at) + domain.replace(JOINERS, '')) ? domain.match(JOINERS)?.[0] : undefined
+}
+
+/**
+ * What is wrong with [entry] when it would be an address but for a character Mail doesn't know, or one for private use
+ * (#797), or for a joiner in its domain, whose xn-- form is taken (#798): said after the entry, or after “It”. Null for any other, one with something else wrong too among them. The service says the same (Addresses.whyNot).
+ */
+export function whyNot(entry: string): string | null {
+  const email = REORDERS.test(entry) ? null : mailbox(entry)
+  if (email === null || !written(email)) return null
+  const joiner = joinerIn(email)
+  if (joiner) return `has a character that doesn’t show (${codeOf(joiner)}) in its domain, so Mail doesn’t send to it. Type the domain in its xn-- form instead.`
+  const c = valid(email.replace(UNKNOWN, 'x')) ? email.match(UNKNOWN)?.[0] : undefined
+  if (c === undefined) return null
+  const code = codeOf(c)
+  return /\p{Co}/u.test(c)
+    ? `has a private-use character (${code}), which computers show differently, so Mail doesn’t send to it. Type the address without it.`
+    : `has a character this version of Mail doesn’t know (${code}), so it can’t send to it. A newer Mail may know it.`
+}
+
+/** [c] by its code point, U+200C. */
+const codeOf = (c: string): string => `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`
+
+/** What Compose says beside a field holding [bad] entries: which, and how to put it right ([one], [more]). */
+export function notAddressWords(
+  bad: readonly string[],
+  one = 'Choose someone from the list or type a whole address.',
+  more = 'Choose people from the list or type whole addresses.',
+): string {
+  const said = bad.map(e => ({ entry: e, why: whyNot(e) }))
+  const plain = said.filter(s => s.why === null).map(s => s.entry)
+  return [
+    ...(plain.length === 0 ? [] : plain.length === 1 ? [`${listed(plain)} isn’t an email address. ${one}`] : [`${listed(plain)} aren’t email addresses. ${more}`]),
+    ...said.filter(s => s.why !== null).map(s => `${listed([s.entry])} ${s.why}`),
+  ].join(' ')
+}
 
 /**
  * Everyone To, Cc and Bcc hold together, each once, as the service sends to them (SendRequest.recipients): someone in

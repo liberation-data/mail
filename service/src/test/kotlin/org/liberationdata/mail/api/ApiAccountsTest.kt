@@ -8,6 +8,7 @@ import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.accounts.SignedIn
+import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
@@ -384,6 +385,8 @@ class ApiAccountsTest {
         for (bad in listOf("""{"aliases":"shop@example.net"}""", """{"aliases":[1]}""", """{"aliases":["shop"]}""", """{"aliases":["sh\u0085op@example.net"]}""", """{"aliases":["sh\ud83dop@example.net"]}""", """{"aliases":[${(1..51).joinToString(",") { "\"a$it@example.net\"" }}]}""")) {
             assertEquals(400, call("PUT", "/api/accounts/${enc(cy)}", bad).first, bad.take(40))
         }
+        assertEquals("“shop” isn’t an email address.", call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":["shop"]}""").second["error"])
+        assertEquals("“sh\uE000op@example.net” ${Addresses.whyNot("sh\uE000op@example.net")}", call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":["sh\ue000op@example.net"]}""").second["error"])
         assertEquals(listOf("shop@example.net", "cy.b@example.net"), accounts.aliasesOf(cy))
         // Gmail says its own.
         assertEquals(404, call("PUT", "/api/accounts/${enc(ada)}", """{"aliases":["ada.l@example.net"]}""").first)

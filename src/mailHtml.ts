@@ -66,6 +66,9 @@ const BASE = `
   ${APPLE_QUOTE_START}::before { content: ""; position: absolute; top: -14px; left: calc(-0.5em - 2px); right: 0;
     border-top: 1px solid #d2d2d7; }
   .gmail_attr, .moz-cite-prefix { color: #6e6e73; }
+  /* The words a summary's sentence rests on (citedWords.ts), with an ink of their own: the message's may be white. */
+  ::highlight(mail-cited) { background-color: #bcd9fb; color: #1d1d1f; }
+  @media (forced-colors: active) { ::highlight(mail-cited) { background-color: Highlight; color: HighlightText; } }
 `
 
 export function srcdoc(html: string, opts: { readonly origin: string; readonly images: boolean }): string {
@@ -76,6 +79,12 @@ export function srcdoc(html: string, opts: { readonly origin: string; readonly i
 
 /** Gives a message's page [d] the text size chosen in Settings, in place: a page made again would lose its pictures. */
 export const setMailTextScale = (d: Document, scale: number): void => d.documentElement.style.setProperty('--mail-text-scale', String(scale))
+
+/** The message's page in [frame], once parsed: null until then, or for the empty page a frame starts with. */
+export function parsedIn(frame: HTMLIFrameElement): Document | null {
+  const d = frame.contentDocument
+  return d?.URL === 'about:srcdoc' && d.readyState !== 'loading' ? d : null
+}
 
 /**
  * Calls [then] once a frame's message is parsed: its page can be measured, though its pictures may not have arrived.
@@ -94,9 +103,7 @@ export function whenParsed(
 ): () => void {
   let id = 0
   const check = () => {
-    // Not the empty page a frame starts with: the message's own, past parsing.
-    const d = frame.contentDocument
-    if (d?.URL === 'about:srcdoc' && d.readyState !== 'loading') then()
+    if (parsedIn(frame)) then()
     else id = frames.request(check)
   }
   check()

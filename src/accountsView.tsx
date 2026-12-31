@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { ClipboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
-import { listed, readField } from './addresses'
+import { notAddressWords, readField } from './addresses'
 import { drafts } from './drafts'
 import type { Draft } from './drafts'
 import { FirstRunPicture } from './firstRunPicture'
@@ -346,6 +346,8 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
   )
 }
 
+const WHOLE_ADDRESSES = 'Type whole addresses, with commas between.'
+
 /**
  * An IMAP account's other addresses (#275), which its server can't say: typed as in To, and saved as the field is left
  * ([useKeptField]). One that isn't an address is said, and nothing is saved until it is put right.
@@ -363,7 +365,7 @@ function OtherAddresses({ account }: { readonly account: AccountJson }) {
   }, [kept])
   const { error, field, typed: changed } = useKeptField(again => {
     const { emails, bad } = readField(typed)
-    if (bad.length) return `${listed(bad)} ${bad.length === 1 ? 'isn’t an email address' : 'aren’t email addresses'}. Type whole addresses, with commas between.`
+    if (bad.length) return notAddressWords(bad, WHOLE_ADDRESSES, WHOLE_ADDRESSES)
     if (!again && emails.map(e => e.toLowerCase()).filter(e => e !== account.email.toLowerCase()).join(', ') === kept) {
       saved.current = kept
       setTyped(kept)

@@ -88,6 +88,19 @@ object Addresses {
      */
     private val HIDDEN = Regex("""[\p{Cn}\p{Co}\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\x{E0000}-\x{E0FFF}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]""")
 
+    /** Of [HIDDEN], a letter this JVM's Unicode may only be too old for, and one for private use: said, as nothing of it shows (#797). */
+    private val UNKNOWN = Regex("""[\p{Cn}\p{Co}]""")
+    /** Joiners (ZWNJ, ZWJ), which don't show: some Persian and Indic domains are written with one (#798). */
+    private val JOINERS = Regex("[\\u200c\\u200d]")
+
+    /** The joiner in [email]'s domain, when it is all that is wrong with it and is among letters that take one: in a domain of ASCII's it was only copied along. */
+    private fun joinerIn(email: String): String? {
+        val local = email.substringBeforeLast('@')
+        val domain = email.substringAfterLast('@')
+        val takesOne = domain.split('.').filter { JOINERS.containsMatchIn(it) }.all { l -> l.replace(JOINERS, "").any { it.code > 127 } }
+        return if (takesOne && valid("$local@${domain.replace(JOINERS, "")}")) JOINERS.find(domain)?.value else null
+    }
+
     /**
      * Bidi embeddings, overrides and isolates: they reorder text as it is shown, so an address could be shown as another
      * (#776). An entry with one anywhere, name or address, isn't an address.
@@ -112,6 +125,20 @@ object Addresses {
      * would write as another (#776).
      */
     fun whole(email: String): Boolean = email.none(Char::isISOControl) && String(email.toByteArray()) == email
+
+    /**
+     * What is wrong with [entry] when it would be an address but for a character Mail doesn't know, or one for private
+     * use (#797), or for a joiner in its domain, whose xn-- form is taken (#798): said after the entry. Null for any other, one with something else wrong too among them. Compose says the same (src/addresses.ts whyNot).
+     */
+    fun whyNot(entry: String): String? {
+        if (REORDERS.containsMatchIn(entry)) return null
+        val email = Headers.mailbox(entry, copied = true)?.email?.takeIf(::written) ?: return null
+        joinerIn(email)?.let { return "has a character that doesn’t show (U+%04X) in its domain, so Mail doesn’t send to it. Type the domain in its xn-- form instead.".format(it.codePointAt(0)) }
+        val c = email.takeIf { valid(it.replace(UNKNOWN, "x")) }?.let { UNKNOWN.find(it) }?.value?.codePointAt(0) ?: return null
+        val code = "U+%04X".format(c)
+        return if (Character.getType(c) == Character.PRIVATE_USE.toInt()) "has a private-use character ($code), which computers show differently, so Mail doesn’t send to it. Type the address without it."
+        else "has a character this version of Mail doesn’t know ($code), so it can’t send to it. A newer Mail may know it."
+    }
 
     /** The address of one entry of a field: null for none, or for one reordered as it is shown. */
     private fun addressOf(part: String): Address? =
