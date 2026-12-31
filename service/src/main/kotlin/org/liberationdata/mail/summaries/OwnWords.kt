@@ -6,8 +6,11 @@ import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.html.Snippets
 import java.util.Locale
 
-/** One message of a conversation, as its summary reads it: who sent it ("you" for the reader's own), when, and its own new text. */
-data class OwnMessage(val key: String, val from: String, val at: Long, val text: String)
+/**
+ * One message of a conversation, as its summary reads it: who sent it ("you" for the reader's own), when, and its own new text.
+ * [to]: whom it went to, "you" among them where the reader was ("you", "you, Sam", "Sam, cc: you"); null where that isn't known (#783).
+ */
+data class OwnMessage(val key: String, val from: String, val at: Long, val text: String, val to: String? = null)
 
 /**
  * What each message of a conversation says itself (#12): most of a long conversation is the same words quoted again.

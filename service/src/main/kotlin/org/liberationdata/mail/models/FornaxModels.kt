@@ -159,7 +159,7 @@ class FornaxModels(
                 RoleStatus(
                     role = role.json,
                     model = id,
-                    title = entry?.path("title")?.takeIf { it.isTextual }?.asText() ?: titles[id.lowercase()] ?: RoleModels.KNOWN_TITLES[id.lowercase()],
+                    title = RoleModels.nameOf(id, entry?.path("title")?.takeIf { it.isTextual }?.asText() ?: titles[id.lowercase()]),
                     available = available,
                     loaded = loaded,
                     bytes = RoleModels.KNOWN_BYTES[id.lowercase()],
@@ -201,7 +201,7 @@ class FornaxModels(
     /** Fornax4j's names for models, as GET /v1/models last gave them, by id in lower case. */
     @Volatile private var titles: Map<String, String> = emptyMap()
 
-    private fun nameOf(id: String) = ModelName(id, titles[id.lowercase()] ?: RoleModels.KNOWN_TITLES[id.lowercase()])
+    private fun nameOf(id: String) = ModelName(id, RoleModels.nameOf(id, titles[id.lowercase()]))
 
     /** GET /v1/models: every model the server can run here, by id in lower case (aliases are matched in any case). */
     private fun listModels(server: FornaxServer): Map<String, JsonNode> {

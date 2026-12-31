@@ -22,8 +22,19 @@ import java.time.ZoneId
  * is asked for again, once. [language] is the whole conversation's: what is added may be short, and notes from before were
  * at times in another. The mail, and notes made from mail, go to it only as a JSON
  * value in a message of their own, said to be data; what comes back is plain text to show ([line]), and nothing acts on it.
+ *
+ * Who each message went to is marked ([OwnMessage.to]), "you" among them, and [reader] are the names the reader goes by in
+ * these emails ([Reader.namesIn]): the model is told both, then a sentence that still names the reader as someone else
+ * ([ThirdPerson]) is written again once, with what is wrong, then said with "you" where it is one simple sentence ([ThirdPerson.asYou]), else left out (#783).
+ * Told neither, it is told what it was before.
  */
-class Summariser(private val notes: String?, messages: List<OwnMessage>, private val zone: ZoneId = ZoneId.systemDefault(), private val language: Language? = Language.of(messages.map { it.text })) {
+class Summariser(
+    private val notes: String?,
+    messages: List<OwnMessage>,
+    private val zone: ZoneId = ZoneId.systemDefault(),
+    private val language: Language? = Language.of(messages.map { it.text }),
+    private val reader: List<String> = emptyList(),
+) {
     data class Written(val text: String, val notes: String, val model: ModelName)
 
     private val json = jacksonObjectMapper()
@@ -31,6 +42,8 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
     private val parts = ArrayDeque(cut(messages))
     /** The newest messages, for the last call: [NEWEST] tokens at most. */
     private var newest = messages.takeLast(messages.asReversed().runningFold(0) { sum, m -> sum + tokens(m) }.drop(1).count { it <= NEWEST })
+    private val addressed = messages.any { it.to != null }
+    private val thirdPerson = ThirdPerson(reader)
     /** The parts it took, for the log. */
     var calls = 0
         private set
@@ -39,7 +52,7 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
     fun write(models: Models, goOn: () -> Boolean = { true }): Written? {
         if (done.isEmpty() && parts.size == 1 && fits(notes, parts.first())) {
             try {
-                return ask(models, listOfNotNull(notes), parts.first(), goOn)
+                return ask(models, listOfNotNull(notes), parts.first(), goOn)?.let { checked(models, it, listOfNotNull(notes), parts.first(), goOn) }
             } catch (e: ModelsException.TooLong) {
                 halve(e)
             }
@@ -69,7 +82,7 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         }
         while (goOn()) {
             try {
-                return ask(models, done, newest, goOn)
+                return ask(models, done, newest, goOn)?.let { checked(models, it, done, newest, goOn) }
             } catch (e: ModelsException.TooLong) {
                 if (newest.isEmpty()) throw e
                 newest = newest.drop((newest.size + 1) / 2)
@@ -103,12 +116,9 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         calls++
         val data = buildMap {
             if (notes.isNotEmpty()) put("notes", notes)
-            if (part.isNotEmpty()) put("messages", part.map { mapOf("from" to it.from, "date" to Instant.ofEpochMilli(it.at).atZone(zone).toLocalDate().toString(), "text" to it.text) })
+            if (part.isNotEmpty()) put("messages", mail(part))
         }
-        // Every "<" as JSON's code for it: mail that holds the marks a model's own messages begin and end with ("<|im_end|>") can't end this one.
-        val sent = json.writeValueAsString(data).replace("<", "\\u003c")
-        val told = FRAME + "\n" + (language?.let { "Write all of it in ${it.shown}." } ?: "Write in the language most of the mail is in.")
-        val answer = models.chat(Role.SUMMARY, listOf(Message.system(told), Message.user(sent)), SCHEMA, "summary", maxTokens = ANSWER)
+        val answer = models.chat(Role.SUMMARY, listOf(Message.system(told()), Message.user(sent(data))), SCHEMA, "summary", maxTokens = ANSWER)
         val said = { name: String, most: Int -> line(answer.value.path(name).takeIf { it.isTextual }?.asText().orEmpty(), most) }
         val stands = said("summary", MOST_SHOWN)
         if (stands.isEmpty()) throw ModelsException.Failed("The summary from ${answer.model.shown} was empty.")
@@ -119,6 +129,69 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         if (language != null && listOf(wrote, "$stands $open").any { it.isNotEmpty() && !language.wrote(it) }) return null
         val kept = wrote.ifEmpty { (together(notes, MOST_NOTES - MOST_SHOWN - 1) + " " + stands).trim() }
         return Written("$stands $open".trim(), listOf(kept, open).filter { it.isNotEmpty() }.joinToString(" "), answer.model)
+    }
+
+    private fun mail(part: List<OwnMessage>) = part.map { m ->
+        buildMap {
+            put("from", m.from)
+            m.to?.let { put("to", it) }
+            put("date", Instant.ofEpochMilli(m.at).atZone(zone).toLocalDate().toString())
+            put("text", m.text)
+        }
+    }
+
+    // Every "<" as JSON's code for it: mail that holds the marks a model's own messages begin and end with ("<|im_end|>") can't end this one.
+    private fun sent(data: Any) = json.writeValueAsString(data).replace("<", "\\u003c")
+
+    /** What the model is told: [FRAME], who each email is to and who the reader is where it is given, and the language. */
+    private fun told() = FRAME + (if (addressed) "\n" + TO else "") + (if (reader.isNotEmpty()) "\n" + named(reader) else "") +
+        "\n" + (language?.let { "Write all of it in ${it.shown}." } ?: "Write in the language most of the mail is in.")
+
+    /**
+     * [written], each of its sentences that names the reader as someone else ([ThirdPerson]) written again once, told
+     * what is wrong; one that still does is said with "you" where it is one simple sentence ([ThirdPerson.asYou]), else left out.
+     */
+    private fun checked(models: Models, written: Written, notes: List<String>, part: List<OwnMessage>, goOn: () -> Boolean): Written? {
+        if (reader.isEmpty()) return written
+        val sentences = ThirdPerson.sentences(written.text)
+        if (sentences.none { thirdPerson.named(it) != null }) return written
+        // Asking again found the server busy, gone or without the model: thrown if no sentence is left, so it isn't a summary that failed.
+        var away: ModelsException? = null
+        val kept = sentences.mapIndexed { i, s ->
+            val name = thirdPerson.named(s) ?: return@mapIndexed s
+            if (!goOn()) return null
+            val again = askAgain(models, notes, part, s, name, sentences.filterIndexed { j, _ -> j != i }) { away = it }
+            again?.takeIf { thirdPerson.named(it) == null } ?: thirdPerson.asYou(s, language)
+        }.filterNotNull()
+        val text = kept.joinToString(" ").trim()
+        if (text.isEmpty()) throw away ?: ModelsException.Failed("The summary from ${written.model.shown} named the reader as someone else.")
+        return written.copy(text = text)
+    }
+
+    /**
+     * [sentence], which calls the reader [name], written again: null when the answer is empty, or in another language, or
+     * the call fails in any way but being interrupted (a sentence too long, Fornax4j busy or gone: the summary itself was
+     * written, and isn't lost, nor asked for again in halves, for one sentence). A server busy, gone or without the model
+     * is told to [away] as well.
+     */
+    private fun askAgain(models: Models, notes: List<String>, part: List<OwnMessage>, sentence: String, name: String, others: List<String>, away: (ModelsException) -> Unit): String? {
+        calls++
+        val data = buildMap {
+            if (notes.isNotEmpty()) put("notes", notes)
+            if (part.isNotEmpty()) put("messages", mail(part))
+            put("sentence", sentence)
+            put("wrong", "It calls the person reading \"$name\", as if they were someone else: in the summary they are \"you\", or the same in the language you write in.")
+            put("others", others)
+        }
+        val answer = try {
+            models.chat(Role.SUMMARY, listOf(Message.system(told() + "\n" + AGAIN), Message.user(sent(data))), SENTENCE, "sentence", maxTokens = ANSWER / 3)
+        } catch (e: Exception) {
+            if (e is InterruptedException) throw e
+            if (e is ModelsException.Busy || e is ModelsException.NoServer || e is ModelsException.NeedsUpdate || e is ModelsException.NotAvailable) away(e as ModelsException)
+            return null
+        }
+        val again = line(answer.value.path("sentence").takeIf { it.isTextual }?.asText().orEmpty(), MOST_SHOWN)
+        return again.takeIf { it.isNotEmpty() && (language == null || language.wrote(it)) }
     }
 
     /** [notes] as one, [most] characters at most: each cut to an equal share where they don't fit, so that none is lost whole. */
@@ -140,7 +213,7 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         private const val SMALLEST = 400
 
         /** Of what a model is told and gives: raised with a change to them that is to have the summaries kept so far written again (#739). */
-        const val VERSION = 1
+        const val VERSION = 2
 
         val FRAME = """
             You write the summary an email app shows above a long conversation, for the person reading it.
@@ -159,6 +232,19 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
             No headings, lists, links or greetings.
         """.trimIndent()
 
+        /** Told where the emails say whom they went to. */
+        const val TO = "\"to\" is who an email was sent to, \"you\" among them where the person reading was. A greeting in an email sent to \"you\" alone is to the person reading, whatever name it calls them: in the summary they are \"you\"."
+
+        /** Told where the reader goes by [names] in the emails. */
+        fun named(names: List<String>) = "In the emails the person reading is also called ${names.joinToString(", ") { "\"$it\"" }}: in the summary they are \"you\", or the same in the language you write in, never by those names."
+
+        /** Told, after the rest, when one sentence is to be written again. */
+        const val AGAIN = "Now you correct one sentence of such a summary: \"sentence\" can't stay as it is, and \"wrong\" says why. Answer with that one sentence written again, as \"sentence\", about the same thing. \"others\" are the summary's other sentences: don't repeat them."
+
+        private val SENTENCE: JsonNode = jacksonObjectMapper().readTree(
+            """{"type":"object","properties":{"sentence":{"type":"string"}},"required":["sentence"],"additionalProperties":false}""",
+        )
+
         private val SCHEMA: JsonNode = jacksonObjectMapper().readTree(
             """{"type":"object","properties":{"notes":{"type":"string"},"summary":{"type":"string"},"open":{"type":"string"}},"required":["notes","summary","open"],"additionalProperties":false}""",
         )
@@ -170,14 +256,17 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         fun tokens(s: String): Int = s.count { it.code < 128 }.let { (it + 2) / 3 + (s.length - it) }
 
         /** A message's, with what goes around it. */
-        private fun tokens(m: OwnMessage): Int = tokens(m.text) + tokens(m.from) + 30
+        private fun tokens(m: OwnMessage): Int = tokens(m.text) + around(m)
+
+        /** What goes around a message's text: who it is from and to. */
+        private fun around(m: OwnMessage): Int = tokens(m.from) + tokens(m.to.orEmpty()) + 30
 
         /** [messages] in runs of [PART] tokens at most, in order; a longer message is cut. */
         internal fun cut(messages: List<OwnMessage>): List<List<OwnMessage>> {
             val runs = ArrayList<List<OwnMessage>>()
             var run = ArrayList<OwnMessage>()
             var size = 0
-            for (m in messages.flatMap { m -> if (tokens(m) <= PART) listOf(m) else pieces(m.text, PART - tokens(m.from) - 30).map { m.copy(text = it) } }) {
+            for (m in messages.flatMap { m -> if (tokens(m) <= PART) listOf(m) else pieces(m.text, PART - around(m)).map { m.copy(text = it) } }) {
                 if (run.isNotEmpty() && size + tokens(m) > PART) {
                     runs += run
                     run = ArrayList()

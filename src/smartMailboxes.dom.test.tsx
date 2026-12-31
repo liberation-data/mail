@@ -749,7 +749,7 @@ const thread = (n: number, unread = false): ThreadJson => {
 }
 
 describe('smart mailboxes, with the service', () => {
-  let kept = { rev: 0, mailboxes: [] as { id: string; name: string; words: string }[] }
+  let kept = { rev: 0, mailboxes: [] as { id: string; name: string; words: string; trash?: boolean }[] }
   let found: ThreadJson[] = []
   let asked: string[] = []
   let events: Record<string, (e: { data: string }) => void> = {}
@@ -1102,6 +1102,176 @@ describe('smart mailboxes, with the service', () => {
     say()
     await waitFor(() => expect(named()).toEqual(['Receipts']))
     expect(place(/^Inbox/).getAttribute('aria-current')).toBe('page')
+  })
+
+  describe('left in one, on a message (#769)', () => {
+    const id = (n: number) => `gmail:${ADA}:t:${n}`
+    const leftOn = (n: number) => localStorage.setItem('mail.whereLeft', JSON.stringify({ place: 'smart:r', threads: [id(n)] }))
+    const left = () => JSON.parse(localStorage.getItem('mail.whereLeft')!) as { place: string; threads: string[] }
+    const chosen = () => screen.queryAllByRole('option', { selected: true }).map(o => (o as HTMLElement).dataset.thread)
+    const opened = () => asked.filter(a => /\/api\/threads\/|POST|PUT/.test(a))
+    /** The search's answer, a page at a time. */
+    const pages = (...all: ThreadJson[][]) => (_: string, url: string) => {
+      if (!url.startsWith('/api/search?') || url.includes('count=1')) return undefined
+      const at = Number(/after=(\d+)/.exec(url)?.[1] ?? 0)
+      return Response.json({ query: 'receipt', hits: all[at]!.map((t, i) => ({ thread: t, score: 9 - i, messageId: t.latest!.id, passage: null, from: null, at: null, files: null })), next: at + 1 < all.length ? String(at + 1) : null })
+    }
+
+    it('opens with it selected; one left unread stays unread until it is chosen', async () => {
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(chosen()).toEqual([id(1)]))
+      const { threadById } = await import('./store')
+      await act(() => new Promise(r => setTimeout(r, 50)))
+      expect(threadById(id(1))!.unread).toBe(true)
+      expect(left()).toEqual({ place: 'smart:r', threads: [id(1)] })
+      fireEvent.click(document.getElementById(`row-${id(1)}`)!)
+      await waitFor(() => expect(threadById(id(1))!.unread).toBe(false))
+    })
+
+    it('remembers the one chosen there, and nothing once it is left for a place', async () => {
+      await start()
+      fireEvent.click(place(/^Receipts/))
+      await waitFor(() => expect(document.getElementById(`row-${id(2)}`)).toBeTruthy())
+      fireEvent.click(document.getElementById(`row-${id(2)}`)!)
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [id(2)] }))
+      fireEvent.click(place(/^Archive/))
+      await waitFor(() => expect(left().place).toBe('archive'))
+    })
+
+    it('remembers the one chosen there when it is opened over Media too, which itself keeps none', async () => {
+      await start()
+      fireEvent.click(place(/^Media/))
+      fireEvent.click(place(/^Receipts/))
+      await waitFor(() => expect(document.getElementById(`row-${id(2)}`)).toBeTruthy())
+      fireEvent.click(document.getElementById(`row-${id(2)}`)!)
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [id(2)] }))
+    })
+
+    it('one on a page further down is looked for there', async () => {
+      const many = Array.from({ length: 60 }, (_, i) => thread(i + 10))
+      answer = pages(many, [thread(80), thread(81, true)])
+      leftOn(81)
+      await start()
+      await waitFor(() => expect(chosen()).toEqual([id(81)]))
+      expect(document.getElementById(`row-${id(10)}`)).toBeTruthy()
+    })
+
+    it('one it doesn’t find, or too far down: nothing is selected, and no more is asked for', async () => {
+      const many = (from: number) => Array.from({ length: 60 }, (_, i) => thread(from + i))
+      answer = pages(many(100), many(200), many(300), many(400), many(500), [thread(7)])
+      leftOn(7)
+      await start()
+      await waitFor(() => expect(asked.filter(a => a.includes('after=3'))).toHaveLength(1))
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [] }))
+      expect(asked.some(a => a.includes('after=4'))).toBe(false)
+      expect(chosen()).toEqual([])
+      expect(opened()).toEqual([])
+    })
+
+    it('a page that doesn’t come: nothing is selected, and Mail goes on', async () => {
+      const many = Array.from({ length: 60 }, (_, i) => thread(i + 10))
+      const those = pages(many, [thread(7)])
+      answer = (method, url) => (url.includes('after=') ? Response.json({ error: 'no' }, { status: 500 }) : those(method, url))
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      leftOn(7)
+      await start()
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [] }))
+      expect(chosen()).toEqual([])
+    })
+
+    it('its search failing: nothing is selected, it says so, and Mail goes on', async () => {
+      answer = (_, url) => (url.startsWith('/api/search?') ? Response.json({ error: 'no' }, { status: 500 }) : undefined)
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [] }))
+      expect(chosen()).toEqual([])
+      expect(screen.getByText(/couldn’t search all your mail/)).toBeTruthy()
+    })
+
+    it('one whose words ask the service for nothing is not waited for', async () => {
+      kept = { rev: 1, mailboxes: [{ id: 'r', name: 'All', words: 'all my mail' }] }
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [] }))
+      expect(asked.some(a => a.includes('order=newest'))).toBe(false)
+    })
+
+    it('the list scrolled while a further page is asked for stays where it is', async () => {
+      const many = Array.from({ length: 60 }, (_, i) => thread(i + 10))
+      const those = pages(many, [thread(7)])
+      let say = () => {}
+      const said = new Promise<void>(done => (say = done))
+      answer = (method, url) => (url.includes('after=') ? said.then(() => those(method, url)!) : those(method, url))
+      leftOn(7)
+      await start()
+      await waitFor(() => expect(asked.some(a => a.includes('after='))).toBe(true))
+      fireEvent.scroll(screen.getByRole('listbox', { name: 'Receipts' }))
+      say()
+      await waitFor(() => expect(document.getElementById(`row-${id(7)}`)).toBeTruthy())
+      expect(chosen()).toEqual([])
+      expect(left()).toEqual({ place: 'smart:r', threads: [] })
+    })
+
+    it('“from” someone, the address books come after its search: asked again, it stays selected and unread', async () => {
+      kept = { rev: 1, mailboxes: [{ id: 'r', name: 'Mum', words: 'from mum' }] }
+      let say = () => {}
+      const said = new Promise<void>(done => (say = done))
+      answer = (_, url) => (url === '/api/contacts' ? said.then(() => Response.json({ people: [{ name: 'Mum', also: [], addresses: ['shop1@example.com'] }] })) : undefined)
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(chosen()).toEqual([id(1)]))
+      say()
+      await waitFor(() => expect(asked.some(a => a.includes('from=shop1@example.com') && a.includes('order=newest'))).toBe(true))
+      await act(() => new Promise(r => setTimeout(r, 100)))
+      expect(chosen()).toEqual([id(1)])
+      const { threadById } = await import('./store')
+      expect(threadById(id(1))!.unread).toBe(true)
+    })
+
+    it('one in the Trash, where that is asked for too; and again as the window is closed and opened', async () => {
+      kept = { rev: 1, mailboxes: [{ id: 'r', name: 'Receipts', words: 'receipt', trash: true }] }
+      found = [thread(2), { ...thread(1, true), mailbox: 'trash' }]
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(chosen()).toEqual([id(1)]))
+      cleanup()
+      const app = await import('./app')
+      render(<app.App />)
+      await waitFor(() => expect(chosen()).toEqual([id(1)]))
+      await act(() => new Promise(r => setTimeout(r, 50)))
+      const { threadById } = await import('./store')
+      expect(threadById(id(1))!.unread).toBe(true)
+      expect(left()).toEqual({ place: 'smart:r', threads: [id(1)] })
+    })
+
+    it('deleted since: the Inbox, with nothing selected', async () => {
+      kept = { rev: 4, mailboxes: [] }
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(left()).toEqual({ place: 'inbox', threads: [] }))
+      expect(chosen()).toEqual([])
+    })
+
+    it('another message chosen before its search has answered stands', async () => {
+      let say = () => {}
+      const said = new Promise<void>(done => (say = done))
+      const those = pages([thread(2), thread(1)])
+      answer = (method, url) => {
+        if (url.startsWith('/api/threads?place=archive')) return byId([thread(2), thread(1)])
+        return url.startsWith('/api/search?') && !url.includes('count=1') ? said.then(() => those(method, url)!) : undefined
+      }
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(document.getElementById(`row-${id(2)}`)).toBeTruthy())
+      expect(chosen()).toEqual([])
+      fireEvent.click(document.getElementById(`row-${id(2)}`)!)
+      expect(chosen()).toEqual([id(2)])
+      say()
+      await act(() => new Promise(r => setTimeout(r, 300)))
+      expect(chosen()).toEqual([id(2)])
+    })
   })
 
   it('a service still starting is asked for them again', async () => {
