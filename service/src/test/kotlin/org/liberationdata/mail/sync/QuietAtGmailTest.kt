@@ -37,6 +37,8 @@ class QuietAtGmailTest {
     private val asked = mutableListOf<String>()
     /** What Gmail does instead of a change of this thread. */
     private val refuse = HashMap<String, () -> Unit>()
+    /** The messages Gmail won't have put back. */
+    private val refuseUndo = HashSet<String>()
 
     /** What Gmail holds after a change can't be read back: the store isn't told. */
     private var deaf = false
@@ -59,6 +61,7 @@ class QuietAtGmailTest {
 
         override fun undo(did: List<Did>, deadline: Long?) {
             asked += "undo ${did.joinToString(",") { it.providerId }}"
+            if (did.any { it.providerId in refuseUndo }) throw ChangeFailedException("no")
             for (d in did) if (d.stillPrimary(gmail.getValue(d.message))) gmail[d.message] = gmail.getValue(d.message) + d.removed - d.added
             store.setLabels(a, gmail.filterKeys { id -> did.any { it.message == id } })
         }
@@ -260,6 +263,53 @@ class QuietAtGmailTest {
     }
 
     @Test
+    fun `an answer lost and the sync has heard it was moved, one the person then moves back stays there`() {
+        set(shop)
+        refuse[Ids.thread(a, "t1")] = { throw IOException("gone") }
+        assertFailsWith<IOException> { pass() }
+        refuse.clear()
+        filed("m1", "INBOX", "CATEGORY_PERSONAL")
+        pass()
+        filed("m1", "INBOX", "CATEGORY_PROMOTIONS")
+        asked.clear()
+        pass()
+        assertEquals(emptyList(), asked)
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), labels("m1"))
+        assertEquals(QuietCounts.Of(2, 0), counts().byRule["r1"])
+    }
+
+    @Test
+    fun `one Gmail never changes is asked for less and less often, though there is nothing else to do`() {
+        set(shop.copy(subject = "sale"))
+        refuse[Ids.thread(a, "t1")] = { throw ChangeFailedException("no") }
+        val w = worker()
+        // An hour's rounds of the sync.
+        repeat(30) {
+            w.pass {}
+            clock += 120_000
+        }
+        assertTrue(asked.size in 2..7, "${asked.size}")
+    }
+
+    @Test
+    fun `those Gmail never changes, however many, don't keep the rest from being moved or put back`() {
+        val other = QuietRule("r2", "@other.example", gmail = true)
+        set(shop, other)
+        for (n in 10..10 + PutOff.DOWN) mail("m$n", "t$n", "x@other.example", "Sale", "INBOX", "CATEGORY_PROMOTIONS")
+        pass()
+        // Put back first, and refused each time.
+        for (n in 10..10 + PutOff.DOWN) refuseUndo += "m$n"
+        set(shop)
+        mail("m4", "t4", "news@shop.example", "New", "INBOX", "CATEGORY_PROMOTIONS")
+        val w = worker()
+        repeat(10) {
+            w.pass {}
+            clock += 120_000
+        }
+        assertEquals(setOf("INBOX", "CATEGORY_PERSONAL"), labels("m4"))
+    }
+
+    @Test
     fun `moved and the store not told, the rule removed before the next sync, it goes back all the same`() {
         val before = HashMap(gmail)
         set(shop)
@@ -286,6 +336,14 @@ class QuietAtGmailTest {
         pass()
         assertEquals(emptyList(), asked)
         assertEquals(notes, moved.all())
+        // Nor is it said that any does, once some of a conversation's headers are here.
+        moved.note(a, Ids.thread(a, "t1"), Ids.message(a, "m1"), Did(Ids.message(a, "m5"), "m5", setOf("CATEGORY_PERSONAL")))
+        mail("m5", "t1", "bob@example.org", "Re: Sale", "CATEGORY_PERSONAL")
+        assertEquals(0, counts().back)
+        // With no rule left, any goes back, whoever it is from.
+        assertEquals(1, change().back)
+        rules = emptyList()
+        assertEquals(1, counts().back)
     }
 
     @Test

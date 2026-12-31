@@ -59,6 +59,8 @@ class QuietAtGmail(
     /** All there is to do now, but for what is put off. */
     internal fun pass(rest: () -> Unit) {
         rest()
+        // A sync has worked since: one that failed before failed by itself, and waits, though nothing else was asked for here.
+        putOff.answered()
         putOff.begin()
         // Back first: a conversation one rule let go of may be another's to move. The last moved first, as one moved twice
         // was then as the first move, or the person since, had left it.
@@ -67,8 +69,11 @@ class QuietAtGmail(
             val by = store.messages(batch.map { it.by }).associateBy { it.id }
             for (move in batch) {
                 val m = by[move.by]
-                // Listed, its headers not here yet (a new store): who it is from isn't known, so any rule may keep it.
-                if (m != null && if (m.fetched == true) rules().atGmail(m.fromEmail, m.subject) != null else rules().any { it.gmail }) continue
+                if (rules().mayKeep(m)) {
+                    // Moved, as the store has heard since, though the answer was lost: moved back by the person, it stays there.
+                    if (!move.done && m?.fetched == true && quietOf(m.labelIds.orEmpty().toSet()) == null) moved.done(account, move.thread, move.by)
+                    continue
+                }
                 if (!tried("back ${move.thread}", rest) { back(move) }) return
             }
         }
@@ -121,6 +126,9 @@ class QuietAtGmail(
     }
 }
 
+/** Whether one of these rules has a conversation moved for [by] stay so in Gmail. Listed, its headers not here yet (a new store): who it is from isn't known, so any may. */
+private fun List<QuietRule>.mayKeep(by: MessageNode?): Boolean = by != null && if (by.fetched == true) atGmail(by.fromEmail, by.subject) != null else any { it.gmail }
+
 /** Whether any of its messages, [now] as the store has them, is still as the move left it. */
 private fun QuietMove.goesBack(now: Collection<MessageNode>): Boolean = now.any { m -> did[m.id]?.stillPrimary(m.labelIds.orEmpty().toSet()) == true }
 
@@ -161,7 +169,7 @@ class QuietCounts(private val store: MailStore, private val moved: QuietMoved?) 
         val letGo = ArrayList<QuietMove>()
         for (m in moves) {
             val about = by[m.by]
-            if (rules.atGmail(about?.fromEmail, about?.subject) == null) letGo += m
+            if (!rules.mayKeep(about)) letGo += m
             else if (m.thread in inInbox && counted.add(m.thread)) rules.firstOrNull { it.keeps(about?.fromEmail, about?.subject) }?.let { keeps.getOrPut(it.id) { HashSet() } += m.thread }
         }
         val back = goingBack(letGo)
@@ -182,7 +190,7 @@ class QuietCounts(private val store: MailStore, private val moved: QuietMoved?) 
             }.onEach { (thread, m) -> if (rules.none { it.keeps(m.fromEmail, m.subject) }) inQuiet += thread }.keys
         }
         val by = messages(moves.map { it.by })
-        val letGo = moves.filter { m -> by[m.by]?.let { rules.atGmail(it.fromEmail, it.subject) != null && next.atGmail(it.fromEmail, it.subject) == null } == true }
+        val letGo = moves.filter { m -> rules.mayKeep(by[m.by]) && !next.mayKeep(by[m.by]) }
         val moving = store.conversationsOf(out)
         val conversations = moving.values.toSet().size
         return Change(conversations, store.conversationsOf(goingBack(letGo)).values.toSet().size, conversations - inQuiet.mapTo(HashSet()) { moving.getValue(it) }.size)

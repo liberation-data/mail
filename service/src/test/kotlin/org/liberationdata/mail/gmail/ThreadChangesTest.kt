@@ -205,7 +205,8 @@ class ThreadChangesTest {
         store.quietRules = { rules }
         store.applyQuietRules()
         val moved = QuietMoved(dir.resolve(QuietMoved.FILE))
-        val worker = QuietAtGmail(store, acct, changes(waited = false), moved)
+        var clock = 0L
+        val worker = QuietAtGmail(store, acct, changes(waited = false), moved, clock = { clock })
         val before = gmail.mapValues { it.value.toSet() }
         // Made, and neither its answer nor what Gmail holds then came: the store still has it in Quiet.
         val made = gmail.mapValues { (_, ls) -> (ls.filterNot { it.startsWith("CATEGORY_") } + "CATEGORY_PERSONAL").toMutableSet() }
@@ -218,6 +219,8 @@ class ThreadChangesTest {
         assertEquals("newsletter", store.filedBy(listOf(thread)).getValue(thread).let { org.liberationdata.mail.store.quietOf(it.labelIds) })
         assertEquals(listOf(false), moved.all().map { it.done })
         refuse.clear()
+        // Refused, it waits a while.
+        clock += 60_000
         worker.pass {}
         assertEquals(listOf(true), moved.all().map { it.done })
         assertEquals(made.toMap(), gmail.toMap())
