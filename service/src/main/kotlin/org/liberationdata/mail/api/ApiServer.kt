@@ -856,7 +856,7 @@ class ApiServer(
                     if (!aliases.isArray || aliases.any { !it.isTextual }) return send(ex, 400, mapOf("error" to "aliases is a list of addresses."))
                     if (aliases.size() > MAX_ALIASES) return send(ex, 400, mapOf("error" to "Mail keeps $MAX_ALIASES other addresses at most for an account."))
                     val given = aliases.map { it.asText().trim() }
-                    given.firstOrNull { !Addresses.valid(it) }?.let { return send(ex, 400, mapOf("error" to "“${it.take(100)}” isn’t an email address.")) }
+                    given.firstOrNull { !Addresses.sendable(it) }?.let { return send(ex, 400, mapOf("error" to "“${it.take(100)}” isn’t an email address.")) }
                     val done = accounts.setAliases(rest, given) ?: return send(ex, 404, mapOf("error" to "This account’s other addresses can’t be set in Mail."))
                     return send(ex, 200, done)
                 }

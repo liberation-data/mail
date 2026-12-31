@@ -65,6 +65,8 @@ class QuietRulesTest {
         )
         for (b in bad) assertFailsWith<IllegalArgumentException>("$b".take(80)) { rules.put(0, b) }
         assertEquals(QuietRuleList(), rules.get())
+        // A sender's address as written, matched so: one with a mark that doesn't show is kept, as it was before #776.
+        for (from in listOf("ad\u200ba@example.org", "\u201cada@example.org\u201d")) assertEquals(1, QuietRules(null).put(0, listOf(ada.copy(from = from)))?.rev, from)
         // A letter outside Java's first 65,536 is a word all the same, as the window has it.
         assertEquals(1, rules.put(0, listOf(ada.copy(subject = "\uD842\uDFB7")))?.rev)
     }

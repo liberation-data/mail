@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
 class AddressCasesTest {
     private data class Case(val field: String, val emails: List<String>, val bad: List<String>)
     private data class Recipient(val to: String, val cc: String, val bcc: String = "", val emails: List<String>)
-    private data class Table(val about: String, val cases: List<Case>, val aboutRecipients: String, val noOne: String, val recipients: List<Recipient>)
+    private data class Table(val about: String, val aboutAround: String, val unseen: String, val quotes: String, val cases: List<Case>, val aboutRecipients: String, val noOne: String, val recipients: List<Recipient>)
 
     private val table: Table = jacksonObjectMapper().readValue(javaClass.getResource("/address-cases.json")!!)
 
@@ -31,6 +31,29 @@ class AddressCasesTest {
             // A draft's copy keeps the entries that are addresses alone.
             assertEquals(case.emails, Addresses.lenient(case.field).map { it.email }, case.field)
         }
+    }
+
+    @Test
+    fun `each mark copied around an address is taken off its ends, and one that doesn't show inside it makes it none (#776)`() {
+        assertTrue(table.unseen.length > 10 && table.quotes.length > 10)
+        for (c in table.unseen + table.quotes) {
+            assertEquals(listOf("ada@example.org"), Addresses.parse("${c}ada@example.org$c").map { it.email }, "U+%04X".format(c.code))
+            assertEquals(listOf("ada@example.org"), Addresses.parse("Ada <${c}ada@example.org$c>").map { it.email }, "U+%04X".format(c.code))
+        }
+        for (c in table.unseen) assertFailsWith<IllegalArgumentException>("U+%04X".format(c.code)) { Addresses.parse("ad${c}a@example.org") }
+    }
+
+    @Test
+    fun `a semicolon in a quoted name or a comment is sent as typed, as Compose shows it (#776)`() {
+        assertEquals("Reed; Priya", Addresses.parse("\"Reed; Priya\" <priya@example.net>").single().name)
+        assertEquals("Reed; Priya", Addresses.lenient("priya@example.net (Reed; Priya)").single().name)
+    }
+
+    @Test
+    fun `a long paste is read in time - a link's scheme is looked for once an entry, not at each colon after it (#776)`() {
+        val started = System.nanoTime()
+        assertEquals(emptyList(), Addresses.lenient("\u200B".repeat(100_000) + "mailto:" + ":".repeat(100_000)))
+        assertTrue(System.nanoTime() - started < 2_000_000_000L, "${(System.nanoTime() - started) / 1_000_000} ms")
     }
 
     @Test

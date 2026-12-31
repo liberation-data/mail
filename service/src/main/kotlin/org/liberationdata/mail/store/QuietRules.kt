@@ -64,8 +64,8 @@ class QuietRules(file: Path?) {
         val all = rules.map { it.copy(from = it.from.trim().lowercase(), subject = it.subject.trim()) }
         for (r in all) {
             require(r.id.length in 1..LONGEST_ID) { "A rule needs an id." }
-            // Anyone at a domain is read as an address there.
-            require(Addresses.valid(if (r.from.startsWith("@")) "a${r.from}" else r.from)) { "“${r.from.take(80)}” isn’t an email address, or a domain such as @example.org." }
+            // Anyone at a domain is read as an address there. A sender's as written ([Addresses.written]): one with a mark that doesn't show is kept too (#776).
+            require(Addresses.written(if (r.from.startsWith("@")) "a${r.from}" else r.from)) { "“${r.from.take(80)}” isn’t an email address, or a domain such as @example.org." }
             require(r.subject.length <= LONGEST_SUBJECT) { "A rule’s subject words have $LONGEST_SUBJECT characters at most." }
             // Only marks would be no word, and so keep all of it.
             require(r.subject.isEmpty() || QuietRule.wordsOf(r.subject).isNotEmpty()) { "“${r.subject}” has no word to look for in a subject." }

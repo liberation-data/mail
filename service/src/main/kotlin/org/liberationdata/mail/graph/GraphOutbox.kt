@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import jakarta.mail.Multipart
 import org.liberationdata.mail.gmail.Address
+import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.FilesOf
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Headers
@@ -91,6 +92,8 @@ class GraphOutbox(
     override fun send(account: String, request: SendRequest): String {
         val started = System.nanoTime()
         val recipients = request.recipients()
+        // One that can't go into a header as it is ([Addresses.whole]), with or without Bcc: Outlook's words for it (#776).
+        if (!recipients.everyone.all { Addresses.whole(it.email) }) throw SendRefusedException(NOT_AS_TYPED)
         val files = filesOf(request.attachments)
         val total = files.sumOf { it.size }
         if (total > FILES_LIMIT) throw SendRefusedException(tooBig(total))

@@ -137,7 +137,7 @@ export function RuleChips({ words, saved, longest = Infinity, photo, onWords, on
         >
           <WhoFrom
             // What has an "@" and isn't an address (a stray ">" or ":") would be searched for as one, and find nothing. Someone suggested by name is found by it.
-            can={who => (who.name === null && who.email.includes('@') && (notAddress(who.email) || COPIED.test(who.email)) ? null : changed(fromPerson(who, saved)))}
+            can={who => (who.name === null && who.email.includes('@') && notAddress(who.email) ? null : changed(fromPerson(who, saved)))}
             onChoose={next => {
               setRefused(null)
               give('from', next)
@@ -208,9 +208,6 @@ function entered(text: string): string {
   const { emails, bad } = readField(text)
   return emails.length === 1 && !bad.length ? emails[0]! : text.trim()
 }
-
-/** What is copied along with an address, which Compose's rule lets by: curly quotes, letters that don't show, a mailto link's "?subject=". */
-const COPIED = /[\p{Cf}\p{Pi}”]|@.*\?/u
 
 /** Who it is from, suggested as in To. [can]: the words with them, null when they can't say it. */
 function WhoFrom({ can, onChoose }: { readonly can: (who: Suggested) => string | null; readonly onChoose: (words: string) => void }) {

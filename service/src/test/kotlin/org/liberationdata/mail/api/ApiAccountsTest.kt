@@ -343,7 +343,7 @@ class ApiAccountsTest {
         assertEquals(200, call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":["shop@example.net","cy.b@example.net"]}""").first)
         assertEquals(1, told.size, "nothing changed")
         assertTrue("shop@example.net" in call("GET", "/api/threads?place=inbox").second["mine"] as List<*>)
-        for (bad in listOf("""{"aliases":"shop@example.net"}""", """{"aliases":[1]}""", """{"aliases":["shop"]}""", """{"aliases":[${(1..51).joinToString(",") { "\"a$it@example.net\"" }}]}""")) {
+        for (bad in listOf("""{"aliases":"shop@example.net"}""", """{"aliases":[1]}""", """{"aliases":["shop"]}""", """{"aliases":["sh\u0085op@example.net"]}""", """{"aliases":["sh\ud83dop@example.net"]}""", """{"aliases":[${(1..51).joinToString(",") { "\"a$it@example.net\"" }}]}""")) {
             assertEquals(400, call("PUT", "/api/accounts/${enc(cy)}", bad).first, bad.take(40))
         }
         assertEquals(listOf("shop@example.net", "cy.b@example.net"), accounts.aliasesOf(cy))

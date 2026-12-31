@@ -359,6 +359,16 @@ class SendingTest {
     }
 
     @Test
+    fun `an address with a control character or half a letter is refused in words, and nothing goes (#776)`() {
+        val box = outbox()
+        for (bad in listOf("t\u0000ess@example.org", "te\u0085ss@example.org", "te\u0001ss@example.org", "tess@exa\u009bmple.org", "te\uD83Dss@example.org")) {
+            val e = assertFailsWith<SendRefusedException>(bad) { box.send(acct, reply().copy(to = "Tess <$bad>")) }
+            assertEquals("The address ${bad.filterNot(Char::isISOControl)} has a character Mail can't send, so nothing was sent. Type it again.", e.message)
+        }
+        assertEquals(0, sends.size)
+    }
+
+    @Test
     fun `Send again with the sign-in withdrawn says nothing was sent only of a message whose every try is known`() {
         val request = SendRequest(to = "tess@example.org", subject = "Hi", text = "Hello", html = "<p>Hello</p>", sendId = "0b5b1a52-6c6e-4c1f")
         val inner = outbox(expiry = "2020-01-01T00:00:00Z")
