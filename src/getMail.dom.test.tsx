@@ -132,6 +132,90 @@ describe('Get new mail', () => {
     expect(asked).toHaveLength(0)
   })
 
+  /** A trackpad's steps on the message list, two fingers going down, as Chromium gives them. */
+  const pull = (by: number) => {
+    const list = screen.getByRole('listbox')
+    for (let y = 0; y < by; y += 10) fireEvent.wheel(list, { deltaY: -10 })
+    return list
+  }
+  const withMail = async () => {
+    await open()
+    const { mergeThreads } = await import('./store')
+    const { THREADS } = await import('./data')
+    await act(async () => void mergeThreads(THREADS.filter(t => t.mailbox === 'inbox').slice(0, 3).map(t => ({ ...t, account: 'ada@example.org' })), []))
+  }
+  const spinner = () => screen.queryAllByRole('status').filter(s => s.textContent === 'Checking for new mail')
+
+  it('is the same by pulling the message list down (#749): the spinner above it says so, not the message, and the menu waits for it', async () => {
+    await withMail()
+    pull(100)
+    expect(asked).toHaveLength(0)
+    pull(40)
+    expect(asked).toHaveLength(1)
+    expect(spinner()).toHaveLength(1)
+    expect(screen.queryByText('Checking for new mail…')).toBeNull()
+    expect(dimmed()).toBe(true)
+    press()
+    expect(asked).toHaveLength(1)
+    asked[0]!([])
+    await waitFor(() => expect(spinner()).toHaveLength(0))
+    // Opened again: a menu shows what it did as it opened.
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+    expect(dimmed()).toBe(false)
+  })
+
+  it('pulled, says what went wrong as the menu’s does, and takes that away as it is pulled again', async () => {
+    await withMail()
+    pull(150)
+    asked[0]!([{ account: 'ada@example.org', problem: 'unreachable' }])
+    const wrong = () => screen.queryByText('Mail couldn’t reach the server for ada@example.org. Check your internet connection.')
+    await waitFor(() => expect(wrong()).toBeTruthy())
+    // The pull's run is over.
+    await act(() => new Promise(done => setTimeout(done, 300)))
+    pull(150)
+    expect(asked).toHaveLength(2)
+    await waitFor(() => expect(wrong()).toBeNull())
+  })
+
+  it('pulled while the menu’s check goes on, asks nothing more', async () => {
+    await withMail()
+    press()
+    pull(150)
+    expect(asked).toHaveLength(1)
+    expect(spinner()).toHaveLength(0)
+  })
+
+  it('is one check for every window, over though the window pulled is closed, and what went wrong still said', async () => {
+    await withMail()
+    const { desk } = await import('./app')
+    let second = ''
+    await act(async () => void (second = desk.openInstance('mail', { route: 'search:Tess' })))
+    const listIn = (id: string) => document.querySelector(`[data-desk-window="${id}"] [role="listbox"]`)
+    await waitFor(() => expect(listIn(second)).toBeTruthy())
+    const pullIn = (id: string) => {
+      for (let i = 0; i < 15; i++) fireEvent.wheel(listIn(id)!, { deltaY: -10 })
+    }
+    pullIn(second)
+    pullIn('mail')
+    expect(asked).toHaveLength(1)
+    await act(async () => desk.close(second))
+    expect(listIn(second)).toBeNull()
+    expect(dimmed()).toBe(true)
+    asked[0]!('down')
+    await waitFor(() => expect(screen.getByText(/^Mail couldn’t check for new mail\./)).toBeTruthy())
+    // The other list’s pull, turned away, is over.
+    await act(() => new Promise(done => setTimeout(done, 300)))
+    pullIn('mail')
+    expect(asked).toHaveLength(2)
+  })
+
+  it('with the made-up mail a list can’t be pulled', async () => {
+    await open('fake')
+    const list = pull(150)
+    expect(list.hasAttribute('data-desk-pull')).toBe(false)
+    expect(asked).toHaveLength(0)
+  })
+
   it('in a browser tab, whose key that is, shows none', async () => {
     vi.stubGlobal('mailNative', undefined)
     await open()

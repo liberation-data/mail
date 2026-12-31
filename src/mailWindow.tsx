@@ -23,6 +23,7 @@ import { person } from './data'
 import type { Thread } from './data'
 import { Drawn } from './drawn'
 import { useFold } from './fold'
+import { useGetMail } from './getMail'
 import { Icon } from './icons'
 import { listCount, listEmpty, MessageList, SearchWait } from './list'
 import { listRows, noRow, orderFrom, rowHint, rowMemo, rowStep, shownRow } from './rows'
@@ -188,6 +189,7 @@ export function MailWindow({
   const signedIn = (accounts?.accounts ?? []).filter(hasSignIn).map(a => a.email)
   const desk = useDesk()
   const toast = useToast()
+  const { pull } = useGetMail()
   const labels = useMemo(() => accountLabels(signedIn), [signedIn.join(',')])
   // A change Gmail refused is already back as it was: say so.
   useEffect(() => onChangeFailed(message => toast.show({ message, tone: 'bad' })), [toast])
@@ -1389,6 +1391,7 @@ export function MailWindow({
         onOpen={t => ((view === 'drafts' && !filters) || t.mailbox === 'drafts') && openDraft(t)}
         onDelete={() => thread && rowThreadsThat(thread, canTrash).length && trash(thread)}
         onEndReached={filters ? searchMore : more}
+        pull={pull}
         detail={filters && !inSmart ? detail : undefined}
         extra={hits ? (scope !== 'messages' && !inSmart ? t => hitOf(t)?.matched : undefined) : view === 'media' ? t => t.messages.flatMap(m => m.attachments ?? []) : undefined}
         badge={view === 'quiet' && !filters ? t => t.quiet && <QuietReason quiet={t.quiet} /> : undefined}
