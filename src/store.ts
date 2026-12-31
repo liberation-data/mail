@@ -525,8 +525,19 @@ export const markRead = (id: string) => {
   save(unread.map(t => ({ from: t, to: { ...t, unread: false } })))
 }
 
-/** Move to Inbox, out of Quiet, the Archive or the Trash (#803): in the Inbox, and out of any Gmail category that would file it in Quiet. */
-export const backToInbox = (ids: readonly string[]) => change('Move to Inbox', ids, t => ({ ...t, mailbox: 'inbox', quiet: undefined }))
+/**
+ * Whether Move to Inbox can put [t] in the Inbox (#803): from Quiet (its reason gone), the Archive or the Trash, which
+ * every service moves back, out of any Gmail category too. Not from Sent or Drafts, which IMAP and Microsoft leave
+ * where they are, nor the Inbox.
+ */
+export const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 'archive' || t.mailbox === 'trash'
+
+/**
+ * Move to Inbox, out of Quiet, the Archive or the Trash (#803): in the Inbox, and out of any Gmail category that would
+ * file it in Quiet. Only the threads of [ids] that [canBackIn]: a conversation's row may hold a sent one too, left as it is.
+ */
+export const backToInbox = (ids: readonly string[]) =>
+  change('Move to Inbox', state.threads.filter(t => ids.includes(t.id) && canBackIn(t)).map(t => t.id), t => ({ ...t, mailbox: 'inbox', quiet: undefined }))
 
 /** Files each thread in Quiet, or out of it, as [quiet] says: by the person's rules (the made-up mail's in quietRules.tsx; real mail's until the service sends it so), not a step to undo. */
 export const sortQuiet = (quiet: (t: Thread) => Thread['quiet']) => {

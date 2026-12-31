@@ -38,7 +38,7 @@ import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
 import { useUnreadStays } from './unreadStays'
-import { allThreads, asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, pushStep, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, sortQuiet, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
+import { allThreads, asConversations, backToInbox, canBackIn, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, pushStep, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, sortQuiet, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Avatar, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePeopleKnown, usePerson, When } from './ui'
@@ -740,17 +740,11 @@ export function MailWindow({
     announce(setFlagged(rowThreads(t), !t.flagged) === 'Flag' ? 'Flagged' : 'Unflagged')
   }
 
+  /** Move to Inbox ([canBackIn]), for the Message menu, the row's menu and the Trash's swipe. */
   const toInbox = (t: Thread, row?: string) => {
     leaving(t, row)
     announce(backToInbox(rowThreads(t)))
   }
-
-  /**
-   * Whether Move to Inbox can put [t] in the Inbox (#803): from Quiet (its reason gone), the Archive or the Trash, which
-   * every service moves back, out of any Gmail category too. Not from Sent or Drafts, which IMAP and Microsoft leave
-   * where they are, nor the Inbox. [toInbox] does it, for the Message menu, the row's menu and the Trash's swipe.
-   */
-  const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 'archive' || t.mailbox === 'trash'
 
   // Always keep in Inbox (#428): a rule for all the sender's mail, this one's too; Undo, and Settings › Quiet, take it back.
   const canAlways = (t: Thread) => {

@@ -26,6 +26,9 @@ const MAIL = [
   // As Gmail sends an archived (or trashed) Promotions conversation: in its category still.
   thread('archivedQuiet', { mailbox: 'archive', quiet: 'newsletter' }),
   thread('trashedQuiet', { mailbox: 'trash', quiet: 'newsletter' }),
+  // One conversation in two places, as Flagged shows it: an archived thread in its Gmail category, newest, and a sent one.
+  thread('mixArchived', { mailbox: 'archive', quiet: 'newsletter', flagged: true, conversation: 'mix', messages: [{ ...message('mixArchived'), at: '2026-12-15T02:00:00.000Z' }] }),
+  thread('mixSent', { mailbox: 'sent', flagged: true, conversation: 'mix' }),
 ]
 const PLACES: Record<string, RegExp> = { archivedQuiet: /^Archive/, trashedQuiet: /^Trash/, inbox: /^Inbox/, quiet: /^Quiet/, archive: /^Archive/, trash: /^Trash/, sent: /^Sent/, drafts: /^Drafts/ }
 
@@ -119,5 +122,17 @@ describe('Move to Inbox, by mailbox (#803)', () => {
     expect(inInbox('archive')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     expect(threadById('archive')!.mailbox).toBe('archive')
+  })
+
+  it('a row of threads in several places moves only those that can come back in, and Undo puts back only those', async () => {
+    mailbox(/^Flagged/)
+    const items = rowItems('mix')
+    expect(items).toHaveLength(1)
+    fireEvent.click(items[0]!)
+    expect(inInbox('mixArchived')).toBe(true)
+    expect(threadById('mixSent')!.mailbox).toBe('sent')
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(threadById('mixArchived')).toMatchObject({ mailbox: 'archive', quiet: 'newsletter' })
+    expect(threadById('mixSent')!.mailbox).toBe('sent')
   })
 })

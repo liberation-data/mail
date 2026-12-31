@@ -395,6 +395,26 @@ describe('saving changes to Gmail', () => {
     ])
   })
 
+  it('Move to Inbox of a conversation in several places sends only the threads that can come back in (#803)', async () => {
+    const quiet = THREADS.find(t => t.quiet && t.mailbox === 'inbox')!
+    store.replaceThreads([
+      { ...quiet, id: 'mix-archived', mailbox: 'archive', conversation: 'mix' },
+      { ...quiet, id: 'mix-sent', mailbox: 'sent', quiet: undefined, conversation: 'mix' },
+      { ...quiet, id: 'mix-drafts', mailbox: 'drafts', quiet: undefined, conversation: 'mix' },
+    ])
+    const sent = sink()
+    store.backToInbox(['mix-archived', 'mix-sent', 'mix-drafts'])
+    await settle()
+    expect(sent).toEqual([{ ids: ['mix-archived'], change: { mailbox: 'inbox', quiet: 'none' } }])
+    expect(get('mix-sent').mailbox).toBe('sent')
+    expect(get('mix-drafts').mailbox).toBe('drafts')
+    store.undo()
+    await settle()
+    expect(sent.slice(1)).toEqual([{ ids: ['mix-archived'], change: { mailbox: 'archive' }, undo: true }])
+    expect(get('mix-archived')).toMatchObject({ mailbox: 'archive', quiet: quiet.quiet })
+    expect(get('mix-sent').mailbox).toBe('sent')
+  })
+
   it('puts back what Gmail refused, in only what the change touched, and says why', async () => {
     sink(({ ids }) => ids.filter(id => id === 't-falls').map(id => ({ id, error: 'Gmail didn’t make the change (HTTP 400).' })))
     // The place is the failed thread's account's (accounts.ts names it by service).
