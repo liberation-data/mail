@@ -344,10 +344,10 @@ class SummariserTest {
 
     @Test
     fun `still wrong, it says "you" where that is safe, else the sentence is left out`() {
-        val models = StandIn { "notes" to "Alex will let the plumber in while you are away. Alex and Sam share the cost." }
+        val models = StandIn { "notes" to "Alex has the keys. Alex will let the plumber in while you are away." }
         models.again = { it.path("sentence").asText() }
         val done = Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!
-        assertEquals("You will let the plumber in while you are away.", done.text)
+        assertEquals("You have the keys.", done.text)
         assertEquals(3, models.sent.size, "one call, and one for each sentence")
         val only = StandIn { "notes" to "Alex and Sam share the cost." }.apply { again = { "Alex Blake and Sam share it." } }
         assertFailsWith<ModelsException.Failed> { Summariser(null, away, ZoneOffset.UTC, reader = alex).write(only) }
@@ -382,19 +382,44 @@ class SummariserTest {
         assertNull(check.named("Robin asks your Papa for a lift."))
         assertNull(check.named("Alexander will let the plumber in."))
         assertNull(check.named("Sam will let the plumber in."), "\"will\" isn't \"Will\"")
-        assertEquals("You have the keys.", check.asYou("Alex has the keys.", Language.ENGLISH))
-        assertEquals("You arrange the visit.", check.asYou("Alex arranges the visit.", null))
-        assertEquals("You were away.", check.asYou("Alex was away.", Language.ENGLISH))
-        assertNull(check.asYou("Alex always pays.", Language.ENGLISH))
-        assertNull(check.asYou("Alex says he is away.", Language.ENGLISH))
-        assertNull(check.asYou("Sam told Alex.", Language.ENGLISH))
-        assertNull(check.asYou("Alex hat die Schlüssel.", Language.GERMAN))
-        assertNull(check.asYou("Alex is home and has the keys.", Language.ENGLISH), "a second verb of the name's stays as it was")
-        assertNull(check.asYou("Alex pays the deposit but needs a receipt.", Language.ENGLISH))
-        assertEquals("You will bring the keys and the list.", check.asYou("Alex will bring the keys and the list.", Language.ENGLISH))
-        assertEquals("You have the keys and this list.", check.asYou("Alex has the keys and this list.", Language.ENGLISH))
-        assertEquals("You will call Sam and Robin.", check.asYou("Alex will call Sam and Robin.", Language.ENGLISH))
         assertEquals(listOf("The invoice is for Mr. Blake.", "It is paid."), ThirdPerson.sentences("The invoice is for Mr. Blake. It is paid."))
+    }
+
+    @Test
+    fun `"you" only for a sentence of one simple shape, else null`() {
+        val check = ThirdPerson(listOf("Alex Blake", "Alex", "Mr Blake", "Papa", "Will"))
+        val english = listOf(
+            "Alex has the keys." to "You have the keys.",
+            "Alex was away." to "You were away.",
+            "Alex is home." to "You are home.",
+            "Alex Blake is home." to "You are home.",
+            "Mr Blake pays the deposit." to "You pay the deposit.",
+            "Alex needs a receipt." to "You need a receipt.",
+            "Alex arranges the visit." to "You arrange the visit.",
+            "Alex always pays." to null,
+            "Alex says he is away." to null,
+            "Sam told Alex." to null,
+            "Alex is home and has the keys." to null,
+            "Alex pays the deposit but needs a receipt." to null,
+            "Alex pays but needs a receipt." to null,
+            "Alex will bring the keys and the list." to null,
+            "Alex has the keys and this list." to null,
+            "Alex will call Sam and Robin." to null,
+            "Alex will let the plumber in while you are away." to null,
+            "Alex and Sam share the cost." to null,
+            "Alex, Sam and Robin are coming." to null,
+            "Alex's car is ready." to null,
+            "Alex has the keys, and Sam the code." to null,
+            "Alex is home; Sam is not." to null,
+            "Alex is sure they pay." to null,
+            "Alex sends the keys." to null,
+        )
+        for ((sentence, expected) in english) assertEquals(expected, check.asYou(sentence, Language.ENGLISH), sentence)
+        assertEquals("You arrange the visit.", check.asYou("Alex arranges the visit.", null))
+        assertNull(check.asYou("Alex hat die Schlüssel.", Language.GERMAN))
+        assertNull(check.asYou("Alex lässt ihn herein, während du weg bist.", Language.GERMAN))
+        assertNull(check.asYou("Alex a les clés.", Language.FRENCH))
+        assertNull(check.asYou("Alex is home.", Language.FRENCH), "never in German or French, whatever the words")
     }
 
     @Test
@@ -428,10 +453,19 @@ class SummariserTest {
 
     @Test
     fun `a sentence too long to write again is said with "you", and the summary kept`() {
-        val models = StandIn { "notes" to "Sam offered Tuesday. Alex will let the plumber in while you are away." }
+        val models = StandIn { "notes" to "Sam offered Tuesday. Alex has the keys." }
         models.again = { throw ModelsException.TooLong("qwen3-4b") }
-        assertEquals("Sam offered Tuesday. You will let the plumber in while you are away.", Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!.text)
+        assertEquals("Sam offered Tuesday. You have the keys.", Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!.text)
         assertEquals(2, models.sent.size, "the summary isn't asked for again in halves")
+    }
+
+    @Test
+    fun `a sentence whose asking again fails in any way is said with "you" or left out, and the summary kept`() {
+        val models = StandIn { "notes" to "Sam offered Tuesday. Alex has the keys. Alex will let the plumber in while you are away." }
+        models.again = { throw java.io.IOException("made-up failure") }
+        assertEquals("Sam offered Tuesday. You have the keys.", Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!.text)
+        models.again = { throw ModelsException.Busy("made-up") }
+        assertEquals("Sam offered Tuesday. You have the keys.", Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!.text)
     }
     @Test
     fun `a sentence isn't cut where an abbreviation's full stop comes before a word in lower case`() {
