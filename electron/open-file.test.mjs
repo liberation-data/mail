@@ -350,6 +350,23 @@ describe('Open', () => {
     expect(readFileSync(join(downloads, 'a.odt'), 'utf8')).toBe('my own words')
   })
 
+  it('leaves nothing of a file it couldn’t write whole, which would be taken for a changed one', async () => {
+    const dir = tmp()
+    const downloads = tmp()
+    const { opened, opener } = openerIn(dir, downloads)
+    const write = fs.writeFileSync
+    const full = vi.spyOn(fs, 'writeFileSync').mockImplementation((p, bytes, options) => {
+      write(p, 'h', options)
+      throw Object.assign(new Error('full'), { code: 'ENOSPC' })
+    })
+    await expect(opener.open('id', 'a.odt')).rejects.toThrow('full')
+    full.mockRestore()
+    expect(opened).toEqual([])
+    expect(readdirSync(opener.folder())).toEqual([])
+    expect(openerIn(dir, downloads).opener.clean()).toEqual([])
+    expect(readdirSync(downloads)).toEqual([])
+  })
+
   it('keeps a file on a disk that has no modes', async () => {
     const downloads = tmp()
     const { opened, opener } = openerIn(tmp(), downloads)
@@ -385,11 +402,11 @@ describe('Open', () => {
     expect(readdirSync(dir)).toEqual([])
   })
 
-  it('leaves a file whose editor may still give back what was written in it, for a week (#819)', async () => {
+  it.each(['.a.txt.swp', '.a.txt.kate-swp'])('leaves a file whose editor may still give back what was written in it, for a week (#819): %s', async name => {
     const dir = tmp()
     const { opened, opener } = openerIn(dir, tmp())
-    for (const name of ['a.txt', 'b.txt']) await opener.open('id', name)
-    const swap = join(dirname(opened[0]), '.a.txt.swp')
+    for (const file of ['a.txt', 'b.txt']) await opener.open('id', file)
+    const swap = join(dirname(opened[0]), name)
     writeFileSync(swap, 'not saved yet')
     const written = statSync(swap).mtimeMs
     const day = 24 * 60 * 60_000

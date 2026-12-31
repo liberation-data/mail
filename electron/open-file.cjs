@@ -27,11 +27,11 @@ const stamp = file => {
 /** An app's own files beside the one it has open: its lock, its swap file. */
 const ofAnApp = name => /^(\.|~\$)/.test(name);
 /**
- * Vim's swap file holds what was written and not saved, which it gives back after a crash: a folder with one stays until
+ * Vim's swap file, and Kate's, hold what was written and not saved, given back after a crash: a folder with one stays until
  * nothing has been written in it for [RECOVERY_MS]. An office app's lock holds none of it.
  */
 const RECOVERY_MS = 7 * 24 * 60 * 60_000;
-const recovers = (folder, now) => fs.readdirSync(folder).some(name => /^\..*\.sw[a-z]$/.test(name) && now - fs.lstatSync(path.join(folder, name)).mtimeMs < RECOVERY_MS);
+const recovers = (folder, now) => fs.readdirSync(folder).some(name => /^\..*\.(sw[a-z]|kate-swp)$/.test(name) && now - fs.lstatSync(path.join(folder, name)).mtimeMs < RECOVERY_MS);
 
 /**
  * The files in [folder] that aren't as in [known] (name to [stamp]): the one opened, changed although it is read-only, or
@@ -261,7 +261,13 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
   const hand = (kind, name, bytes) => {
     const into = fs.mkdtempSync(path.join(folder(), kind));
     const target = path.join(into, name);
-    fs.writeFileSync(target, bytes, { mode: 0o400, flag: 'wx' });
+    try {
+      fs.writeFileSync(target, bytes, { mode: 0o400, flag: 'wx' });
+    } catch (error) {
+      // Half of it, on a full disk: no sign-out would delete it, and the next start would take it for a changed one.
+      remove(into);
+      throw error;
+    }
     handed.push({ into, target, at: now(), known: { [name]: stamp(target) } });
     note();
     return openPath(target);
