@@ -48,7 +48,8 @@ class MailStore(
     checkpointMillis: Long = Checkpoints.WAIT,
 ) : AutoCloseable {
 
-    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.name(file)))))
+    // A new store is made to give back its free pages in steps, so signing out erases with the others writing between ([erase]).
+    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.name(file.also(Checkpoints::paced))))))
     private val gom = TimedSaves(drivine.graphObjectManager(DB), writeTimes)
     private val pm = writeTimes.timing(readTimes.timing(drivine.persistenceManager(DB)))
 
@@ -143,6 +144,9 @@ class MailStore(
         if (!lock.isHeldByCurrentThread) arriving?.invoke()
         return writeTimes.hold(lock, block)
     }
+
+    /** Whether this thread holds the store's lock: in [alone] or a [transaction]. */
+    fun holdsLock(): Boolean = lock.isHeldByCurrentThread
 
     /** For tests: run by a thread come to [alone] and not in it yet, so one can be kept there while something else happens. */
     @Volatile internal var arriving: (() -> Unit)? = null
@@ -301,11 +305,13 @@ class MailStore(
     /**
      * Signing out erases the account's data from disk, not only from Mail's view: once its nodes are deleted, what SQLite
      * kept of them goes too. A deleted row's bytes stay in the file's free space, and the log beside it (`mail.db-wal`)
-     * holds the pages as they were before, so the store is rewritten whole and the log cut to nothing ([Checkpoints.erase]).
-     * With the store's lock held, so nothing is written between: the other accounts' writes wait for it once (10,000
-     * messages, 50 MB: 0.4 s to 2.5 s). True when the log was cut; false when a long read kept it from being, for [Checkpoints.ERASE_WAIT].
+     * holds the pages as they were before, so the free pages are given back some at a time and the log cut to nothing
+     * ([Checkpoints.pacedErase]), each step with the store's lock held, so the other accounts' writes go between (1.1 GB:
+     * 1.2 s in all, and a write waited 0.5 s at most, for the log's cut). A store from before is rewritten whole once
+     * instead, with the lock held throughout. True when it is all done; false when a long read kept the log from being cut, for [Checkpoints.ERASE_WAIT], or writes
+     * freed pages faster than they were given back.
      */
-    fun erase(): Boolean = alone { Checkpoints.erase(file) }
+    fun erase(): Boolean = Checkpoints.pacedErase(file) { step -> alone(step) }
 
     // ---- summaries by a local model (#12) ---------------------------------------------------------------------------
 

@@ -4,6 +4,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.Statement
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -116,15 +117,15 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
          * After the file's name too, for every connection to each of Mail's SQLite files (the store, the search index, the AI's
          * passages): what is deleted is overwritten with zeros where that costs no write more, in a page written anyway. FAST,
          * not ON: ON also writes every page freed whole again, as zeros, which made a new account's batches of headers take
-         * twice as long (SaveFetchedBench: 310 ms to 670 ms), and what is left in pages freed whole goes as the file is
-         * rewritten after signing out ([erase]).
+         * twice as long (SaveFetchedBench: 310 ms to 670 ms), and what is left in pages freed whole goes as they are given
+         * back after signing out ([pacedErase], [erase]).
          */
         const val SECURE = "secure_delete=fast"
 
         /**
          * What [file] is opened by, with [OFF] and [SECURE]. Not one with a `?` in its path: the driver takes what follows the
          * first for settings, and makes another file, named with them, of it. SQLite does that one's copying too, as it would
-         * without this, and leaves what is deleted in free space till [erase] rewrites the file.
+         * without this, and leaves what is deleted in free space till signing out gives it back ([pacedErase]).
          */
         fun name(file: Path) = if ('?' in file.toString()) file.toString() else "$file$OFF&$SECURE"
 
@@ -135,11 +136,11 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
         const val ERASE_WAIT = 10_000
 
         /**
-         * What was deleted from [file] gone from the disk too (signing out): the file written again whole (VACUUM), with no
-         * free space, so without what was deleted, then its log copied in and cut to nothing, as the log holds the pages from
-         * before each change. A store of 10,000 messages, 50 MB, took 0.4 s to 2.5 s on a busy computer. With no write going on:
-         * its writers' lock held, or nothing else writing it. True when the log was cut; false when a read went on for
-         * [ERASE_WAIT] ms, which keeps the pages it reads in the log.
+         * What was deleted from [file] gone from the disk too (signing out), for a file the window's writes don't wait for
+         * (the search index, the AI's passages; the store goes in steps, [pacedErase]): the file written again whole (VACUUM),
+         * with no free space, so without what was deleted, then its log copied in and cut to nothing, as the log holds the
+         * pages from before each change. With no write going on: its writers' lock held, or nothing else writing it. True
+         * when the log was cut; false when a read went on for [ERASE_WAIT] ms, which keeps the pages it reads in the log.
          */
         fun erase(file: Path): Boolean {
             // Opening it would make an empty one.
@@ -148,14 +149,75 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
         }
 
         /** The same on [conn], a connection to the file with no transaction open: how long it waits for others is as it was after. */
-        fun erase(conn: Connection): Boolean = conn.createStatement().use { st ->
+        fun erase(conn: Connection): Boolean = waiting(conn) { st ->
+            st.execute("VACUUM")
+            cut(st)
+        }
+
+        /** [block] on [conn] waiting up to [ERASE_WAIT] ms for others; how long it waits is as it was after. */
+        private fun <T> waiting(conn: Connection, block: (Statement) -> T): T = conn.createStatement().use { st ->
             val was = st.executeQuery("PRAGMA busy_timeout").use { it.next(); it.getInt(1) }
             st.execute("PRAGMA busy_timeout=$ERASE_WAIT")
             try {
-                st.execute("VACUUM")
-                st.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)").use { it.next(); it.getInt(1) == 0 }
+                block(st)
             } finally {
                 st.execute("PRAGMA busy_timeout=$was")
+            }
+        }
+
+        /** The log copied in and cut to nothing: true unless a read kept it from being. */
+        private fun cut(st: Statement): Boolean = st.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)").use { it.next(); it.getInt(1) == 0 }
+
+        /** SQLite's `auto_vacuum` of a file that gives back its free pages when asked (`incremental_vacuum`). */
+        private const val INCREMENTAL = 2
+
+        /** How many pages each step of [pacedErase] gives back: about 4 MB, a few tens of ms. */
+        const val ERASE_STEP = 1000
+
+        /**
+         * A new [file] made to give back its free pages in steps ([pacedErase]): SQLite's `auto_vacuum=INCREMENTAL`, which is
+         * set only on a file without tables, so before anything else opens it. One there already is left as it is.
+         */
+        fun paced(file: Path) {
+            if (Files.exists(file)) return
+            DriverManager.getConnection("jdbc:sqlite:${name(file)}").use { c ->
+                c.createStatement().use { it.execute("PRAGMA auto_vacuum=INCREMENTAL"); it.execute("PRAGMA journal_mode=WAL") }
+            }
+        }
+
+        /**
+         * [erase] in steps, for the store, whose writers wait for each: each [alone] (with its writers' lock held), so others
+         * write between: rewriting a store of 1.1 GB whole kept them waiting 4.3 s; in steps, 0.5 s at most (SignOutEraseBench).
+         * In a file that gives back its free pages ([paced]), [ERASE_STEP] of them at a time go (`incremental_vacuum`), each moved over by a page from the file's end or
+         * cut off with it, so none is left with what was deleted; what is deleted in a page still used was overwritten as it
+         * was deleted ([SECURE]). Then the log is copied in, most of it with others writing, and cut to nothing. A file from
+         * before is rewritten whole once (VACUUM), made to give back its free pages from then on. True when all of it is done;
+         * false when a read kept the log from being cut, for [ERASE_WAIT] ms, or others freed pages as fast as they were given back.
+         */
+        fun pacedErase(file: Path, alone: (() -> Unit) -> Unit): Boolean {
+            if (!Files.exists(file)) return true
+            return DriverManager.getConnection("jdbc:sqlite:${name(file)}").use { conn ->
+                waiting(conn) { st ->
+                    fun ask(pragma: String) = st.executeQuery("PRAGMA $pragma").use { it.next(); it.getLong(1) }
+                    var done = false
+                    if (ask("auto_vacuum") != INCREMENTAL.toLong()) {
+                        alone { st.execute("PRAGMA auto_vacuum=INCREMENTAL"); st.execute("VACUUM"); done = cut(st) }
+                    } else {
+                        // Pages others' writes free meanwhile go too; should they free them faster than this gives them back,
+                        // it stops, false, to be done again ([org.liberationdata.mail.accounts.Accounts.eraseLeft]).
+                        var left = ask("freelist_count")
+                        while (left > 0) {
+                            // executeUpdate, which steps it to its end: execute gives back one page only.
+                            var now = left
+                            alone { st.executeUpdate("PRAGMA incremental_vacuum($ERASE_STEP)"); now = ask("freelist_count") }
+                            if (now >= left) return@waiting false
+                            left = now
+                        }
+                        st.executeQuery("PRAGMA wal_checkpoint(PASSIVE)").use { it.next() }
+                        alone { done = cut(st) }
+                    }
+                    done
+                }
             }
         }
     }

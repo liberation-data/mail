@@ -3,6 +3,7 @@ package org.liberationdata.mail.store
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.html.Snippets
 import org.liberationdata.mail.search.SearchIndex
+import org.liberationdata.mail.search.beside
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 
@@ -67,13 +68,14 @@ class SnippetRepair(
             val page = store.bodies(some).values
             val fixed = page.filter { b -> b.text?.let(Snippets::isHtml) == true }.map { b -> b.copy(text = HtmlSafety.text(b.text!!), plain = false) }
             if (fixed.isEmpty()) continue
-            store.alone {
+            // After an erase of the search index going on, not with the store's lock held waiting for it.
+            index.beside(store) { store.alone {
                 // Not one deleted, or signed out of, since it was read; and with the sender and subject it has now, as they may have been put right (#601).
                 val still = store.bodies(fixed.map { it.id }).let { kept -> fixed.mapNotNull { b -> kept[b.id]?.copy(text = b.text, plain = b.plain) } }
                 // Searched as words first: kept as words, a body isn't looked at again.
                 index?.index(still)
                 store.saveBodies(still)
-            }
+            } }
             changed += fixed.size
             written++
         }

@@ -16,7 +16,7 @@
  * the next start, not sent, for the person to send again or not (#512).
  */
 import { useSyncExternalStore } from 'react'
-import { keyringOpen, knownAccounts, refreshAccounts, whenKeyringOpens } from './accounts'
+import { isSignedOutOf, keyringOpen, knownAccounts, refreshAccounts, whenKeyringOpens, whenSignedOut } from './accounts'
 import { accountLabel, duration, filesWords, kindOf, logRef, seconds, toAppLog } from './outboxLog'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
@@ -190,6 +190,12 @@ export function createOutbox({
   const keep = (sendId: string, going = false) => {
     const item = find(sendId)
     if (!kept || !item || item.message.draft) return
+    // Not one of an account signed out of: signing out erases the account's data from disk, not only from Mail's view.
+    if (isSignedOutOf(item.message.account)) {
+      safe.delete(sendId)
+      kept.remove(sendId)
+      return
+    }
     const { state, ...rest } = item
     // Not the words of one looked for and not found: they offer to send it all the same, and it is looked for again.
     const why = state.k === 'failed' && !state.looked ? { why: state.error } : {}
@@ -350,6 +356,14 @@ export function createOutbox({
         wait(i.message.sendId, 0)
       }
     },
+    /** The account at [address] signed out of: what is kept of its messages goes now, not at the next start. */
+    forgetAccount(address: string) {
+      for (const { message } of kept?.list() ?? []) {
+        if (message.account?.toLowerCase() !== address.toLowerCase()) continue
+        safe.delete(message.sendId)
+        kept?.remove(message.sendId)
+      }
+    },
     get items() {
       return items
     },
@@ -377,6 +391,7 @@ const pretend: Send = async () => ({ sent: true, id: 'prototype' })
 /** The app's Outbox: every window of the app shares the page, so this one queue. */
 export const outbox = createOutbox(SOURCE === 'service' ? { send: sendMessage, kept: storedMessages(), log: toAppLog } : { send: pretend })
 whenKeyringOpens(() => outbox.release())
+whenSignedOut(address => outbox.forgetAccount(address))
 // Opened as it was asked, the change may be told already.
 outbox.watch(e => {
   if (e.kind === 'held') void refreshAccounts().then(now => now && keyringOpen(now) && outbox.release())

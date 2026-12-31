@@ -243,6 +243,28 @@ class SignOutErasesTest {
     }
 
     @Test
+    fun `a store from before, which gives back no free pages in steps, is rewritten whole once, and gives them back in steps after`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        // As SQLite makes a file of itself, without auto_vacuum.
+        DriverManager.getConnection("jdbc:sqlite:${data.resolve("mail.db")}").use { c -> c.createStatement().use { it.execute("PRAGMA journal_mode=WAL") } }
+        fun autoVacuum() = DriverManager.getConnection("jdbc:sqlite:${data.resolve("mail.db")}").use { c -> c.createStatement().use { st -> st.executeQuery("PRAGMA auto_vacuum").use { it.next(); it.getInt(1) } } }
+        Mail().use { mail ->
+            assertEquals(0, autoVacuum())
+            val a = mail.signIn(ada)
+            mail.signIn(bea)
+            assertTrue(mail.accounts.remove(a))
+            assertEquals(emptyList(), found(ada))
+            assertEquals(2, autoVacuum(), "incremental from then on")
+            val again = mail.signIn(ada)
+            assertTrue(mail.accounts.remove(again))
+            assertEquals(emptyList(), found(ada))
+            assertEquals(bea.all.toSet(), found(bea).map { it.substringBefore(" in ") }.toSet(), "the other's words are all still there")
+        }
+        assertEquals(emptyList(), found(ada), "once the stores are closed")
+    }
+
+    @Test
     fun `an erase kept from being over, by reads going on then Mail stopping, is over at the next start`() {
         server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
         server.start()
