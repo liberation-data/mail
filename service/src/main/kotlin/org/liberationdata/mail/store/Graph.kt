@@ -253,7 +253,7 @@ data class ThreadNode(
     @RangeIndex val conversation: String? = null,
     /**
      * The split ([SplitNode], by its id) whose part of a provider thread this is ([Splits.part]); null for the
-     * provider's thread itself.
+     * provider's thread itself, and for its junk ([Splits.junk]).
      */
     @RangeIndex val split: String? = null,
     /** True when [conversation] is set, else null: so an account's threads in conversations are found by an equality. */

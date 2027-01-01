@@ -8,6 +8,7 @@ import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.QuietMoved
 import org.liberationdata.mail.store.QuietRule
+import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.sync.QuietAtGmail
 import java.net.InetSocketAddress
 import java.nio.file.Files
@@ -60,6 +61,74 @@ class ThreadChangesTest {
         store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
         fun gm(id: String, at: Long) = GmailMessage(id, "gt1", gmail.getValue(id).toList(), "s", at, 100, "text/plain", mapOf("from" to "Tess <tess@example.org>", "to" to "me@example.com", "subject" to "Saturday"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, gm("gm1", 1000)), Mapping.parse(acct, gm("gm2", 2000))))
+    }
+
+    @Test
+    fun `not junk on the junk of a conversation changes that message alone, and its Undo puts it back (#856)`() {
+        gmail["gm2"] = mutableSetOf("SPAM", "UNREAD")
+        store.setLabels(acct, mapOf(Ids.message(acct, "gm2") to setOf("SPAM", "UNREAD")))
+        val junk = org.liberationdata.mail.store.Splits.junk(thread)
+        val before = gmail.getValue("gm1").toSet()
+        val did = mutableListOf<Did>()
+        changes().apply(junk, ThreadChange(mailbox = "inbox"), null) { did += it }
+        assertTrue("INBOX" in gmail.getValue("gm2") && "SPAM" !in gmail.getValue("gm2"))
+        assertEquals(before, gmail.getValue("gm1").toSet())
+        assertEquals(null, store.thread(junk))
+        changes().undo(did, null)
+        assertTrue("SPAM" in gmail.getValue("gm2") && "INBOX" !in gmail.getValue("gm2"))
+        assertEquals("spam", store.thread(junk)!!.mailbox)
+    }
+
+    @Test
+    fun `a conversation moved to Junk or its junk to the Trash, and each Undo, leaves the other messages as they were (#856)`() {
+        val spam = setOf("SPAM", "UNREAD")
+        gmail["gm2"] = spam.toMutableSet()
+        store.setLabels(acct, mapOf(Ids.message(acct, "gm2") to spam))
+        val junk = org.liberationdata.mail.store.Splits.junk(thread)
+        val before = gmail.getValue("gm1").toSet()
+        fun shown(t: String) = store.messagesOf(listOf(t)).map { it.providerId }
+        // All of it junk: one conversation in Junk. Undo: the rest back, the junk apart again.
+        val moved = mutableListOf<Did>()
+        changes().apply(thread, ThreadChange(mailbox = "spam"), null) { moved += it }
+        assertEquals(listOf("gm1", "gm2"), shown(thread))
+        assertEquals("spam", store.thread(thread)!!.mailbox)
+        assertNull(store.thread(junk))
+        changes().undo(moved, null)
+        assertEquals(before to spam, gmail.getValue("gm1").toSet() to gmail.getValue("gm2").toSet())
+        assertEquals(listOf("gm1") to listOf("gm2"), shown(thread) to shown(junk))
+        // The junk to the Trash and back: its thread gone meanwhile.
+        val binned = mutableListOf<Did>()
+        changes().apply(junk, ThreadChange(mailbox = "trash"), null) { binned += it }
+        assertEquals(before, gmail.getValue("gm1").toSet())
+        assertTrue("TRASH" in gmail.getValue("gm2"))
+        assertNull(store.thread(junk))
+        // Listed in the Trash on its own, also once the conversation is there.
+        val inTrash = org.liberationdata.mail.store.Splits.binned(thread)
+        assertEquals(listOf(inTrash), store.threads(acct, org.liberationdata.mail.store.Place.TRASH, 10, null).map { it.id })
+        assertEquals(listOf("gm1") to listOf("gm2"), shown(thread) to shown(inTrash))
+        val good = mutableListOf<Did>()
+        changes().apply(thread, ThreadChange(mailbox = "trash"), null) { good += it }
+        assertEquals(listOf("gm1") to listOf("gm2"), shown(thread) to shown(inTrash))
+        assertTrue(store.thread(thread)!!.conversationOf != store.thread(inTrash)!!.conversationOf)
+        changes().undo(good, null)
+        changes().undo(binned, null)
+        assertNull(store.thread(inTrash))
+        assertEquals(before to spam, gmail.getValue("gm1").toSet() to gmail.getValue("gm2").toSet())
+        assertEquals(listOf("gm1") to listOf("gm2"), shown(thread) to shown(junk))
+    }
+
+    @Test
+    fun `a conversation changed while its junk is apart leaves the junk as it is, and so does Undo (#856)`() {
+        gmail["gm2"] = mutableSetOf("SPAM", "UNREAD")
+        store.setLabels(acct, mapOf(Ids.message(acct, "gm2") to setOf("SPAM", "UNREAD")))
+        val before = gmail.getValue("gm1").toSet()
+        for (change in listOf(ThreadChange(mailbox = "trash"), ThreadChange(mailbox = "archive"), ThreadChange(unread = false, flagged = true))) {
+            val did = mutableListOf<Did>()
+            changes().apply(thread, change, null) { did += it }
+            assertEquals(setOf("SPAM", "UNREAD"), gmail.getValue("gm2").toSet(), "$change")
+            changes().undo(did, null)
+            assertEquals(before to setOf("SPAM", "UNREAD"), gmail.getValue("gm1").toSet() to gmail.getValue("gm2").toSet(), "$change")
+        }
     }
 
     @AfterTest

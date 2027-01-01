@@ -624,6 +624,19 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `what the account sent or is writing, or is in the Trash, isn't moved to Junk (#857)`() {
+        folder("Junk")
+        folder("Trash")
+        append("Trash", message("Binned"))
+        append("Sent", message("Went", from = email))
+        append("Drafts", message("Begun", from = email), Flags.Flag.DRAFT)
+        sync()
+        for (subject in listOf("Went", "Begun", "Binned")) changes().apply(thread(subject).id, ThreadChange(mailbox = "spam"))
+        assertEquals(listOf(setOf("Went"), setOf("Begun"), setOf("Binned"), emptySet()), listOf("Sent", "Drafts", "Trash", "Junk").map(::subjects))
+        assertEquals(listOf("sent", "drafts"), listOf("Went", "Begun").map { thread(it).mailbox })
+    }
+
+    @Test
     fun `putting mail in Quiet is refused in words, and taking it out is nothing to do`() {
         append("INBOX", message("News"))
         sync()

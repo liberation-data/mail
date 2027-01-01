@@ -178,7 +178,8 @@ The full reasoning for `gmail.modify` (the box takes the console text at the end
 >   `users.threads.untrash`. Gmail empties its Trash after 30 days as usual; Mail never deletes a message.
 > - **Move to Junk, and Not junk** *(added after the submission of 2027-01-01, for #850: not in what Google was sent)*:
 >   `users.threads.modify` adding `SPAM` and removing `INBOX`; Not junk removes `SPAM` and adds `INBOX`, in the Primary
->   tab. Only when the user chooses it: no model or rule decides what is junk. Gmail empties its Spam after about 30 days
+>   tab. For junk inside a conversation that isn't junk, `users.messages.modify` with the same labels, on that message
+>   alone. Only when the user chooses it: no model or rule decides what is junk. Gmail empties its Spam after about 30 days
 >   as usual, and Mail's copy goes with it.
 > - **Quiet** (newsletters and notifications kept out of the Inbox, by Gmail's own tabs): moving a conversation out of
 >   Quiet puts it in Gmail's Primary tab (`users.threads.modify` adding `CATEGORY_PERSONAL` and removing the Promotions,

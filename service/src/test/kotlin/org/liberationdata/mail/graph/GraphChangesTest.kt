@@ -174,6 +174,35 @@ class GraphChangesTest {
     }
 
     @Test
+    fun `what the account sent or is writing, or is in Deleted Items, stays where it is when its conversation goes to Junk, and not junk leaves it there (#857)`() {
+        ms.deliver(msg("m1"))
+        ms.deliver(msg("m2", folder = "F-SENT", from = email))
+        ms.deliver(msg("m3", folder = "F-DRAFTS", from = email).apply { isDraft = true })
+        ms.deliver(msg("m4", folder = "F-TRASH"))
+        sync()
+        fun folders() = listOf("m1", "m2", "m3", "m4").map { ms.messages.getValue(it).folder }
+        apply(ThreadChange(mailbox = "spam"))
+        assertEquals(listOf("F-JUNK", "F-SENT", "F-DRAFTS", "F-TRASH"), folders())
+        // In Junk on its own (#856), and put back from there.
+        val junk = org.liberationdata.mail.store.Splits.junk(thread())
+        assertEquals("spam", store.thread(junk)!!.mailbox)
+        apply(ThreadChange(mailbox = "inbox"), junk)
+        assertEquals(listOf("F-INBOX", "F-SENT", "F-DRAFTS", "F-TRASH"), folders())
+        assertEquals("inbox", store.thread(thread())!!.mailbox)
+        assertEquals(null, store.thread(junk))
+        // From Junk to Deleted Items: on its own there too, also once the sync has told of the move, and put back.
+        apply(ThreadChange(mailbox = "spam"))
+        apply(ThreadChange(mailbox = "trash"), junk)
+        sync()
+        val binned = org.liberationdata.mail.store.Splits.binned(junk)
+        assertEquals(listOf("m1"), store.messagesOf(listOf(binned)).map { it.providerId })
+        assertEquals("trash", store.thread(binned)!!.mailbox)
+        apply(ThreadChange(mailbox = "inbox"), binned)
+        assertEquals(listOf("F-INBOX", "F-SENT", "F-DRAFTS", "F-TRASH"), folders())
+        assertEquals(null, store.thread(binned))
+    }
+
+    @Test
     fun `a move answered with another id moves the stored message to it in place, its conversation kept`() {
         ms.deliver(msg("m1"))
         sync()

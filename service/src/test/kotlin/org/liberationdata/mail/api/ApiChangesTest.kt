@@ -267,6 +267,45 @@ class ApiChangesTest {
     }
 
     @Test
+    fun `Undo of Not junk finds the message in the conversation it went back to, once, and only for an account shown (#856)`() {
+        val message = Ids.message(ada, "j1")
+        fun junkOf(acct: String) = Splits.junk(Ids.thread(acct, "t1"))
+        for (acct in listOf(ada, eve)) store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("j1", "t1", listOf("SPAM"), "win", 2000, 100, "text/plain", mapOf("from" to "Win <win@example.net>", "subject" to "Hi")))))
+        val undone = Collections.synchronizedList(mutableListOf<String>())
+        val changer = object : ThreadChanger {
+            override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
+                did(Did(message, "j1", setOf("INBOX"), setOf("SPAM")))
+                store.setLabels(ada, mapOf(message to setOf("INBOX")))
+            }
+            override fun undo(did: List<Did>, deadline: Long?) {
+                undone += did.map { it.message }
+            }
+        }
+        val at = ServerSocket(0).use { it.localPort }
+        var shown = setOf(ada)
+        val api = ApiServer(store, null, at, secret = secret, accounts = accounts, changesOf = { a -> changer.takeIf { a in shown } })
+        api.start()
+        try {
+            val junk = junkOf(ada)
+            assertEquals(emptyList<Any>(), change("""{"threads":["$junk"],"mailbox":"inbox","step":"s1"}""", at = at).second["failed"])
+            assertEquals(null, store.thread(junk))
+            // Signed out of for now: said so, and still to be undone.
+            shown = emptySet()
+            assertEquals("Mail isn't signed in to ada@example.org.", ((change("""{"threads":["$junk"],"undo":"s1"}""", at = at).second["failed"] as List<*>).single() as Map<*, *>)["error"])
+            shown = setOf(ada)
+            // Asked twice (the answer was lost): nothing more to do, and not said to have failed.
+            repeat(2) { assertEquals(emptyList<Any>(), change("""{"threads":["$junk"],"undo":"s1"}""", at = at).second["failed"]) }
+            assertEquals(listOf(message), undone.toList())
+            // A step Mail doesn't know, of a thread gone; and an account not shown.
+            for ((id, step) in listOf(junk to "s2", junkOf(eve) to "s1")) {
+                assertEquals(listOf(mapOf("id" to id, "error" to "That conversation is gone.")), change("""{"threads":["$id"],"undo":"$step"}""", at = at).second["failed"])
+            }
+        } finally {
+            api.stop()
+        }
+    }
+
+    @Test
     fun `Undo that left a message moved since says so, marked as taken back for the rest, once (#353)`() {
         val t = Ids.thread(ada, "t1")
         val at = ServerSocket(0).use { it.localPort }
