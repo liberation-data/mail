@@ -82,6 +82,9 @@ class ServerDiscoveryTest {
     fun neverTheRealFornax4j() {
         // fornax-api's own idea of the account's home, and so of its install record and shared server: this run's.
         assertEquals(home.toString(), AccountHome.home())
+        // And its `/` for the machine's install record: this run's too, never /usr/share.
+        assertEquals(TestAccountHome.ROOT.toString(), AccountHome.systemRoot())
+        assertFalse(TestAccountHome.MACHINE_RECORD.startsWith(Path.of("/usr")))
         assertFalse(home.startsWith(Path.of(System.getProperty("user.home"))), "the tests' account home is in the real home")
         for (name in listOf("FORNAX_DATA_DIR", "FORNAX_SERVER_COMMAND", "FORNAX_HOME", "FORNAX_BIN_DIR", "XDG_DATA_HOME"))
             assertNull(System.getenv(name), "$name reaches the tests")
@@ -94,6 +97,7 @@ class ServerDiscoveryTest {
         server.stop(0)
         // The account home is one for the whole run: what a test installed there goes.
         home.resolve(".local").toFile().deleteRecursively()
+        TestAccountHome.ROOT.resolve("usr").toFile().deleteRecursively()
         logs.forEach { assertFalse(token in it, "token in the log: $it") }
         // The stale check never sends the token: it is a challenge the server answers.
         assertTrue(asked.filter { it.first == "/health" }.all { it.second == null }, "the token was sent to /health")
@@ -134,6 +138,26 @@ class ServerDiscoveryTest {
         Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString(mode))
         Files.writeString(install.resolve("install.json"),
             """{"format": 1, "launcher": "$launcher", "version": "$recorded", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}""")
+        return launcher
+    }
+
+    /**
+     * A made-up Fornax4j installed for all users, as Fornax4j Studio's rpm and deb install it: its launcher at
+     * `<root>/usr/bin/fornax`, and the machine's install record naming it, both under the tests' stand-in for `/`
+     * ([TestAccountHome.ROOT]). Run, the launcher notes its arguments and writes the made-up server's discovery file.
+     */
+    private fun installForAllUsers(recorded: String = "0.4.14"): Path {
+        val prepared = Files.writeString(dir.resolve("prepared.json"), json())
+        val launcher = Files.createDirectories(TestAccountHome.ROOT.resolve("usr/bin")).resolve("fornax")
+        Files.writeString(launcher, """
+            |#!/bin/sh
+            |echo "rpm ${'$'}*" >> '$launched'
+            |umask 077; mkdir -p '${file.parent}' && cp '$prepared' '$file' && exit 0
+            |""".trimMargin())
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwx------"))
+        Files.createDirectories(TestAccountHome.MACHINE_RECORD.parent)
+        Files.writeString(TestAccountHome.MACHINE_RECORD,
+            """{"format": 1, "launcher": "$launcher", "version": "$recorded", "installedBy": "dnf", "installedAt": "2026-12-31T01:02:03Z"}""")
         return launcher
     }
 
@@ -275,14 +299,18 @@ class ServerDiscoveryTest {
     fun `with no install, nothing is started, and Mail goes on without models`() {
         val found = assertIs<Found.NotRunning>(discovery().find(Start.ALLOWED))
         assertTrue(found.why.startsWith("Mail can't start Fornax4j: Fornax4j isn't installed"), found.why)
-        // It looked only in this run's account home: install.json, then where install.sh puts the launcher.
+        // It looked only in this run's account home (install.json, then where install.sh puts the launcher), then at the
+        // machine's install record under the tests' stand-in for `/`, never the real one.
         assertTrue(home.resolve(".local/share/fornax/install.json").toString() in found.why, found.why)
+        assertTrue(TestAccountHome.MACHINE_RECORD.toString() in found.why, found.why)
+        assertFalse(" /usr/share/fornax4j" in found.why, found.why)
         assertFalse(Path.of(System.getProperty("user.home"), ".local").toString() + "/" in found.why, found.why)
     }
 
     @Test
-    fun `Fornax4j installed for all users, where fornax-api doesn't look, is said with its launcher, and never run (#805)`() {
-        // As Fornax4j Studio's rpm and deb put it at /usr/bin/fornax: here, a made-up one in this run's account home.
+    fun `Fornax4j installed for all users with no record of it is said with its launcher, and never run (#805)`() {
+        // As Fornax4j Studio's rpm and deb up to 0.4.13 put it at /usr/bin/fornax, writing no machine's record: here, a
+        // made-up one in this run's account home.
         val bin = Files.createDirectories(home.resolve(".local/usr/bin"))
         val shared = Files.writeString(bin.resolve("fornax"), "#!/bin/sh\necho shared >> '$launched'\n")
         Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"))
@@ -305,6 +333,109 @@ class ServerDiscoveryTest {
         Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"))
         installLauncher()
         assertTrue(assertIs<Found.Running>(d.find(Start.ALLOWED)).startedByMail)
+        assertEquals(1, runs().size)
+    }
+
+    @Test
+    fun `Fornax4j installed for all users, found through the machine's install record, is started by itself (#805)`() {
+        val launcher = installForAllUsers()
+        // A launcher at a place for all users is there too, as the rpm puts it: the record's is the one started.
+        val d = discovery(forAllUsers = listOf(launcher))
+        assertEquals("0.4.14", d.installedVersion())
+        val found = assertIs<Found.Running>(d.find(Start.ALLOWED))
+        assertTrue(found.startedByMail)
+        assertEquals(port, found.server.port)
+        // Run once, by its own path, asked for a shared server in Mail's data directory.
+        val run = runs().single()
+        assertTrue(run.startsWith("rpm server --detach"), run)
+        assertTrue("--data-dir $dir" in run, run)
+        assertTrue(logs.any { "started the Fornax4j server" in it }, logs.toString())
+        // A look that may not start one joins it, and says Mail started it.
+        assertTrue(assertIs<Found.Running>(d.find()).startedByMail)
+        assertEquals(1, runs().size)
+    }
+
+    @Test
+    fun `the account's own launcher comes before the machine's install record, whose version then says nothing (#805)`() {
+        installForAllUsers()
+        // A launcher where install.sh puts one, with no record of the account's: fornax-api runs it first.
+        val prepared = Files.writeString(dir.resolve("prepared.json"), json())
+        val own = Files.createDirectories(home.resolve(".local/bin")).resolve("fornax")
+        Files.writeString(own, "#!/bin/sh\necho \"own ${'$'}*\" >> '$launched'\numask 077; mkdir -p '${file.parent}' && cp '$prepared' '$file' && exit 0\n")
+        Files.setPosixFilePermissions(own, PosixFilePermissions.fromString("rwx------"))
+        val d = discovery()
+        assertNull(d.installedVersion())
+        assertTrue(assertIs<Found.Running>(d.find(Start.ALLOWED)).startedByMail)
+        assertTrue(runs().single().startsWith("own server --detach"), runs().toString())
+    }
+
+    @Test
+    fun `the machine's install record put in place while Mail is open is started by the next look (#805)`() {
+        val d = discovery()
+        assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        // Fornax4j Studio's rpm installed meanwhile: a change, so the next look starts it, once.
+        installForAllUsers()
+        assertTrue(assertIs<Found.Running>(d.find(Start.IF_CHANGED)).startedByMail)
+        assertEquals(1, runs().size)
+    }
+
+    @Test
+    fun `a machine's install record whose app has moved is passed over as fornax-api passes it, its version saying nothing (#805)`() {
+        val launcher = installForAllUsers()
+        // Its launcher is still there and runnable, but the app it names has gone: fornax-api passes the record over.
+        val app = TestAccountHome.ROOT.resolve("opt/Fornax4j Studio")
+        Files.writeString(TestAccountHome.MACHINE_RECORD,
+            """{"format": 1, "launcher": "$launcher", "version": "0.4.10", "installedBy": "dnf", "app": "$app"}""")
+        val d = discovery()
+        assertNull(d.installedVersion())
+        // Said as moved, not as an old install to update.
+        val found = assertIs<Found.NotRunning>(d.find(Start.ALLOWED))
+        assertEquals(Stuck.MOVED to app.toString(), found.stuck to found.app)
+        assertEquals(emptyList(), runs())
+    }
+
+    @Test
+    fun `a launcher the machine's install record names that others could change is refused, never run, and said as installed (#805)`() {
+        val launcher = installForAllUsers()
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwxrwxrwx"))
+        val d = discovery()
+        assertNull(d.installedVersion())
+        val found = assertIs<Found.NotRunning>(d.find(Start.ALLOWED))
+        assertEquals(Stuck.NOT_STARTED, found.stuck)
+        assertTrue("refused the launcher the install record ${TestAccountHome.MACHINE_RECORD} names" in found.why, found.why)
+        assertEquals(emptyList(), runs())
+    }
+
+    @Test
+    fun `a machine's install record others could change is refused, and its launcher never run (#805)`() {
+        installForAllUsers()
+        Files.setPosixFilePermissions(TestAccountHome.MACHINE_RECORD, PosixFilePermissions.fromString("rw-rw-rw-"))
+        val found = assertIs<Found.NotRunning>(discovery().find(Start.ALLOWED))
+        assertEquals(Stuck.NOT_INSTALLED, found.stuck)
+        assertTrue("refused the install record ${TestAccountHome.MACHINE_RECORD}" in found.why, found.why)
+        assertEquals(emptyList(), runs())
+    }
+
+    @Test
+    fun `an install whose app has moved is said as that, with where the app was, and started once the app writes its record again (#805)`() {
+        // As Fornax4j Studio writes the account's record on each launch, naming its own folder: since moved.
+        val app = home.resolve(".local/Applications/Fornax4j Studio.app")
+        Files.createDirectories(install)
+        Files.writeString(install.resolve("install.json"),
+            """{"format": 1, "launcher": "${app.resolve("Contents/Resources/fornax")}", "version": "0.4.14", "installedBy": "studio", "app": "$app"}""")
+        val d = discovery()
+        val found = assertIs<Found.NotRunning>(d.find(Start.ALLOWED))
+        assertEquals(Stuck.MOVED to app.toString(), found.stuck to found.app)
+        // fornax-api's words, naming the record and the app, go to the log by their first line.
+        assertTrue(found.why.startsWith("Mail can't start Fornax4j: no Fornax4j server is running, and the app the install record"), found.why)
+        assertTrue(app.toString() in found.why, found.why)
+        // Not followed, and not an install Mail can't say more of: no version, nothing run.
+        assertNull(d.installedVersion())
+        assertEquals(Stuck.MOVED, assertIs<Found.NotRunning>(d.find(Start.IF_CHANGED)).stuck)
+        assertEquals(emptyList(), runs())
+        // Opened again where it is now, it writes the record again: the next look starts it.
+        installLauncher()
+        assertTrue(assertIs<Found.Running>(d.find(Start.IF_CHANGED)).startedByMail)
         assertEquals(1, runs().size)
     }
 

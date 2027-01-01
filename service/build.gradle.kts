@@ -86,8 +86,9 @@ dependencies {
     implementation("com.twelvemonkeys.imageio:imageio-webp:3.15.3")
     implementation("com.twelvemonkeys.imageio:imageio-jpeg:3.15.3")
     // Finding (and, with its install's launcher, starting) the Fornax4j server this user's apps share: Fornax4j's own
-    // client of its discovery file and its proof, SharedServer. No dependencies of its own. Built for Java 22.
-    implementation("org.fornax4j:fornax-api:0.4.12")
+    // client of its discovery file and its proof, SharedServer. No dependencies of its own. Built for Java 22. 0.4.14 finds
+    // an install for all users through the machine's install record, and says an install whose app has moved (#805).
+    implementation("org.fornax4j:fornax-api:0.4.14")
     // AI over the mail (#714): Embabel's agent platform, and Dice, which finds what a thread's messages say (its
     // propositions). Loaded in the background once the window's first pages are out (ai/Ai.kt); models only through Mail's
     // own client (ai/MailChatModel.kt). What they bring that Mail never loads is left out: aiLeftOut, below.
@@ -334,8 +335,9 @@ tasks.withType<Test> {
         val dir = root.get().folder.toString()
         systemProperty("java.io.tmpdir", dir)
         environment("TMPDIR", dir)
-        // Never the real Fornax4j: fornax-api finds the account's home through the tests' own AccountHome source
-        // (TestAccountHome, in this run's folder), and none of the variables that would send it to a real install, a
+        // Never the real Fornax4j: fornax-api finds the account's home, and the `/` under which it looks for the machine's
+        // install record (/usr/share/fornax4j/install.json), through the tests' own AccountHome source (TestAccountHome,
+        // in this run's folder), and none of the variables that would send it to a real install, a
         // real data directory or a launcher of their own reach the tests.
         listOf("FORNAX_DATA_DIR", "FORNAX_SERVER_COMMAND", "FORNAX_HOME", "FORNAX_BIN_DIR", "XDG_DATA_HOME")
             .forEach { environment.remove(it) }

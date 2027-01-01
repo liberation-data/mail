@@ -567,4 +567,23 @@ class FornaxModelsTest {
             TestAccountHome.HOME.resolve(".local").toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `an install whose app has moved is said as that, with where the app was, and Settings is told (#805)`() {
+        // A made-up record of the tests' own account home, naming an app folder that isn't there any more.
+        val install = Files.createDirectories(TestAccountHome.HOME.resolve(".local/share/fornax"))
+        val app = TestAccountHome.HOME.resolve(".local/Applications/Fornax4j Studio.app")
+        Files.writeString(install.resolve("install.json"),
+            """{"format": 1, "launcher": "${app.resolve("Contents/Resources/fornax")}", "version": "0.4.14", "installedBy": "studio", "app": "$app"}""")
+        try {
+            val m = FornaxModels(
+                ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, log = { logs += it }, mayStart = true, forAllUsers = emptyList()),
+                roles = { RoleModels.DEFAULT }, log = { logs += it },
+            )
+            val s = m.status(check = true, start = Start.ALLOWED)
+            assertEquals(listOf(ModelsStatus.NOT_RUNNING, "install-moved", app.toString(), null), listOf(s.state, s.stuck, s.app, s.launcher))
+        } finally {
+            TestAccountHome.HOME.resolve(".local").toFile().deleteRecursively()
+        }
+    }
 }
