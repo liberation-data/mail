@@ -105,6 +105,33 @@ describe('an old sign-in left in the keyring', () => {
     await waitFor(() => expect(document.activeElement).toBe(gone))
   })
 
+  it('removed once the person has gone on to something else, leaves the focus there', async () => {
+    let answer: (r: Response) => void = () => {}
+    removes = () => new Promise(r => (answer = r))
+    await shown()
+    const button = await screen.findByRole('button', { name: 'Remove old sign-in' })
+    button.focus()
+    fireEvent.click(button)
+    await screen.findByRole('button', { name: 'Removing…' })
+    const other = screen.getByRole('button', { name: 'Add account…' })
+    other.focus()
+    left = []
+    answer(Response.json({ left }))
+    await screen.findByText(/was removed from/)
+    expect(document.activeElement).toBe(other)
+  })
+
+  it('isn’t said to be removed once the keyring is locked: it may be there again, its account signed in to and out of since', async () => {
+    removes = () => Response.json({ left: (left = []) })
+    await shown()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove old sign-in' }))
+    await screen.findByText(/was removed from/)
+    // Locked, the keyring has none shown as left.
+    keyring = 'locked'
+    await told()
+    expect(screen.queryByText(/was removed from/)).toBeNull()
+  })
+
   it('isn’t said to be removed when another is left by the time it is, and that one goes some other way', async () => {
     removes = () => {
       left = [cy]

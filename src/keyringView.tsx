@@ -6,7 +6,7 @@
  */
 import { Button } from '@liberation-data/desk/react'
 import { useEffect, useRef, useState } from 'react'
-import { keyringWords, knownAccounts, leftGone, leftWords, removeLeft, unlockKeyring, useAccounts } from './accounts'
+import { keyringOpen, keyringWords, knownAccounts, leftGone, leftWords, removeLeft, unlockKeyring, useAccounts } from './accounts'
 
 export function KeyringNotice({ className = 'update-notice' }: { readonly className?: string }) {
   const accounts = useAccounts()
@@ -38,13 +38,15 @@ export function LeftInKeyring() {
   if (now !== seen) {
     setSeen(now)
     setError(null)
-    if (left.length) setGone(null)
+    // Nor while the keyring isn't open: what it has isn't known then, as of an account signed out of again.
+    if (left.length || !keyringOpen(accounts)) setGone(null)
   }
   const said = useRef<HTMLParagraphElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const held = useRef(false)
   useEffect(() => {
-    if (gone && held.current) said.current?.focus()
+    // Not taken from where the person went on to meanwhile.
+    if (gone && held.current && document.activeElement === document.body) said.current?.focus()
     held.current = false
   }, [gone])
   // Found locked, the keyring has the row go (it is tried again as it opens), but not what came of the press.
