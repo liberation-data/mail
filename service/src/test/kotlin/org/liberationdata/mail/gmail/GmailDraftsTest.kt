@@ -13,6 +13,7 @@ import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.sync.ContentFetcher
 import java.net.InetSocketAddress
@@ -556,6 +557,44 @@ class GmailDraftsTest {
         assertEquals("r-web", kept.serverId)
         assertEquals(1, kept.rev)
         assertTrue("\r\nSubject: From the web, edited\r\n" in drafts.getValue("r-web").second)
+    }
+
+    @Test
+    fun `a draft begun in Gmail and sent from here unchanged is sent as that draft, so none is left in Gmail`() {
+        val message = begunInGmail()
+        // Send keeps it here first, naming the one it was opened from.
+        save(1, adopt = message.id, open = true, sendId = "0b5b1a52-6c6e-4c1f-draft", bcc = "")
+        val up = uploader()
+        up.round()
+        send()
+        store.removeDraft(id, DraftTombstoneNode.SENT)
+        up.round()
+        assertEquals("POST /drafts/send", writes().last())
+        assertTrue(writes().none { it.startsWith("DELETE ") || it.startsWith("POST /messages") }, "${writes()}")
+        assertEquals(1, sent.size)
+        assertTrue(drafts.isEmpty())
+    }
+
+    @Test
+    fun `a draft begun in Gmail that no draft here was kept from is never changed or deleted there`() {
+        begunInGmail()
+        val up = uploader()
+        up.round(all = true)
+        // Discarded as it opened: the page asks to remove a draft the service never had.
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 0)
+        up.round(all = true)
+        up.round()
+        assertEquals(emptyList(), writes())
+        assertEquals(setOf("r-web"), drafts.keys)
+        assertEquals(1, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    /** A draft begun in Gmail, there and as the sync stored it, read. */
+    private fun begunInGmail(): MessageNode {
+        drafts["r-web"] = "m-web" to "Message-ID: <web-1@mail.gmail.com>\r\nTo: tess@example.org\r\nSubject: Plans\r\n"
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "Plans", "message-id" to "<web-1@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        return store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
     }
 
     /** A message in the account, in Gmail and stored: its store id. */
