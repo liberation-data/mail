@@ -289,6 +289,25 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-1', value: '{"rev":1}' }])
   })
 
+  it('an answer to a put the app refused, come after a sign-out, doesn’t bring back a copy the app deleted', async () => {
+    // The app refused the put (the disk), answered with the copy it had, then the sign-out deleted that.
+    let held = [{ kind: 'draft', id: 'd-1', value: '{"rev":1}' }]
+    const answers = []
+    const { native } = load({ answers: { 'mail:page-copies': () => held }, invokes: { 'mail:page-copy-put': () => new Promise(done => answers.push(done)) } })
+    const told = []
+    native.pageCopies.onUnkept((kind, id) => told.push(`${kind}:${id}`))
+    expect(native.pageCopies.list('draft')).toHaveLength(1)
+    native.pageCopies.put('draft', 'd-1', 'ada@example.org', '{"rev":2}')
+    native.signedOut(['ada@example.org'])
+    held = []
+    expect(native.pageCopies.list('draft')).toEqual([])
+    answers[0]({ value: '{"rev":1}' })
+    await new Promise(done => setImmediate(done))
+    expect(native.pageCopies.list('draft')).toEqual([])
+    // The page is still told it wasn't kept.
+    expect(told).toEqual(['draft:d-1'])
+  })
+
   it('an adopt after a reload holds only what the app kept, not one it dropped as of an account signed out of', () => {
     let kept = [{ kind: 'draft', id: 'd-1', value: '{"rev":1}' }]
     const answers = {

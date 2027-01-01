@@ -94,6 +94,12 @@ const updatesDo = (what, value) => ipcRenderer.send('mail:updates-do', what, val
 const COPY_KINDS = ['draft', 'removal', 'outbox'];
 const copyKey = (kind, id) => `${kind}:${id}`;
 let copies = null;
+/** Counts the times they are read from the app again (a sign-out, an adopt): an answer to a put asked before is in that. */
+let reads = 0;
+const readAgain = () => {
+  copies = null;
+  reads++;
+};
 function heldCopies() {
   if (copies) return copies;
   copies = new Map();
@@ -115,6 +121,7 @@ const unkeptListeners = new Set();
 function putCopy(c) {
   const key = copyKey(c.kind, c.id);
   const n = ++puts;
+  const read = reads;
   latestPut.set(key, n);
   Promise.resolve(ipcRenderer.invoke('mail:page-copy-put', c.kind, c.id, c.account, c.value))
     .catch(() => false)
@@ -122,10 +129,13 @@ function putCopy(c) {
       if (latestPut.get(key) !== n) return;
       latestPut.delete(key);
       if (kept === true) return;
-      // The app's answer is the truth: not this one, but what it has of it.
+      // The app's answer is the truth: not this one, but what it has of it. Unless read from the app again since: that
+      // reading came after it (the app answers in order), and a sign-out may have deleted the copy it answered with.
       const held = typeof kept?.value === 'string' ? kept.value : null;
-      if (copies && held === null) copies.delete(key);
-      else if (copies) copies.set(key, { ...c, value: held });
+      if (copies && read === reads) {
+        if (held === null) copies.delete(key);
+        else copies.set(key, { ...c, value: held });
+      }
       for (const listener of unkeptListeners) {
         try {
           listener(c.kind, c.id);
@@ -150,7 +160,7 @@ contextBridge.exposeInMainWorld('mailNative', {
   // from the app again at the next use, as it has them after (those read from its files name no account here).
   signedOut: accounts => {
     ipcRenderer.send('mail:signed-out', accountsOf(accounts));
-    copies = null;
+    readAgain();
   },
   pageCopies: {
     list: kind => [...heldCopies().values()].filter(c => c.kind === kind).map(c => ({ id: c.id, value: c.value })),
@@ -169,7 +179,7 @@ contextBridge.exposeInMainWorld('mailNative', {
       if (ipcRenderer.sendSync('mail:page-copies-adopt', given) !== true) return false;
       // Read from the app again at the next use, as it keeps them: those it had already stay as they were, and one of an
       // account signed out of is dropped.
-      copies = null;
+      readAgain();
       return true;
     },
     onUnkept: listener => {
