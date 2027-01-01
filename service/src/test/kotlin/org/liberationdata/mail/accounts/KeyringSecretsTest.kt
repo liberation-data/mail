@@ -24,7 +24,8 @@ import kotlin.test.assertTrue
 
 /**
  * The real system keyring, only when asked (MAIL_KEYRING_TEST=1): a dummy entry under a test service name, written,
- * read and deleted. Off by default, as a developer's keyring isn't the tests' to touch; the release build asks on Windows.
+ * read and deleted. Off by default, as a developer's keyring isn't the tests' to touch; the release build asks on Windows. On a Mac, from a terminal on its
+ * own screen: over ssh the login Keychain can't be reached, and the first write fails.
  */
 class KeyringSecretsTest {
     @Test

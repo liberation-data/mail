@@ -196,7 +196,7 @@ it('the preload says which account was signed out of, so the app deletes its cop
   native.signedOut('imap:Ada@Example.org', ['imap:Ada@Example.org', 'Ada@Example.org', 7])
   native.signedOut('imap:ada@example.org', 'nothing')
   // The id as the service has it, for the opened files and the cache's note; the copies' accounts lowercased.
-  expect(sent).toEqual([['mail:signed-out', 'imap:Ada@Example.org', ['imap:ada@example.org', 'ada@example.org']], ['mail:signed-out', 'imap:ada@example.org', []]])
+  expect(sent).toEqual([['mail:signed-out', 'imap:Ada@Example.org', ['imap:ada@example.org', 'ada@example.org'], null], ['mail:signed-out', 'imap:ada@example.org', [], null]])
 })
 
 describe('preload, the page’s copies in the app’s files (#814)', () => {
@@ -274,7 +274,7 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     expect(again.pageCopies.list('draft')).toEqual([{ id: 'd-2', value: '{}' }])
     native.signedOut('imap:ada@example.org', ['ada@example.org'])
     expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-2', value: '{}' }])
-    expect(sent.at(-1)).toEqual(['mail:signed-out', 'imap:ada@example.org', ['ada@example.org']])
+    expect(sent.at(-1)).toEqual(['mail:signed-out', 'imap:ada@example.org', ['ada@example.org'], null])
   })
 
   it('a draft the app refused is held as the app has it, its copy before or none', async () => {
@@ -337,6 +337,23 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     const { native, sent } = load()
     native.signedIn(['gmail:Ada@Example.org', 'Ada@Example.org', 7, ''])
     native.signedIn('nothing')
-    expect(sent).toEqual([['mail:signed-in', ['gmail:ada@example.org', 'ada@example.org']], ['mail:signed-in', []]])
+    expect(sent).toEqual([['mail:signed-in', ['gmail:ada@example.org', 'ada@example.org'], null], ['mail:signed-in', [], null]])
+  })
+
+  it('asks the app for the sign-outs no page said were done (#844)', () => {
+    expect(load({ answers: { 'mail:signing-out': () => ['imap:Ada@Example.org'] } }).native.signingOut()).toEqual(['imap:Ada@Example.org'])
+    expect(load({ answers: { 'mail:signing-out': () => null } }).native.signingOut()).toEqual([])
+  })
+
+  it('tells when an account was signed out of, or is listed as signed in to, and nothing of a sign-in at a time it can’t read (#844)', () => {
+    const { native, sent } = load()
+    const at = { started: 100, run: 'r', n: 3 }
+    native.signedOut('gmail:ada@example.org', ['ada@example.org'], { ...at, more: 1 })
+    native.signedIn(['ada@example.org'], at)
+    native.signedIn(['ada@example.org'], { started: 'soon' })
+    expect(sent.filter(([to]) => to.startsWith('mail:signed-'))).toEqual([
+      ['mail:signed-out', 'gmail:ada@example.org', ['ada@example.org'], at],
+      ['mail:signed-in', ['ada@example.org'], at],
+    ])
   })
 })

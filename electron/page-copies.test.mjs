@@ -122,6 +122,30 @@ describe('the page’s copies in the app’s files', () => {
     expect(createPageCopies(dir).put('draft', 'd-5', ADA, draft('d-5', ADA))).toBe(true)
   })
 
+  it('signed out of at a time, keeps its copies again only once it is listed as signed in to later (#844)', () => {
+    const at = (started, run, n) => ({ started, run, n })
+    const c = createPageCopies(dir)
+    const kept = () => c.put('draft', 'd-1', ADA, draft('d-1', ADA))
+    c.eraseAccount(ADA, at(100, 'b', 5))
+    // Of this run before it, of a run before, and of another that started at once.
+    for (const before of [at(100, 'b', 4), at(100, 'b', 5), at(90, 'a', 9), at(100, 'c', 9)]) {
+      c.signedIn([ADA], before)
+      expect(kept(), JSON.stringify(before)).toBe(false)
+    }
+    c.signedIn([ADA], at(100, 'b', 6))
+    expect(kept()).toBe(true)
+    // The service started again since.
+    c.eraseAccount(ADA, at(100, 'b', 7))
+    c.signedIn([ADA], at(200, 'd', 0))
+    expect(kept()).toBe(true)
+    // When isn't known: only a sign-in the page saw complete.
+    c.eraseAccount(ADA)
+    c.signedIn([ADA], at(300, 'e', 9))
+    expect(kept()).toBe(false)
+    c.signedIn([ADA])
+    expect(kept()).toBe(true)
+  })
+
   it('keeps two accounts of one address apart by their ids, signing out of one keeping the other’s', () => {
     const c = createPageCopies(dir)
     c.put('outbox', 'send-1', `imap:${ADA}`, '{"imap":1}')

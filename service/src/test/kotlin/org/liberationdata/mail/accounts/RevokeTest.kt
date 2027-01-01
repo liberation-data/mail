@@ -68,7 +68,7 @@ class RevokeTest {
         // What a rule moved in its Gmail is noted here (#428): it goes too.
         val bob = a.add(SignedIn("bob@example.org", token("bob@example.org"))).id
         for (id in listOf(ada, bob)) a.quietMoved.done(id, "$id:t:1", "$id:m:1")
-        assertEquals(Accounts.SignedOut(revoked = true), a.signOut(ada))
+        assertEquals(Accounts.SignedOut(revoked = true), a.signOut(ada)?.copy(at = null))
         assertEquals(listOf(bob), a.quietMoved.all().map { it.account })
         // Still in the list, though its mail isn't here for now (a new store): what was moved can still be put back.
         store.removeAccount(bob)
