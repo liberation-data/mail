@@ -69,6 +69,7 @@ import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.ForgetContent
 import org.liberationdata.mail.sync.GmailContent
 import org.liberationdata.mail.sync.GmailNames
 import org.liberationdata.mail.sync.Looks
@@ -776,6 +777,9 @@ class Accounts(
     /** Before the accounts are listed ([all]): a sign-in to one not among them is later than this. */
     fun now(): RunTime = clock.now()
 
+    /** What the syncs and the drafts' uploaders delete goes as [forget] has an account's go. */
+    private val forgetMessages = ForgetContent(store, files, index)
+
     init {
         // The window's mail names its sender's photo: told whose are new, as the address books are read (#828).
         for (books in listOfNotNull(addressBooks, computerContacts)) books.photosChanged { store.changes.publish(Changes.Kind.PHOTOS, it) }
@@ -990,12 +994,12 @@ class Accounts(
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
         val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
-        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); run?.content?.newMail(); own.arrived(a, messages) }, forget = ::forgetMessages, number = { list.all().indexOfFirst { it.id == id } + 1 })
+        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); run?.content?.newMail(); own.arrived(a, messages) }, forget = forgetMessages, number = { list.all().indexOfFirst { it.id == id } + 1 })
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, { nameOf(it, id) })
         val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
-        val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
+        val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = forgetMessages, log = log, filesOf = outgoing::forSending)
         val quiet = QuietAtGmail(store, id, ThreadChanges(store, gmail, waited = false), quietMoved, ::rulesForGmail, log)
         run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, quiet = quiet, afterSync = { stop -> quiet.wake(); aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
         replaceWork(entry, run)
@@ -1091,7 +1095,7 @@ class Accounts(
         // GNOME may have another password by now than the one its contacts were turned down with: tried once more.
         if (entry.gnome != null) addressBooks?.signedIn(id)
         val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
-        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = newMail::arrived, first = { if (offInGnome(entry)) hangUp(connection, idleConnection) })
+        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = forgetMessages, arrived = newMail::arrived, first = { if (offInGnome(entry)) hangUp(connection, idleConnection) })
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val service = Presets.label(settings)
@@ -1100,8 +1104,8 @@ class Accounts(
         val outbox = OnceOutbox(imapOutbox, { a, r, _ -> Look(imapOutbox.findSent(a, r.sendId.orEmpty())) }, startWithin = startWithin, service = service, outcomes = outcomes)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
         // Its drafts' copies in its Drafts folder (#43), over the same connection, but for one with files as it goes up (#157).
-        val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, fileCopies = imapOutbox::fileBefore, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log), senders = ImapAddressesAgain(store, id, ImapNames(connection, store, id), sendersOpened(id), log, searched = content::searchedBy))
+        val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = forgetMessages, log = log, filesOf = outgoing::forSending)
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, fileCopies = imapOutbox::fileBefore, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log), senders = ImapAddressesAgain(store, id, ImapNames(connection, store, id), sendersOpened(id), log, searched = content::searchedBy, index = index))
         replaceWork(entry, run)
     }
 
@@ -1116,14 +1120,14 @@ class Accounts(
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
-        val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
+        val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
         // Two at a time beside the sync's one: Outlook takes four requests at once for a mailbox.
         val content = ContentFetcher(GraphContent(graph) { id -> store.attachmentsOf(listOf(id))[id].orEmpty() }, store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val graphOutbox = GraphOutbox(graph, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, within = sendWithin, outcomes = outcomes, filesOf = outgoing::forSending)
         val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, startWithin = startWithin, service = MICROSOFT, outcomes = outcomes)
         val aliases = learnAliases(id) { OtherAddresses(graph.aliases()) }
         val changes = GraphChanges(graph, store, id, log, syncSoon = { syncNow.offer(Unit) })
-        val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
+        val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = { nameOf(it, id) }, forget = forgetMessages, log = log, filesOf = outgoing::forSending)
         run = AccountRun(id, entry.email, engine, content, outbox, changes, syncNow, everyMillis, log, afterSync = aliases, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, GraphNames(graph), log))
         replaceWork(entry, run)
     }
@@ -1839,12 +1843,6 @@ class Accounts(
         if (paths.isEmpty()) Files.deleteIfExists(mark) else writeOwnerOnly(mark, paths.joinToString("\n").toByteArray())
     }
 
-    /** Deleted messages' kept files and search entries gone too, as [forget] does for an account's. */
-    private fun forgetMessages(ids: Collection<String>, paths: List<String>) {
-        files.delete(paths)
-        index?.removeMessages(ids)
-    }
-
     /** Sets the name [id] sends as, over the one name for every account; blank for none (the one name then). */
     fun rename(id: String, name: String?): AccountView? {
         val clean = oneLineName(name)
@@ -2018,7 +2016,7 @@ class Accounts(
      *
      * All of 1 to 3 under this object's lock, which a sign-in takes too: it starts on an empty account, with a run of its
      * own that the old one's [AccountRun.stopped] says nothing about. Locks are always taken in that order: this, an
-     * IMAP connection's or the pictures', the store's.
+     * IMAP connection's or the pictures', the search index's against an erase ([SearchIndex.erasing]), the store's.
      */
     @Synchronized
     private fun forgetAccount(id: String): Forgotten? {

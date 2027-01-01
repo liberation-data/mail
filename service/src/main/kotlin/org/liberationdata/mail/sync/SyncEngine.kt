@@ -63,7 +63,15 @@ interface Looks {
  * Takes deleted messages' content off this computer beyond the store: their kept files (the paths
  * [MailStore.deleteMessages] gave) and their search index entries. Accounts gives the real one; none in tests.
  */
-typealias ForgetMessages = (messageIds: Collection<String>, files: List<String>) -> Unit
+fun interface ForgetMessages {
+    operator fun invoke(messageIds: Collection<String>, files: List<String>)
+
+    /**
+     * [block], which takes the store's lock and may delete messages in it: once an erase of the search index going on is
+     * over ([org.liberationdata.mail.search.beside]), so the window's writes don't wait for that too (#815).
+     */
+    fun <T> beside(block: () -> T): T = block()
+}
 
 /** Deletes [ids] from [this] store and hands what is left of them to [forget]. */
 fun MailStore.deleteMessages(ids: Collection<String>, forget: ForgetMessages) {
@@ -94,9 +102,9 @@ fun MailStore.saveFetchedShortly(account: String, fetched: List<ParsedMessage>, 
     }
 }
 
-/** [deleteMessages], [SHORT_WRITE] at a time, each in a [write] of its own. */
+/** [deleteMessages], [SHORT_WRITE] at a time, each in a [write] of its own, which takes the store's lock ([ForgetMessages.beside]). */
 fun MailStore.deleteShortly(ids: Collection<String>, forget: ForgetMessages, write: (() -> Unit) -> Unit) {
-    for (some in ids.chunked(SHORT_WRITE)) write { deleteMessages(some, forget) }
+    for (some in ids.chunked(SHORT_WRITE)) forget.beside { write { deleteMessages(some, forget) } }
 }
 
 /**
@@ -112,10 +120,12 @@ fun MailStore.setLabelsShortly(account: String, labels: Map<String, Set<String>>
     }
 }
 
-/** Stores [fetched], each in place of what is held under its provider id with another id: an older version of a draft. */
-fun MailStore.saveInPlace(account: String, fetched: List<ParsedMessage>, forget: ForgetMessages) = transaction {
-    deleteMessages(heldAs(account, fetched.map { it.node.providerId }) - fetched.map { it.node.id }.toSet(), forget)
-    saveFetched(account, fetched)
+/** Stores [fetched], each in place of what is held under its provider id with another id: an older version of a draft. Within a write, that one is [ForgetMessages.beside]'s. */
+fun MailStore.saveInPlace(account: String, fetched: List<ParsedMessage>, forget: ForgetMessages) = forget.beside {
+    transaction {
+        deleteMessages(heldAs(account, fetched.map { it.node.providerId }) - fetched.map { it.node.id }.toSet(), forget)
+        saveFetched(account, fetched)
+    }
 }
 
 /** What the sync is doing now, for `GET /api/sync/status`. */
@@ -161,7 +171,7 @@ class SyncEngine(
      */
     private val threadingPerRun: Int = 1000,
     /** Deleted messages' files and search entries taken away: see [ForgetMessages]. */
-    private val forget: ForgetMessages = { _, _ -> },
+    private val forget: ForgetMessages = ForgetMessages { _, _ -> },
     /** Which account this is, for the log: its place in the list of accounts, never its address. */
     private val number: () -> Int = { 1 },
     /** A first sync says in the log how far it is each time it has fetched this many more. */
