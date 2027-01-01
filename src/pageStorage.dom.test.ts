@@ -245,7 +245,7 @@ describe('the page’s storage written anew once, with no copies to move', () =>
     expect(done).toEqual(['remove mail.newestFirst', 'set mail.newestFirst=0', 'remove mail.firstLook', 'set mail.firstLook=seen 2', `remove ${WRITTEN_ANEW_KEY}`, `set ${WRITTEN_ANEW_KEY}=1`])
   })
 
-  it('never writes back what an earlier rewrite kept once a later one has tried, as what it kept may have been removed since', () => {
+  it('writes back, at a late clear, what the latest rewrite read, not an earlier one, and a copy kept only here too', () => {
     let clearedLate: (() => void) | null = null
     let answer = false
     ;(globalThis as { mailNative?: unknown }).mailNative = {
@@ -255,14 +255,16 @@ describe('the page’s storage written anew once, with no copies to move', () =>
     localStorage.setItem('mail.newestFirst', '0')
     localStorage.setItem('desk.mail.sidebar.mail.account.ada@example.org', 'folded')
     expect(rewritePageStorage()).toBe(false)
-    expect(clearedLate).not.toBeNull()
     // Signing out removes the account's fold; its rewrite is held up by a copy kept only here, before it asks the app.
     localStorage.removeItem('desk.mail.sidebar.mail.account.ada@example.org')
     localStorage.setItem('mail.draftCopy:d-1', '{}')
     answer = true
     expect(rewritePageStorage()).toBe(false)
     expect(clears).toBe(1)
-    expect(clearedLate).toBeNull()
+    // The first clear is done after all, and this page's cache has heard of it.
+    localStorage.clear()
+    clearedLate!()
+    expect(Object.keys(localStorage).sort()).toEqual(['mail.draftCopy:d-1', 'mail.newestFirst', WRITTEN_ANEW_KEY])
   })
 
   it('stops hearing of a late clear once one is done in time', () => {

@@ -169,24 +169,23 @@ function adoptFromStorage(copies: PageCopiesNative, kinds: readonly CopyKind[], 
 export function rewritePageStorage(storage: () => Storage | undefined = () => globalThis.localStorage, drop: (key: string) => boolean = () => false): boolean {
   const clear = native()?.clearPageStorage
   if (!clear) return false
-  // What an earlier rewrite kept, should a clear it gave up waiting for be done yet, is older than what the storage
-  // holds now, and may hold what was removed since (an account signed out of): never written back, this one tried.
-  stopHearingLate()
   let s: Storage | undefined
   let kept: [string, string][]
+  /** Copies of a kind not moved to the app's files: kept only here. */
+  let only: [string, string][]
   try {
     s = storage()
     if (!s) return false
     kept = []
+    only = []
     for (let i = 0; i < s.length; i++) {
       const key = s.key(i)
       const value = key === null ? null : s.getItem(key)
       if (key === null || value === null || drop(key)) continue
       if (copyOf(key, KINDS)) {
-        // A copy kept only here: not cleared at all, rather than lost should Mail stop before it is written back.
-        if (!copyOf(key, [...adopted])) return false
         // One of a kind moved to the app's files is never written back: the files have it, or it is of an account
         // signed out of.
+        if (!copyOf(key, [...adopted])) only.push([key, value])
         continue
       }
       kept.push([key, value])
@@ -194,36 +193,45 @@ export function rewritePageStorage(storage: () => Storage | undefined = () => gl
   } catch {
     return false
   }
-  // A clear the app gave up waiting for may still be done: written back then. This page's cache of the storage may not
-  // have heard of it yet, so each value it holds is written again, as the page's own, and each kept that it doesn't.
-  const late = native()?.onPageStorageCleared
-  if (late) {
-    const stop = late(() => {
-      stop()
-      let now: [string, string][]
-      try {
-        now = Array.from({ length: s.length }, (_, i) => s.key(i)).flatMap(key => {
-          const value = key === null ? null : s.getItem(key)
-          return key === null || value === null || key === WRITTEN_ANEW_KEY ? [] : [[key, value] as [string, string]]
-        })
-      } catch {
-        now = []
-      }
-      const have = new Set(now.map(([key]) => key))
-      writeBack(s, [...now, ...kept.filter(([key]) => !have.has(key))])
-    })
-    stopHearingLate = stop
-  }
+  // A clear the app gave up waiting for may still be done (the app runs one at a time, so an earlier rewrite's): written
+  // back then from what this one read, the latest, as an earlier one's may hold what was removed since (an account
+  // signed out of). This page's cache of the storage may not have heard of the clear yet, so each value it holds is
+  // written again, as the page's own, and each read here that it doesn't.
+  hearLateClear(s, [...kept, ...only])
+  // A copy kept only here: not cleared at all, rather than lost should Mail stop before it is written back.
+  if (only.length) return false
   let cleared: boolean
   try {
     cleared = clear() === true
   } catch {
     cleared = false
   }
-  if (cleared) stopHearingLate()
   if (!cleared) return false
+  stopHearingLate()
   writeBack(s, kept)
   return true
+}
+
+/** Until a rewrite reads the storage again, or one is done: [read] written back should a clear be done late. */
+function hearLateClear(s: Storage, read: readonly [string, string][]): void {
+  stopHearingLate()
+  const late = native()?.onPageStorageCleared
+  if (!late) return
+  const stop = late(() => {
+    stop()
+    let now: [string, string][]
+    try {
+      now = Array.from({ length: s.length }, (_, i) => s.key(i)).flatMap(key => {
+        const value = key === null ? null : s.getItem(key)
+        return key === null || value === null || key === WRITTEN_ANEW_KEY ? [] : [[key, value] as [string, string]]
+      })
+    } catch {
+      now = []
+    }
+    const have = new Set(now.map(([key]) => key))
+    writeBack(s, [...now, ...read.filter(([key]) => !have.has(key))])
+  })
+  stopHearingLate = stop
 }
 
 /**
