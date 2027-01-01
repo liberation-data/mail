@@ -366,6 +366,33 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `a machine's install record whose app has moved is passed over as fornax-api passes it, its version saying nothing (#805)`() {
+        val launcher = installForAllUsers()
+        // Its launcher is still there and runnable, but the app it names has gone: fornax-api passes the record over.
+        val app = TestAccountHome.ROOT.resolve("opt/Fornax4j Studio")
+        Files.writeString(TestAccountHome.MACHINE_RECORD,
+            """{"format": 1, "launcher": "$launcher", "version": "0.4.10", "installedBy": "dnf", "app": "$app"}""")
+        val d = discovery()
+        assertNull(d.installedVersion())
+        // Said as moved, not as an old install to update.
+        val found = assertIs<Found.NotRunning>(d.find(Start.ALLOWED))
+        assertEquals(Stuck.MOVED to app.toString(), found.stuck to found.app)
+        assertEquals(emptyList(), runs())
+    }
+
+    @Test
+    fun `a launcher the machine's install record names that others could change is refused, never run, and said as installed (#805)`() {
+        val launcher = installForAllUsers()
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwxrwxrwx"))
+        val d = discovery()
+        assertNull(d.installedVersion())
+        val found = assertIs<Found.NotRunning>(d.find(Start.ALLOWED))
+        assertEquals(Stuck.NOT_STARTED, found.stuck)
+        assertTrue("refused the launcher the install record ${TestAccountHome.MACHINE_RECORD} names" in found.why, found.why)
+        assertEquals(emptyList(), runs())
+    }
+
+    @Test
     fun `a machine's install record others could change is refused, and its launcher never run (#805)`() {
         installForAllUsers()
         Files.setPosixFilePermissions(TestAccountHome.MACHINE_RECORD, PosixFilePermissions.fromString("rw-rw-rw-"))

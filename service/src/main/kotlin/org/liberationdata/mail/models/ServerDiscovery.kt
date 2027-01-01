@@ -354,12 +354,14 @@ class ServerDiscovery(
     /**
      * The install record fornax-api goes by, in its order: the account's, when the launcher it names is one it would
      * run; else none when a launcher where install.sh puts one would run (it says no version); else the machine's, a
-     * package's for all users. Null for none, or one it can't read.
+     * package's for all users, when fornax-api would take it too. Null for none, or one it can't read. A record whose
+     * app has moved ([Stuck.MOVED]) is passed over, either one, as fornax-api passes it over.
      */
     private fun recorded(): InstallRecord? = runCatching {
-        accountRecord()?.takeIf { runnable(it.launcher()) && (it.app() == null || Files.isDirectory(it.app())) }?.let { return it }
+        fun taken(r: InstallRecord) = runnable(r.launcher()) && (r.app() == null || Files.isDirectory(r.app()))
+        accountRecord()?.takeIf(::taken)?.let { return it }
         if (installPaths(AccountHome.home(), System.getProperty("os.name")).any(::runnable)) return null
-        machineRecord()?.takeIf { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }?.let { InstallRecord.readMachine(it).orElse(null) }
+        machineRecord()?.takeIf { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }?.let { InstallRecord.readMachine(it).orElse(null) }?.takeIf(::taken)
     }.getOrNull()
 
     /**
