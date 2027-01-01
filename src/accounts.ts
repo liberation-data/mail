@@ -248,7 +248,7 @@ export async function unlockKeyring(fetcher: typeof fetch = fetch): Promise<void
 /** The sign-ins in [entries], in words: the address each is for. */
 export function leftWords(entries: readonly string[]): string {
   const emails = [...new Set(entries.map(e => entryName(e).replace(/^(imap|microsoft):/, '')))]
-  const one = emails.length === 1
+  const one = entries.length === 1
   return `You signed out of ${list(emails)}, but the old sign-in${one ? '' : 's'} ${one ? 'is' : 'are'} still in ${keyringName()}.`
 }
 /** Said once [entries] are removed. */

@@ -494,6 +494,31 @@ class AccountsTest {
     }
 
     @Test
+    fun `of several sign-ins left, those the keyring lets go of are removed, and the others stay left (#843)`() {
+        val (ada, cy) = listOf("ada@example.org", "cy@example.com")
+        val kept = HashMap<String, String>()
+        var refused = setOf(ada, cy)
+        val entries = object : Entries {
+            override fun get(name: String) = kept[name]
+            override fun set(name: String, value: String) { kept[name] = value }
+            override fun delete(name: String): Boolean = if (name in refused) throw com.github.javakeyring.PasswordAccessException("refused") else kept.remove(name) != null
+        }
+        val accounts = Accounts(
+            store, keyringOf(KeyringSecrets("Mail (test)", null, other = { entries }) { null }), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        for (email in listOf(ada, cy)) {
+            accounts.add(SignedIn(email, token(email)))
+            accounts.signOut(Ids.account(email))
+        }
+        assertEquals(listOf("Liberation Data Mail|$ada", "Liberation Data Mail|$cy"), accounts.leftSignIns())
+        refused = setOf(cy)
+        assertEquals(listOf("Liberation Data Mail|$cy"), accounts.removeLeftNow())
+        assertEquals(setOf(cy), kept.keys.toSet())
+        assertEquals(listOf("Liberation Data Mail|$cy"), accounts.leftSignIns())
+    }
+
+    @Test
     fun `a list that can't be written keeps Mail from starting no more than one that can't be read, and it is listed at the next start`() {
         store.saveAccount(AccountNode("imap:bo@example.net", "imap", "bo@example.net"))
         val file = dir.resolve("accounts.json")

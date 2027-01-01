@@ -6,7 +6,7 @@
  */
 import { Button } from '@liberation-data/desk/react'
 import { useEffect, useRef, useState } from 'react'
-import { keyringWords, leftGone, leftWords, removeLeft, unlockKeyring, useAccounts } from './accounts'
+import { keyringWords, knownAccounts, leftGone, leftWords, removeLeft, unlockKeyring, useAccounts } from './accounts'
 
 export function KeyringNotice({ className = 'update-notice' }: { readonly className?: string }) {
   const accounts = useAccounts()
@@ -26,11 +26,20 @@ export function KeyringNotice({ className = 'update-notice' }: { readonly classN
 
 /** The old sign-ins still in the keyring, and a button to remove them: trying may ask the person, so it waits for a press. */
 export function LeftInKeyring() {
-  const left = useAccounts()?.left ?? []
+  const accounts = useAccounts()
+  const left = accounts?.left ?? []
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Said in the row's place once they are gone, and given the focus the button had.
   const [gone, setGone] = useState<string | null>(null)
+  // What was said is of the ones left then: not of others since, nor of one signed in to again or removed as the keyring opened.
+  const now = `${accounts?.keyring} ${left.join()}`
+  const [seen, setSeen] = useState(now)
+  if (now !== seen) {
+    setSeen(now)
+    setError(null)
+    if (left.length) setGone(null)
+  }
   const said = useRef<HTMLParagraphElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const held = useRef(false)
@@ -38,6 +47,8 @@ export function LeftInKeyring() {
     if (gone && held.current) said.current?.focus()
     held.current = false
   }, [gone])
+  // Found locked, the keyring has the row go (it is tried again as it opens), but not what came of the press.
+  if (!left.length && error) return <p className="signin-status bad" role="alert">{error}</p>
   if (!left.length) return gone && !busy ? <p ref={said} className="signin-status" role="status" tabIndex={-1}>{gone}</p> : null
   const remove = async () => {
     if (busy) return
@@ -49,7 +60,7 @@ export function LeftInKeyring() {
     const failed = await removeLeft()
     setBusy(false)
     setError(failed)
-    if (!failed) setGone(words)
+    if (!failed && !knownAccounts()?.left?.length) setGone(words)
   }
   return (
     <aside className="keyring-left" aria-label="Old sign-ins">

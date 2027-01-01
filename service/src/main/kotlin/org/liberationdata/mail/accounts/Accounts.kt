@@ -778,11 +778,12 @@ class Accounts(
         }
     }
 
-    /** What [Keyring.later] does for the [unstarted]. The window is told if any starts. */
+    /** What [Keyring.later] does for the [unstarted]. The window is told if any starts, or what signing out left has gone. */
+    @Synchronized
     private fun startUnstarted() {
-        val before = runs.toMap()
+        val before = runs.toMap() to leftSignIns()
         opened()
-        if (runs.toMap() != before) store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
+        if (runs.toMap() to leftSignIns() != before) store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
     }
 
     /** The keyring can be read now, at the start or after it was locked: what waited for it. An account at work goes on by itself ([Keyring.await]). */
