@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { accountOfMessage, createOutbox, needsFrom, originalRoute, reopen, setComposeOpener, storedMessages, takenBack, tellCameBack, watchCameBack } from './outbox'
+import { accountIdOfMessage, accountOfMessage, createOutbox, needsFrom, originalRoute, reopen, setComposeOpener, storedMessages, takenBack, tellCameBack, watchCameBack } from './outbox'
 import { createDrafts, memoryBackend } from './drafts'
 import type { Draft } from './drafts'
 import type { OutboxEvent } from './outbox'
@@ -517,6 +517,13 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
       expect(box.items).toHaveLength(1)
       expect(needsFrom(box.items[0]!)).toBe(false)
       expect(disk.held.size).toBe(1)
+    })
+
+    it('names the account a message goes from by its id where the message says it, and by its address only otherwise', () => {
+      expect(accountIdOfMessage(cancelling('c', 'Ada@example.org').message)).toBe(`gmail:${ADA}`)
+      expect(accountIdOfMessage(answering('a', ADA).message)).toBe(`gmail:${ADA}`)
+      expect(accountIdOfMessage(named('n', ADA).message)).toBe(null)
+      expect(accountOfMessage(named('n', 'Ada@example.org').message)).toBe(ADA)
     })
 
     it('a cancellation naming no account is of the account that organised its event, at sign-out and at the next start', async () => {

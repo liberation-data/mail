@@ -296,6 +296,44 @@ describe('signing out drops what the page keeps of the account', () => {
       expect(fileKeys()).toEqual(['draft:d-00000000000000b1', 'outbox:send-0000000000b1'])
     })
 
+    it('an answer to a question asked before the sign-out, still listing the account, doesn’t tell the app it is signed in to again', async () => {
+      // The accounts asked for just before signing out, answered after the sign-out is: they list Ada as signed in.
+      const others = globalThis.fetch
+      /** Answers held back, while [holding]. */
+      const asks: (() => void)[] = []
+      let holding = false
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const answer = await others(input, init)
+        if (holding && decodeURIComponent(input) === '/api/accounts') await new Promise<void>(r => asks.push(r))
+        return answer
+      }))
+      const { drafts } = await import('./drafts')
+      await import('./outbox')
+      const { refreshAccounts, signOut } = await import('./accounts')
+      await refreshAccounts()
+      holding = true
+      const stale = refreshAccounts()
+      await waitFor(() => expect(asks).toHaveLength(1))
+      const going = signOut(`gmail:${ADA}`)
+      await waitFor(() => expect(told).toHaveLength(1))
+      const after = signedIn.length
+      await waitFor(() => expect(asks).toHaveLength(2))
+      holding = false
+      // The stale answer comes first, then the one asked after the sign-out.
+      asks.shift()!()
+      await stale
+      asks.shift()!()
+      await going
+      expect(signedIn.at(-1)).toEqual([BOB, `gmail:${BOB}`])
+      // The app keeps refusing Ada's copies: never told since that Ada is signed in to.
+      expect(signedIn.slice(after).some(s => s.includes(ADA) || s.includes(`gmail:${ADA}`))).toBe(false)
+      // And a draft of Ada's whose save fails is still not copied.
+      saves = () => Response.json({ error: 'away' }, { status: 503 })
+      drafts.change('d-00000000000000a4', () => ({ ...draft('d-00000000000000a4', ADA), open: true }))
+      await drafts.flush('d-00000000000000a4')
+      expect(fileKeys()).not.toContain('draft:d-00000000000000a4')
+    })
+
     it('a draft of the other account whose save fails after is kept in the app’s files, none of the account signed out of', async () => {
       await signOutOfAda()
       const { drafts } = await import('./drafts')

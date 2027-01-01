@@ -533,6 +533,9 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   // `revoked` false: Mail couldn't withdraw its access at Google, so the user can remove it there. `left`: the keyring
   // entry that may still be there.
   const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
+  // An answer to a question asked before now may still list it, signed in: it would undo [isSignedOutOf] and tell the
+  // app it is signed in to again, so its copies were kept once more. Only later answers count.
+  knownFrom = asked
   forgetWhereLeft(id)
   forgetFold(id)
   // What the page keeps of it in its own storage goes now, and none is kept again ([isSignedOutOf]): by its id, and by
