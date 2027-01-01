@@ -358,6 +358,29 @@ class KeyringTest {
             accounts.startAll()
             until("not started: $log") { accounts.runs().size == 1 }
             assertTrue(log.any { "Removing what signing out left in the keyring stopped" in it }, "$log")
+            assertEquals(emptyList(), accounts.leftSignIns(), "the list of accounts is given all the same")
+        }
+    }
+
+    @Test
+    fun `what signing out left is asked to be unlocked for as the person removes it, and isn't said to be gone while it is locked (#843)`() {
+        withAccounts(ada) { accounts ->
+            accounts.startAll()
+            until("not started") { accounts.runs().size == 1 }
+            fake.silent = setOf("Delete")
+            val left = listOf("${KeyringSecrets.SERVICE}|$ada")
+            assertEquals(left.single(), accounts.signOut(Ids.account(ada))?.left)
+            assertEquals(left, accounts.leftSignIns())
+            fake.silent = emptySet()
+            fake.locked = true
+            fake.answer = false
+            val before = fake.asked.get()
+            assertEquals(left, accounts.removeLeftNow())
+            assertEquals(before + 1, fake.asked.get())
+            fake.answer = true
+            assertEquals(emptyList(), accounts.removeLeftNow())
+            assertEquals(before + 2, fake.asked.get())
+            assertTrue(fake.entries.isEmpty())
         }
     }
 

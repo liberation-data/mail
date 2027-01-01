@@ -258,6 +258,11 @@ describe('signing out at Google', () => {
       expect(leftInKeyring('Liberation Data Mail|imap:ada@example.org')).toBe(
         'Signed out, but the password for ada@example.org is still in Credential Manager. Mail will remove it the next time it starts. To remove it yourself, open Credential Manager, choose Windows Credentials, and remove “Liberation Data Mail|imap:ada@example.org”, and any with “#” after that name.',
       )
+      // On a Mac it isn't tried again by itself (#843).
+      vi.stubGlobal('mailNative', { platform: 'darwin' })
+      expect(leftInKeyring('Liberation Data Mail|imap:ada@example.org')).toBe(
+        'Signed out, but the password for ada@example.org is still in your Keychain. To remove it yourself, open Keychain Access, search for “Liberation Data Mail”, and delete the one with the account “imap:ada@example.org”.',
+      )
     } finally {
       vi.unstubAllGlobals()
     }

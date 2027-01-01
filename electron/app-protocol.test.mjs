@@ -202,6 +202,8 @@ describe('appHandler', () => {
     // Signing out deletes all of the account's mail (#678); renaming it doesn't.
     expect(patience('DELETE', '/api/accounts/gmail%3Aa')).toBe(5 * 60000)
     expect(patience('PUT', '/api/accounts/gmail%3Aa')).toBe(60000)
+    // The keyring may ask the person first (#843).
+    expect(patience('POST', '/api/keyring/remove')).toBe(5 * 60000)
     expect(patience('GET', '/api/threads')).toBe(60000)
   })
 

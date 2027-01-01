@@ -479,6 +479,13 @@ class AccountsTest {
                 assertEquals(left, next.signOut(Ids.account("ada@example.org"))?.left)
                 refuses = false
                 assertEquals(emptyList(), next.removeLeftNow())
+                // Signed in to again and out of, its sign-in gone this time: none is left from the time before.
+                next.add(SignedIn("ada@example.org", token("ada@example.org")))
+                refuses = true
+                assertEquals(left, next.signOut(Ids.account("ada@example.org"))?.left)
+                refuses = false
+                next.add(SignedIn("ada@example.org", token("ada@example.org")))
+                assertNull(next.signOut(Ids.account("ada@example.org"))?.left)
             }
             assertTrue(kept.isEmpty(), "$kept")
             assertEquals(emptyList(), next.leftSignIns())

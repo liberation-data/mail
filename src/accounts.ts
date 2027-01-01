@@ -626,11 +626,9 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
 export const leftInKeyring = (entry: string): string => {
   const name = entryName(entry)
   const email = name.replace(/^(imap|microsoft):/, '')
-  const what = `Signed out, but the ${name.startsWith('microsoft:') ? 'sign-in' : 'password'} for ${email} is still in`
-  if (native()?.platform === 'win32') {
-    return `${what} Credential Manager. Mail will remove it the next time it starts. To remove it yourself, open Credential Manager, choose Windows Credentials, and remove “${entry}”, and any with “#” after that name.`
-  }
-  return `${what} your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “${entry}”.`
+  // Not by itself on a Mac, where that may ask the person (#843).
+  const later = { win32: ' Mail will remove it the next time it starts.', darwin: '' }[String(native()?.platform)] ?? ' Mail will remove it the next time your keyring is unlocked.'
+  return `Signed out, but the ${name.startsWith('microsoft:') ? 'sign-in' : 'password'} for ${email} is still in ${keyringName()}.${later} ${removeYourself([entry])}`
 }
 
 /** Said when signing out couldn't withdraw Mail's access at Google (offline, Google refused, or no sign-in to revoke). */

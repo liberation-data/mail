@@ -1920,6 +1920,8 @@ class Accounts(
         if (entry.gnome != null) return null
         val why = try {
             signIns.delete(entry.secretName)
+            // Nor is one left from a sign-out before, should this have been signed in to again since.
+            runCatching { leftInKeyring().let { if (entry.secretName in it) saveLeft(it - entry.secretName) } }
             return null
         } catch (e: SecretNotRemovedException) {
             e.cause
@@ -1945,17 +1947,27 @@ class Accounts(
     /** Those of [left] not of an account signed in to again since. One added from GNOME since has none of its own there: what is left is from before. */
     private fun signedOutOf(left: Set<String>): Set<String> = left - list.all().filter { it.gnome == null }.mapTo(HashSet()) { it.secretName }
 
-    /** The entries of accounts signed out of that the keyring, open, still has, for Settings to offer to remove ([removeLeftNow]); none while it isn't open, as it is tried again then. */
-    fun leftSignIns(): List<String> =
-        if (keyring.state != KeyringState.OPEN || keyring.isFile) emptyList() else leftInKeyring().let { if (it.isEmpty()) it else signedOutOf(it) }.map { "${KeyringSecrets.SERVICE}|$it" }
+    /** The entries of accounts signed out of that the keyring, open, still has, for Settings to offer to remove ([removeLeftNow]); none while it isn't open, as it is tried again then, nor while they can't be read: the accounts are given with them. */
+    fun leftSignIns(): List<String> = if (keyring.state != KeyringState.OPEN) emptyList() else runCatching(::leftEntries).getOrDefault(emptyList())
 
-    /** Tries them again, as the person asked: the keyring may ask them. Gives those still there. An account waiting for it is listed then ([listAgain]). */
-    @Synchronized
+    private fun leftEntries(): List<String> =
+        if (keyring.isFile) emptyList() else leftInKeyring().let { if (it.isEmpty()) it else signedOutOf(it) }.map { "${KeyringSecrets.SERVICE}|$it" }
+
+    /**
+     * Tries them again, as the person asked: the keyring may ask them, to unlock it first should it be locked since. Gives those
+     * still there, also while it isn't open. An account waiting for it is listed then ([listAgain]).
+     */
     fun removeLeftNow(): List<String> {
+        keyring.ask()
+        return removeLeftAsked()
+    }
+
+    @Synchronized
+    private fun removeLeftAsked(): List<String> {
         step("Removing what signing out left in the keyring") { removeLeft(ask = true) }
         step("Listing the accounts that were only in the store", ::listAgain)
         store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
-        return leftSignIns()
+        return leftEntries()
     }
 
     private fun leftInKeyring(): Set<String> = files.root.resolve(LEFT_IN_KEYRING).let { if (Files.exists(it)) Files.readAllLines(it).filterTo(LinkedHashSet()) { n -> n.isNotBlank() } else emptySet() }
