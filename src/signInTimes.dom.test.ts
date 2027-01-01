@@ -276,6 +276,38 @@ describe('a sign-in the page didn’t see finish', () => {
     expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
   })
 
+  it('a sign-out with no answer, its account signed in to again here with no time from the service, isn’t taken from a list asked for between', async () => {
+    const { signOut, addGnomeAccount, refreshAccounts, isSignedOutOf } = await page()
+    const fetched = fetch
+    signOutAnswers = () => Promise.reject(new Error('gone'))
+    const down: typeof fetch = async (url, init) => (url === '/api/accounts' ? new Response(null, { status: 503 }) : fetched(url, init))
+    await signOut(ID, down)
+    let arrive: (r: Response) => void = () => {}
+    const late = refreshAccounts(() => new Promise<Response>(r => (arrive = r)))
+    await addGnomeAccount('g-1', async (url, init) => (init?.method === 'POST' ? Response.json({ id: ID, email: ADA }) : down(url, init)))
+    arrive(Response.json({ accounts: [], canSignIn: true, signIn: null }))
+    await late
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
+  })
+
+  it('a sign-out with no answer, its account signed in to again here, isn’t taken from older lists, one with it and one without', async () => {
+    const { signOut, addGnomeAccount, refreshAccounts, isSignedOutOf } = await page()
+    const fetched = fetch
+    signOutAnswers = () => Promise.reject(new Error('gone'))
+    const down: typeof fetch = async (url, init) => (url === '/api/accounts' ? new Response(null, { status: 503 }) : fetched(url, init))
+    await signOut(ID, down)
+    const held: ((r: Response) => void)[] = []
+    const late = [0, 1].map(() => refreshAccounts(() => new Promise<Response>(r => held.push(r))))
+    await addGnomeAccount('g-1', async (url, init) => (init?.method === 'POST' ? Response.json({ id: ID, email: ADA, signedInAt: at(3) }) : down(url, init)))
+    held[0]!(answer())
+    await late[0]
+    listed = []
+    now = at(2)
+    held[1]!(answer())
+    await late[1]
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
+  })
+
   it('with no time from the service, is only one the page saw finish', async () => {
     const { signOut, signIn: start, refreshAccounts, isSignedOutOf } = await page()
     signOutAnswers = () => {

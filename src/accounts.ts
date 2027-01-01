@@ -199,7 +199,7 @@ function heardOf(now: AccountsJson): void {
     const id = as.toLowerCase()
     if (later(at, signedOutOf.get(id))) signedOutOf.delete(id)
     const heard = signedInHeard.get(id)
-    if (heard?.run === at.run && heard.n === at.n) continue
+    if (heard?.run === at.run && heard.n >= at.n) continue
     signedInHeard.set(id, at)
     native()?.signedIn?.([id, email.toLowerCase()], at)
   }

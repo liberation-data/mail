@@ -271,4 +271,4 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
   };
 }
 
-module.exports = { createPageCopies, folderOf, later };
+module.exports = { createPageCopies, folderOf };
