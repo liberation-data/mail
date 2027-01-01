@@ -1908,7 +1908,14 @@ class Accounts(
      * withdrawn with the sign-in it had. Last, so no sync still running sees its sign-in refused and asks to sign
      * in again; a failure (offline, say) still signs out. Null when there's no such account.
      */
-    fun signOut(id: String): SignedOut? {
+    fun signOut(id: String): SignedOut? = try {
+        signOutNow(id)
+    } finally {
+        // Done or failed: a window that gave up waiting for the answer, or a new one, asks who is listed now (#844).
+        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(id))
+    }
+
+    private fun signOutNow(id: String): SignedOut? {
         val entry = list.all().firstOrNull { it.id == id } ?: return null
         if (entry.gnome == null) keyring.ask()
         val provider = entry.provider

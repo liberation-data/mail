@@ -197,6 +197,53 @@ describe('a sign-in the page didn’t see finish', () => {
     answered(Response.json({ revoked: true, at: at(2) }))
   })
 
+  it('a sign-in’s answer from before the sign-out, come after it, doesn’t lift it', async () => {
+    const { signOut, signIn: start, isSignedOutOf, whenSignedOut } = await page()
+    signIn = { state: 'signed-in', email: ADA }
+    const before = answer()
+    let arrive: ((r: Response) => void) | null = null
+    // Its first answer only: what it asks after goes as the page's does.
+    const started = start((url, init) => (arrive ? fetch(url, init) : new Promise<Response>(r => (arrive = r))), async () => {})
+    await new Promise(r => setTimeout(r))
+    // Comes before the list asked for after the sign-out, which is held until the sign-in has had it.
+    const fetched = fetch
+    let on: () => void = () => {}
+    const held = new Promise<void>(r => (on = r))
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url === '/api/accounts') await held
+      return fetched(url, init)
+    })
+    const gone = new Promise<void>(r => whenSignedOut(() => r()))
+    const out = signOut(ID)
+    await gone
+    arrive!(before)
+    await new Promise(r => setTimeout(r))
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([true, true])
+    on()
+    await Promise.all([out, started])
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([true, true])
+  })
+
+  it('a sign-out with no answer, its account signed in to again here, isn’t taken from a list asked for between', async () => {
+    const { signOut, addGnomeAccount, refreshAccounts, isSignedOutOf } = await page()
+    const fetched = fetch
+    signOutAnswers = () => Promise.reject(new Error('gone'))
+    const down: typeof fetch = async (url, init) => (url === '/api/accounts' ? new Response(null, { status: 503 }) : fetched(url, init))
+    await signOut(ID, down)
+    // No list: nothing is known of it yet.
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
+    listed = []
+    now = at(2)
+    const between = answer()
+    let arrive: (r: Response) => void = () => {}
+    const late = refreshAccounts(() => new Promise<Response>(r => (arrive = r)))
+    // Signed in to again, the list after it not come yet.
+    await addGnomeAccount('g-1', async (url, init) => (init?.method === 'POST' ? Response.json({ id: ID, email: ADA, signedInAt: at(3) }) : down(url, init)))
+    arrive(between)
+    await late
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
+  })
+
   it('with no time from the service, is only one the page saw finish', async () => {
     const { signOut, signIn: start, refreshAccounts, isSignedOutOf } = await page()
     signOutAnswers = () => {

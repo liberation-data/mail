@@ -677,7 +677,9 @@ class AccountsTest {
         accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
         val first = at(accounts)
         assertEquals(listOf(setOf(ada) to true), told, "a window that gave up waiting for it asks again, and is told how its new work is")
+        told.clear()
         val out = accounts.signOut(ada)!!.at
+        assertEquals(listOf(setOf(ada) to false), told, "a window that had no answer, or is a new one, asks who is listed once it is done")
         assertTrue(later(out, first))
         assertEquals(out, accounts.now(), "a list without it is no earlier than its sign-out")
         accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
@@ -842,7 +844,10 @@ class AccountsTest {
         accounts.migrate(dir.resolve("no-token.json"))
         val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
         val adas = bodiesOf(ada, 3)
+        val told = mutableListOf<Set<String>>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids }
         assertTrue(runCatching { accounts.remove(ada) }.isFailure)
+        assertEquals(listOf(setOf(ada)), told, "a window told it was on its way out asks again (#844)")
         assertTrue(adas.none(Files::exists))
         // Its words may be in the index still: it stays in the list, to sign out of again.
         assertEquals(listOf(ada), accounts.ids())

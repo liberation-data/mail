@@ -170,7 +170,7 @@ import java.util.concurrent.TimeUnit
  *                                       photo there, by hash, when they have one (#481)
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
  *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind);
- *                                       `accounts` {ids} when an account's sign-in stopped working, or works again,
+ *                                       `accounts` {ids} when an account's sign-in stopped working, or works again, or it was signed in to or out of (#844),
  *                                       or its address books can't be read, or can again, or its aliases changed (#275), or the keyring is another: GET /api/accounts says which
  *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,

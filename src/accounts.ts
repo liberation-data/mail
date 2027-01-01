@@ -210,8 +210,10 @@ function heardOf(now: AccountsJson): void {
  * now, so a copy naming only the address is kept, as [isSignedOutOf] has it). Another account of that address signed out
  * of stays so, by its id.
  */
-function signedInTo(a: Pick<AccountJson, 'id' | 'email'>): void {
+function signedInTo(a: Pick<AccountJson, 'id' | 'email' | 'signedInAt'>): void {
   const id = a.id.toLowerCase()
+  // Signed out of again since: the answer that says so came late (#844).
+  if (later(signedOutOf.get(id), a.signedInAt)) return
   signedOutOf.delete(id)
   unanswered.delete(id)
   native()?.signedIn?.([id, a.email.toLowerCase()])
