@@ -18,6 +18,8 @@
 //      one service and one window however often it is pressed. On Linux, from source, driven over DevTools, as a run
 //      with MAIL_E2E shows no failure;
 //   5. Mail's page dies, for real, and is loaded again (#167), on Linux from source: e2e-page-dies.mjs;
+//   5b. what the page keeps on the disk, and signing out leaving nothing of the account in localStorage's files (#814):
+//      e2e-page-storage.mjs;
 //   6. Restart to update (#20), with a made-up updater, a message being sent and a draft open: e2e-updates.mjs;
 //   7. how much memory Mail's own processes use, idle and after a session, within its budget (#180): e2e-memory.mjs.
 //
@@ -39,6 +41,7 @@ import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 import { chromium } from '../test/thisComputerOnly.cjs'
 import { pageDies } from './e2e-page-dies.mjs'
+import { pageStorage } from './e2e-page-storage.mjs'
 import { e2eFolder } from './test-temp.mjs'
 import { XVFB_RUN } from './xvfb-run.mjs'
 import { restartsToUpdate } from './e2e-updates.mjs'
@@ -398,6 +401,7 @@ await bundledClient()
 if (linux && !packaged) {
   await triedAgain()
   await pageDies()
+  await pageStorage()
   await restartsToUpdate()
   await memory()
 }

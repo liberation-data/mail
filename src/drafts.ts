@@ -31,10 +31,12 @@
  * revision.
  */
 import { quietStorage } from './storage'
+import { COPY_PREFIXES, copyStorage } from './pageStorage'
 import { useSyncExternalStore } from 'react'
 import { answerRoute, newMessageRoute } from './compose'
 import type { ComposeMode } from './compose'
-import { isSignedOutOf, refreshAccounts, whenSignedOut } from './accounts'
+import { isCopyOf, isSignedOutOf, refreshAccounts, whenSignedOut } from './accounts'
+import type { SignedOut } from './accounts'
 import { SOURCE } from './source'
 import { ME } from './data'
 import type { Message, Thread } from './data'
@@ -233,10 +235,19 @@ export interface LocalCopies {
   removals(): { id: string; rev: number }[]
 }
 
-const COPY_KEY = 'mail.draftCopy:'
-const REMOVAL_KEY = 'mail.draftRemoval:'
+const COPY_KEY = COPY_PREFIXES.draft
+const REMOVAL_KEY = COPY_PREFIXES.removal
 
-/** Copies in the page's localStorage: in the app's profile, which only its owner can read (the desktop app's is 0700). */
+/**
+ * The copies where the page keeps them (pageStorage.ts): in the desktop app, files of the app's, which signing out
+ * deletes (#814); else localStorage, in the browser's profile.
+ */
+export const pageCopies = (): LocalCopies => {
+  const files = copyStorage(['draft', 'removal'], (kind, v) => (kind === 'draft' && isDraft(v) ? v.account : null))
+  return storageCopies(files ? () => files : undefined)
+}
+
+/** Copies in a Storage: localStorage unless given another. */
 export function storageCopies(storage: () => Storage | undefined = () => globalThis.localStorage): LocalCopies {
   const quietly = quietStorage(storage)
   const removalRev = (s: Storage, key: string): number | null => {
@@ -782,10 +793,12 @@ export function createDrafts({
       pending.set(id, () => ({ ...kept, open: false }))
       await save(id)
     },
-    /** The account at [address] signed out of: the copies kept here of its drafts go now, not at the next start. */
-    forgetAccount(address: string) {
-      const its = (a: string | null) => a?.toLowerCase() === address.toLowerCase()
-      for (const c of copies?.list() ?? []) if (its(c.account)) uncopy(c.id)
+    /**
+     * The account [out] signed out of: the copies kept here of its drafts go now, not at the next start. A draft names
+     * only its address: while another account has that, whose it is can't be told, and it stays.
+     */
+    forgetAccount(out: SignedOut) {
+      for (const c of copies?.list() ?? []) if (isCopyOf(out, c.account)) uncopy(c.id)
     },
     /** Whether a change waits to be saved. */
     get dirty(): boolean {
@@ -1029,7 +1042,7 @@ export async function reopenDrafts(drafts: Drafts, open: (route: string) => void
 /** The app's drafts: the service's with real mail; the made-up mail's are kept only while the page is open. */
 export const drafts = createDrafts(
   SOURCE === 'service'
-    ? { backend: serviceBackend(), copies: storageCopies(), accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
+    ? { backend: serviceBackend(), copies: pageCopies(), accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
     : { backend: memoryBackend() },
 )
-whenSignedOut(address => drafts.forgetAccount(address))
+whenSignedOut(out => drafts.forgetAccount(out))
