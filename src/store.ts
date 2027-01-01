@@ -151,8 +151,8 @@ export const onChangeFailed = (l: (message: string) => void) => {
  * the last is answered.
  */
 const inFlight = new Map<string, Promise<void>>()
-/** The steps said not to have been made, each by its id and a thread's: one the service doesn't know was never asked of it. Whether that was as the conversation was gone. */
-const neverMade = new Map<string, boolean>()
+/** The steps said not to have been made, each by its id and a thread's: one the service doesn't know was never asked of it. */
+const neverMade = new Set<string>()
 /** Steps' ids, no two alike, of this window or another. */
 const stepIds = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`
 let steps = 0
@@ -225,13 +225,9 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
       .then(answered => {
         // A step that never reached the service is unknown to it, and there is nothing to take back: said only where the
         // window showed it made all the same (the service restarted as it made it), and not only as the step was on its way.
-        // Nor of one gone as the step was asked: the service noted nothing, restarted or not (#859).
-        const failed = answered.filter(f => {
-          const wasGone = step && neverMade.get(`${step.id} ${f.id}`)
-          return !(f.forgotten && wasGone !== undefined && (wasGone || Object.keys(change).length === 0 || !failedBefore.has(f.id)))
-        })
+        const failed = answered.filter(f => !(f.forgotten && step && neverMade.has(`${step.id} ${f.id}`) && (Object.keys(change).length === 0 || !failedBefore.has(f.id))))
         if (failed.length > 0) {
-          if (step && !step.undo) for (const f of failed) neverMade.set(`${step.id} ${f.id}`, f.gone === true)
+          if (step && !step.undo) for (const f of failed) neverMade.add(`${step.id} ${f.id}`)
           const back = new Map(from.filter(t => failed.some(f => f.id === t.id)).map(t => [t.id, t]))
           const restore = (t: Thread): Thread => {
             const b = back.get(t.id)

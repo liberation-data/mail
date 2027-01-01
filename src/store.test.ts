@@ -843,18 +843,19 @@ describe('saving changes to Gmail', () => {
     }
   })
 
-  // Gone before the service could note the step, so it doesn't know it, though it hasn't restarted.
-  it('Undo of a step said to have failed as the conversation was gone says nothing more once it has left the list (#859)', async () => {
+  // On an IMAP or Outlook account the step moves the messages still there, and says it failed for the one that isn't.
+  it('Undo of a step made in part, as a message was gone, says so when the service has forgotten it (#859)', async () => {
     const said: string[] = []
     const off = store.onChangeFailed(m => said.push(m))
-    sink(s => s.ids.map(id => (s.undo ? { id, error: 'Can’t undo this now: Mail restarted since.', forgotten: true } : { id, error: 'That conversation is gone.', gone: true })))
+    const restarted = 'Can’t undo this now: Mail restarted since.'
+    sink(s => s.ids.map(id => (s.undo ? { id, error: restarted, forgotten: true } : { id, error: 'That message isn’t there.', gone: true })))
     store.moveTo(['t-falls'], 'archive')
     await settle()
-    expect(said).toEqual([expect.stringContaining('That conversation is gone.')])
-    store.mergeThreads([], ['t-falls'])
+    store.mergeThreads([{ ...get('t-falls'), mailbox: 'archive' }])
     store.undo()
     await settle()
-    expect(said.length).toBe(1)
+    expect(said.slice(1)).toEqual([restarted])
+    expect(get('t-falls').mailbox).toBe('archive')
     off()
   })
 

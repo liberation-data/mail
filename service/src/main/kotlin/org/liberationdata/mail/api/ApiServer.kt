@@ -1191,6 +1191,8 @@ class ApiServer(
         val shown = shown()
         val deadline = System.nanoTime() + changeWithin.toNanos()
         val failed = ids.mapNotNull { id ->
+            // Known from here on, also when it is refused below: its Undo then has nothing to take back, and isn't said to be forgotten (#859).
+            val did = step?.takeIf { undo == null }?.let { steps.begin(it, id) } ?: {}
             if (System.nanoTime() >= deadline) return@mapNotNull mapOf("id" to id, "error" to ThreadChanges.TOO_SLOW)
             // Undo goes by the messages the step changed: theirs may be in another thread by now, as junk put back is (#856).
             val thread = (store.thread(id) ?: undo?.let {
@@ -1208,7 +1210,7 @@ class ApiServer(
                     val did = steps.of(undo, id) ?: return@mapNotNull mapOf("id" to id, "error" to Steps.FORGOTTEN, "forgotten" to true)
                     if (did.isNotEmpty()) changes.undo(did, deadline)
                     steps.undone(undo, id)
-                } else changes.apply(id, change, deadline, step?.let { steps.begin(it, id) } ?: {})
+                } else changes.apply(id, change, deadline, did)
                 null
             } catch (e: KeyringNotOpenException) {
                 mapOf("id" to id, "error" to e.message, "waits" to true)

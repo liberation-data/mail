@@ -267,6 +267,14 @@ class ApiChangesTest {
     }
 
     @Test
+    fun `Undo of a step refused as the conversation was gone has nothing to take back, and isn't said to have failed (#859)`() {
+        val gone = Ids.thread(ada, "nowhere")
+        assertEquals(listOf(mapOf("id" to gone, "error" to "That conversation is gone.", "gone" to true)), change("""{"threads":["$gone"],"mailbox":"archive","step":"s1"}""").second["failed"])
+        assertEquals(emptyList<Any>(), change("""{"threads":["$gone"],"undo":"s1"}""").second["failed"])
+        assertEquals(emptyList(), calls.toList())
+    }
+
+    @Test
     fun `Undo of Not junk finds the message in the conversation it went back to, once, and only for an account shown (#856)`() {
         val message = Ids.message(ada, "j1")
         fun junkOf(acct: String) = Splits.junk(Ids.thread(acct, "t1"))
