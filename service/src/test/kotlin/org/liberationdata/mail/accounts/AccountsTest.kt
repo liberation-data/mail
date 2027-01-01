@@ -409,15 +409,21 @@ class AccountsTest {
         AccountList(dir.resolve("accounts.json")).save(emptyList())
         val kept = HashMap(mapOf(cy to json.writeValueAsString(token("cy@example.com"))))
         var refuses = true
+        var asked = 0
         val entries = object : Entries {
-            override fun get(name: String) = kept[name]
+            override fun get(name: String) = kept[name].also { asked++ }
             override fun set(name: String, value: String) { kept[name] = value }
-            override fun delete(name: String) = !refuses && kept.remove(name) != null
+            override fun delete(name: String): Boolean { asked++; return !refuses && kept.remove(name) != null }
         }
         fun start() = Accounts(
             store, keyringOf(KeyringSecrets("Mail (test)", null, other = { entries }) { null }), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
-        ).also { it.migrate(dir.resolve("no-token.json")); it.startAll() }
+        ).also {
+            asked = 0
+            it.migrate(dir.resolve("no-token.json"))
+            assertEquals(0, asked, "the service doesn't answer yet, and the app waits a minute for it")
+            it.startAll()
+        }
         start().let { assertEquals(emptyList(), it.runs().map { r -> r.id }, "started by itself"); assertEquals(emptyList(), it.ids()) }
         refuses = false
         assertEquals(listOf("signed-out"), start().all().map { it.state })
@@ -439,11 +445,11 @@ class AccountsTest {
         Accounts(
             store, keyringOf(full), AccountList(file), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
-        ).migrate(dir.resolve("no-token.json"))
+        ).also { it.migrate(dir.resolve("no-token.json")) }.startAll()
         assertEquals(1, logged.size, "$logged")
         file.toFile().deleteRecursively()
         AccountList(file).save(emptyList())
-        accounts().also { it.migrate(dir.resolve("no-token.json")) }.let { assertEquals(listOf("imap:bo@example.net"), it.ids()) }
+        accounts().also { it.migrate(dir.resolve("no-token.json")); it.startAll() }.let { assertEquals(listOf("imap:bo@example.net"), it.ids()) }
     }
 
     @Test

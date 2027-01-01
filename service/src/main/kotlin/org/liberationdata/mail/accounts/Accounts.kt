@@ -783,16 +783,17 @@ class Accounts(
     /** The keyring can be read now, at the start or after it was locked: what waited for it. An account at work goes on by itself ([Keyring.await]). */
     @Synchronized
     private fun opened() {
-        // Each by itself: a file of the first two that can't be read or written keeps no account from starting.
-        fun step(what: String, work: () -> Unit) = try {
-            work()
-        } catch (e: Exception) {
-            log("$what stopped (${e.javaClass.simpleName})")
-        }
         step("Moving the sign-in from before into the keyring") { moving?.invoke() }
         step("Removing what signing out left in the keyring", ::removeLeft)
         step("Listing the accounts that were only in the store", ::listAgain)
         step("Starting the accounts") { startAll(idle = true) }
+    }
+
+    /** Each by itself: a file that can't be read or written keeps no account from starting. */
+    private fun step(what: String, work: () -> Unit) = try {
+        work()
+    } catch (e: Exception) {
+        log("$what stopped (${e.javaClass.simpleName})")
     }
 
     /** Asks for the keyring to be unlocked, for a press of Unlock: what comes of it is told by itself. */
@@ -885,7 +886,8 @@ class Accounts(
     /**
      * An account in the store and not on the list has mail that nothing shows, nor removes: one signed out of while a list
      * made wrongly had it as a Gmail account (#837) is left so. It is listed again ([listAgain]), never erased. One whose
-     * address the list has as another kind is left as it is, and only counted (#840).
+     * address the list has as another kind is left as it is, and only counted (#840). Only looked for here: a Keychain may
+     * ask the person about its sign-in, and the service doesn't answer yet, which the app waits for a minute at most.
      */
     private fun findUnlisted() {
         try {
@@ -894,9 +896,8 @@ class Accounts(
             val ids = (listed + again).mapTo(HashSet()) { it.id }
             store.accounts().count { it.id !in ids }.takeIf { it > 0 }?.let { log("$it account(s) in the store not listed: another is, at the same address") }
             unlisted = again.isNotEmpty()
-            if (keyring.state == KeyringState.OPEN) listAgain()
         } catch (e: Exception) {
-            log("The accounts here couldn't be checked against the list, or listed again (${e.javaClass.simpleName})")
+            log("The accounts here couldn't be checked against the list (${e.javaClass.simpleName})")
         }
     }
 
@@ -935,6 +936,8 @@ class Accounts(
         readComputerContacts()
         // Watched for while an account is listed or to be ([listAgain]), or a sign-in signed out of is still to be removed from it ([removeLeft]).
         if (keyring.state == KeyringState.OPENING) return keyring.openSoon(watched = { list.all().isNotEmpty() || unlisted || leftInKeyring().isNotEmpty() }) { list.all().isNotEmpty() }
+        // Open since before this, as off Linux, nothing tells of its opening ([opened]).
+        if (!idle) step("Listing the accounts that were only in the store", ::listAgain)
         val before = unstarted.toSet()
         unstarted.clear()
         for (e in list.all()) if (!idle || !runs.containsKey(e.id) || e.id in outdated) try {
