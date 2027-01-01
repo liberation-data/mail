@@ -184,13 +184,13 @@ describe('leaving with messages in the Outbox', () => {
   it('says what is lost of drafts whose account is signed out of, alone or with the others (#866)', () => {
     expect(outboxQuestion(0, 'quit', 0, 1)).toMatchObject({
       message: "A draft isn't being saved because Mail is signed out of its account.",
-      detail: "If you quit Mail now, what wasn't saved of it will be lost. Choose another account in From, or sign in to its account again.",
+      detail: "If you quit Mail now, what wasn't saved of it will be lost. To keep it, sign in to its account again in Settings.",
       buttons: ['Cancel', 'Quit anyway'],
       defaultId: 0,
     })
     expect(outboxQuestion(0, 'close', 0, 2)).toMatchObject({
       message: "2 drafts aren't being saved because Mail is signed out of their accounts.",
-      detail: "If you close Mail now, what wasn't saved of them will be lost. Choose another account in From, or sign in to their accounts again.",
+      detail: "If you close Mail now, what wasn't saved of them will be lost. To keep them, sign in to their accounts again in Settings.",
     })
     expect(outboxQuestion(0, 'quit', 1, 1)).toMatchObject({
       message: "A draft is too large to save, and a draft isn't being saved because Mail is signed out of its account.",

@@ -924,6 +924,7 @@ export function Compose() {
     noAccount,
     accounts,
     wanted: () => !finished.current && (changed.current || (!elsewhere && files.rows.length > 0)),
+    written: () => !finished.current && changed.current,
     now,
     keep: nameFiles,
     files,

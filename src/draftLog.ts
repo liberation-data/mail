@@ -22,9 +22,10 @@ export function tellComposeWindows(desk: Pick<Desk, 'getState' | 'subscribe'>, t
 
 /**
  * The answer to the desktop app's flush: the ids of the drafts the service didn't take, kept by the app in `page-copies/`
- * (but those too large to save, which the app asks about instead), and how many of the drafts open in Compose it has.
+ * (but those kept nowhere, too large to save or their account signed out of, which the app asks about instead), and how many of the drafts open in Compose it has: not one
+ * saved before its account was signed out of, which the service erased then.
  */
-export function flushAnswer(items: readonly Pick<Draft, 'id' | 'open'>[], unsaved: readonly string[], tooLarge: (id: string) => boolean): { unsaved: string[]; saved: number } {
+export function flushAnswer(items: readonly Pick<Draft, 'id' | 'open'>[], unsaved: readonly string[], keptNowhere: (id: string) => boolean): { unsaved: string[]; saved: number } {
   const notSaved = new Set(unsaved)
-  return { unsaved: unsaved.filter(id => !tooLarge(id)), saved: items.filter(d => d.open && !notSaved.has(d.id)).length }
+  return { unsaved: unsaved.filter(id => !keptNowhere(id)), saved: items.filter(d => d.open && !notSaved.has(d.id) && !keptNowhere(d.id)).length }
 }

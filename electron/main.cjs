@@ -546,7 +546,7 @@ function createWindow(url) {
     logError,
   });
   pageLife = life;
-  // Its Outbox lives in its page: closing it with messages waiting, or a draft too large to save, asks first. Then its drafts are saved (a few
+  // Its Outbox lives in its page: closing it with messages waiting, or a draft that can't be saved, asks first. Then its drafts are saved (a few
   // seconds at most) before the page goes. Off a Mac Mail goes with its window, so that is a quit (quit.cjs).
   // Whether the page answered as the window closed: if not, its Compose windows stay counted as not answered (#489).
   let closeAnswered = true;

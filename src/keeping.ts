@@ -28,15 +28,17 @@ export interface Keeping {
 
 /**
  * For the draft [id], going from the account [from], [noAccount] as that is signed out of. [wanted]: whether it is a draft to keep (changed by
- * the person, or with files of its own, and its window not done with). [now]: the draft as it is; [keep] saves it at once.
+ * the person, or with files of its own, and its window not done with). [written]: whether the person changed it, so closing
+ * its window asks: a forward left as it opened is lost unasked. [now]: the draft as it is; [keep] saves it at once.
  */
-export function useKeeping({ drafts, id, from, noAccount, accounts, wanted, now, keep, files }: {
+export function useKeeping({ drafts, id, from, noAccount, accounts, wanted, written, now, keep, files }: {
   drafts: Drafts
   id: string
   from: string | null
   noAccount: boolean
   accounts: ReturnType<typeof useAccounts>
   wanted: () => boolean
+  written: () => boolean
   now: () => DraftInput
   keep: () => Promise<void>
   files: Pick<MessageFiles, 'lookAgain'>
@@ -63,7 +65,7 @@ export function useKeeping({ drafts, id, from, noAccount, accounts, wanted, now,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noAccount, from, accounts])
   // What quitting Mail would lose with it (#866): told as it is drawn, and as it changes.
-  const tell = () => drafts.setNoAccount(id, signedOut.current && wanted() && !isBlank(now()))
+  const tell = () => drafts.setNoAccount(id, signedOut.current && written() && !isBlank(now()))
   useEffect(tell)
   useEffect(() => () => drafts.setNoAccount(id, false), [drafts, id])
   return {

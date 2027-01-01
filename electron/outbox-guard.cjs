@@ -22,11 +22,12 @@ function outboxQuestion(count, how, large = 0, signedOut = 0) {
   const now = `If you ${verb.toLowerCase()} Mail now`;
   // No wait of seconds is promised: one may be held until the keyring is unlocked, or have failed.
   const see = `Open the Outbox to see what ${count === 1 ? 'it waits' : 'they wait'} for.`;
-  // What to do about a draft, where it is the only thing to say.
+  // What to do about a draft, where it is the only thing to say. Not another account in From: a reply has no other, nor
+  // has Mail perhaps (Compose says which, others.tsx noAccountWords).
   const fix = !signedOut
     ? ` Shorten ${it}, or attach the long part as a file.`
     : !large
-      ? ` Choose another account in From, or sign in to ${its} again.`
+      ? ` To keep ${it}, sign in to ${its} again in Settings.`
       : '';
   const detail = !drafts
     ? `${now}, ${count === 1 ? 'it' : 'they'} won't be sent. ${see}`
