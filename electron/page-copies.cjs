@@ -40,7 +40,8 @@ const valid = (kind, id) => KINDS.has(kind) && typeof id === 'string' && ID.test
 /**
  * The copies in `dir`. `list()`: every one, `{ kind, id, value }`, read once; `put(kind, id, account, value)`: kept,
  * true, or false when it couldn't be (logged); `adopt(copies)`: copies the page kept in localStorage before (#814),
- * each written unless one of its kind and id is kept already, true once all are (one of an account erased is dropped);
+ * each written unless one of its kind and id is kept already, true once all are (one of an account erased is dropped;
+ * when one can't be, none written by it stays);
  * `remove(kind, id)`; `eraseAccount(address)`: every copy of that account, and none kept of it again until
  * `signedIn(addresses)` names it.
  */
@@ -193,11 +194,17 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
     adopt(copies) {
       if (!Array.isArray(copies)) return false;
       let all = true;
+      const taken = [];
       for (const c of copies) {
         // Of an account signed out of: not wanted, so done with.
         if (erased.has(folderOf(c?.account ?? null))) continue;
+        const kept = valid(c?.kind, c?.id) && index().has(`${c.kind}-${c.id}`);
         if (!put(c?.kind, c?.id, c?.account ?? null, c?.value, { unlessKept: true })) all = false;
+        else if (!kept) taken.push(c);
       }
+      // Not all kept: the page goes on with localStorage this run, so none taken now stays, or at the next start it
+      // would be kept already, and win over the newer one the page wrote there since.
+      if (!all) for (const c of taken) this.remove(c.kind, c.id);
       return all;
     },
     remove(kind, id) {

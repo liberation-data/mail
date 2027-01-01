@@ -200,6 +200,30 @@ describe('signing out drops what the page keeps of the account', () => {
       expect(signedIn.at(-1)).toEqual([ADA, BOB])
     })
 
+    it('tells the app again which accounts are signed in to after a sign-out, as another account of that address stays signed in', async () => {
+      // Made-up: an IMAP account of Ada's address, signed out already, and a Microsoft one of it, signed in.
+      let listed = [{ id: `imap:${ADA}`, state: 'signed-out' }, { id: `microsoft:${ADA}`, state: 'signed-in' }, { id: `gmail:${BOB}`, state: 'signed-in' }]
+      const others = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = decodeURIComponent(input)
+        if (url === '/api/accounts') return Response.json({ accounts: listed.map(a => ({ ...a, email: a.id.slice(a.id.indexOf(':') + 1), name: null, provider: a.id.slice(0, a.id.indexOf(':')), contacts: null })), canSignIn: true, signIn: null })
+        if (init?.method === 'DELETE' && url.startsWith('/api/accounts/')) {
+          listed = listed.filter(a => `/api/accounts/${a.id}` !== url)
+          return Response.json({ revoked: true })
+        }
+        return others(input, init)
+      }))
+      const order: string[] = []
+      const native = (globalThis as unknown as { mailNative: Record<string, unknown> }).mailNative
+      native.signedOut = (a: string) => order.push(`out ${a}`)
+      native.signedIn = (as: string[]) => order.push(`in ${as.join(' ')}`)
+      const { refreshAccounts, signOut } = await import('./accounts')
+      await refreshAccounts()
+      expect((await signOut(`imap:${ADA}`)).error).toBe(null)
+      // The app refuses Ada's copies from the sign-out on: the Microsoft account's too, until it is told it is signed in.
+      expect(order.slice(order.indexOf(`out ${ADA}`))).toEqual([`out ${ADA}`, `in ${ADA} ${BOB}`])
+    })
+
     it('a message in the Outbox the app couldn’t write isn’t called kept, as Mail tells of one before quitting', async () => {
       const { outbox } = await import('./outbox')
       const { drafts } = await import('./drafts')

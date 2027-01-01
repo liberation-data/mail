@@ -521,6 +521,9 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
     }
   }
   native()?.signedOut?.(address)
+  // Told again at the next answer, changed or not: the app refuses the address's copies from now on, and another
+  // account of it (an IMAP and a Microsoft one) may stay signed in, or a refresh have told the list without it already.
+  toldSignedIn = null
   // Then the page's localStorage is written anew, without the bytes of what was removed of it (where Mail was left, the
   // account's fold), which Chromium's files would keep until they next compact (#814). Nothing else there names it.
   // Its fold's key, exactly: another account's address may hold this one's (nada@…, ada@….au).

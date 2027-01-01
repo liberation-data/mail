@@ -140,6 +140,20 @@ describe('the page’s copies in the app’s files', () => {
     expect(c.adopt('nothing')).toBe(false)
   })
 
+  it('keeps none it took from localStorage when it couldn’t take them all, so the newer ones the page keeps there win at the next start', () => {
+    // The second copy's write fails: the page goes on with localStorage this run.
+    let writes = 0
+    const failing = new Proxy(realFs, { get: (t, n) => (n === 'writeSync' ? (...a) => { if (++writes === 2) throw new Error('disk full'); return t.writeSync(...a) } : t[n]) })
+    const c = createPageCopies(dir, { fs: failing })
+    expect(c.adopt([{ kind: 'draft', id: 'd-1', account: ADA, value: draft('d-1', ADA, 'older') }, { kind: 'draft', id: 'd-2', account: BOB, value: draft('d-2', BOB) }])).toBe(false)
+    expect(c.list()).toEqual([])
+    expect(files()).toEqual([])
+    // The next start: d-1 changed in localStorage since.
+    const next = createPageCopies(dir)
+    expect(next.adopt([{ kind: 'draft', id: 'd-1', account: ADA, value: draft('d-1', ADA, 'newer') }])).toBe(true)
+    expect(next.list()).toEqual([{ kind: 'draft', id: 'd-1', value: draft('d-1', ADA, 'newer') }])
+  })
+
   describe('Mail stopping at any step leaves the copy before or the one after, never neither', () => {
     for (const step of ['openSync', 'writeSync', 'fsyncSync', 'renameSync']) {
       it(`a replacement stopped at ${step}`, () => {
