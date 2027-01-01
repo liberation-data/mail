@@ -488,6 +488,26 @@ describe('From, with aliases', () => {
       expect(told.at(-1)).toEqual([0, 0, 0, 0, 2])
     })
 
+    it('sent, then taken back at once, is counted in its new window, not cleared by the one it was sent from (#866)', async () => {
+      const told: number[][] = []
+      vi.stubGlobal('mailNative', { outbox: (...counts: number[]) => void told.push(counts) })
+      const { form, from, outbox } = await compose('new=tess%40example.com')
+      await fromKit(from)
+      fireEvent.change(form.getByLabelText('Subject'), { target: { value: 'Plans' } })
+      await write('Here it is.')
+      await now([gmail(ADA)])
+      expect(told.at(-1)).toEqual([0, 0, 0, 0, 1])
+      fireEvent.click(form.getByRole('button', { name: 'Send' }))
+      expect(outbox.items).toHaveLength(1)
+      expect(told.at(-1)![4]).toBe(0)
+      const { reopen } = await import('./outbox')
+      act(() => void reopen(outbox.items[0]!.message.sendId))
+      expect(windows()).toBe(1)
+      expect(told.at(-1)).toEqual([0, 0, 0, 0, 1])
+      await act(() => new Promise(r => setTimeout(r, 50)))
+      expect(told.at(-1)).toEqual([0, 0, 0, 0, 1])
+    })
+
     it('saved before its account was signed out of, isn’t said to be saved, or kept, as Mail quits (#866)', async () => {
       let flush: (() => Promise<unknown>) | undefined
       vi.stubGlobal('mailNative', { onFlushDrafts: (save: () => Promise<unknown>) => ((flush = save), () => {}) })
