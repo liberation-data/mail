@@ -104,7 +104,7 @@ data class AccountEntry(
     val name: String? = null,
     /** gmail, imap or microsoft. */
     val provider: String = "gmail",
-    /** An IMAP account's servers and username; null for Gmail. */
+    /** An IMAP account's servers and username; null for Gmail's and Microsoft's, and for an IMAP one whose servers were lost with the list ([serversLost]). */
     val imap: ImapSettings? = null,
     /** Its other addresses, the person's own too (#275), lower case: as its provider last gave them ([Accounts.learnAliases]), or an IMAP account's as the person set them ([Accounts.setAliases]). */
     val aliases: List<String> = emptyList(),
@@ -117,6 +117,12 @@ data class AccountEntry(
 
 /** The account's id in the store: `gmail:<address>`, `imap:<address>` or `microsoft:<address>`. */
 val AccountEntry.id: String get() = Ids.account(email, provider)
+
+/**
+ * An IMAP account listed again from the store, which doesn't have its servers ([Accounts.migrate]): there is nothing to
+ * connect to, so it is signed out whatever the keyring has, until it is signed in to again.
+ */
+internal val AccountEntry.serversLost: Boolean get() = provider == "imap" && imap == null
 
 /**
  * The keyring entry holding the account's sign-in: a Gmail account's under its address (as always), an IMAP account's
@@ -576,6 +582,11 @@ class Accounts(
      * passages ([org.liberationdata.mail.ai.Ai.forgetAccount]), which aren't in the store. One that throws is logged.
      */
     private val signedOut: (String) -> Unit = {},
+    /**
+     * Told to erase from the disk what the AI's passages forgot before, as Mail 0.1.8 and earlier forgot them without that
+     * ([eraseLeft]): now if they are open, else as they are opened. One that throws is logged.
+     */
+    private val erasePassages: () -> Unit = {},
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
 
@@ -813,16 +824,17 @@ class Accounts(
     val canSignInMicrosoft get() = microsoft != null
 
     /**
-     * Before any account exists in the list: the accounts the store has, and a `token.json` from before the app could
+     * Before any account exists in the list, or once it was lost: the accounts the store has, each as the kind it is there (#837), and a `token.json` from before the app could
      * sign in moved into the keyring (the file is left where it is), once that is open. Runs once.
      */
     @Synchronized
     fun migrate(tokenFile: Path) {
-        if (list.exists()) return
-        val stored = store.accounts().map { it.email }
+        if (list.exists()) return putRight()
+        val stored = stored()
         val old = FileTokenStore(tokenFile).takeIf { Files.isRegularFile(tokenFile) }?.read()
-        val oldEmail = old?.path("account")?.asText("")?.ifEmpty { null } ?: stored.singleOrNull()
-        list.expected = (stored + listOfNotNull(oldEmail)).map { it.lowercase() }.distinct().map { AccountEntry(it) }
+        val oldEmail = old?.path("account")?.asText("")?.ifEmpty { null } ?: stored.singleOrNull()?.takeIf { it.provider == "gmail" }?.email
+        // The store's first: a token's address it has as another kind stays that.
+        list.expected = (stored + listOfNotNull(oldEmail?.let { AccountEntry(it.lowercase()) })).distinctBy { it.email }
         if (old == null || oldEmail == null || !old.hasNonNull("refresh_token")) return list.save(list.all())
         moving = move@{
             try {
@@ -845,6 +857,26 @@ class Accounts(
         if (keyring.state == KeyringState.OPEN) moving?.invoke()
     }
 
+    /** The store's accounts as the list has them, one to an address: the Gmail one, should it have another there too. */
+    private fun stored(): List<AccountEntry> =
+        store.accounts().map { AccountEntry(it.email.lowercase(), provider = Ids.providerOf(it.id)) }
+            .groupBy { it.email }.values.map { its -> its.firstOrNull { it.provider == "gmail" } ?: its.first() }
+
+    /**
+     * A list [migrate] made again before #837 has every account as a Gmail one: one the store has only as another kind
+     * becomes that. Any other is left as it is, and none goes. One that can't be read is left to whoever reads it next.
+     */
+    private fun putRight() {
+        try {
+            val kinds = stored().associate { it.email to it.provider }
+            val now = list.all()
+            val right = now.map { if (it.provider == "gmail") it.copy(provider = kinds[it.email] ?: it.provider) else it }
+            if (right != now) list.save(right)
+        } catch (e: Exception) {
+            log("The list of accounts couldn't be checked against the mail here (${e.javaClass.simpleName})")
+        }
+    }
+
     /**
      * Starts the work of every account signed in, or, while the keyring isn't open, has it opened, which starts them
      * ([opened]). Never at the same time as [add] or [remove]. One that can't start (its keyring entry damaged, or not given
@@ -861,7 +893,7 @@ class Accounts(
         unstarted.clear()
         for (e in list.all()) if (!idle || !runs.containsKey(e.id) || e.id in outdated) try {
             // GNOME's is started whatever it says now: each round asks it again, so one switched off there goes on once it is on.
-            if (e.gnome != null || signIns.get(e.secretName) != null) start(e)
+            if (e.gnome != null || (!e.serversLost && signIns.get(e.secretName) != null)) start(e)
         } catch (_: KeyringNotOpenException) {
             return
         } catch (x: Exception) {
@@ -1125,6 +1157,7 @@ class Accounts(
 
     /** [entry]'s sign-in, for showing: fails while the keyring doesn't say, with nothing more made of that. */
     private fun peek(entry: AccountEntry, inGnome: Lazy<Result<Set<String>>?> = inGnome()): Result<String?> = runCatching {
+        if (entry.serversLost) return@runCatching null
         // GNOME is asked whether it is there, not for its password.
         if (entry.gnome == null) signIns.peek(entry.secretName) else entry.gnome.takeIf { inGnome.value?.getOrThrow()?.contains(it) != false }
     }
@@ -1156,13 +1189,20 @@ class Accounts(
     /** The ids of the accounts whose mail is shown: every account in the list. */
     fun ids(): List<String> = list.all().map { it.id }
 
+    /**
+     * The ids of the accounts what is kept apart from the store is kept for: those signed in to, or whose mail is here. The
+     * list alone may have been lost ([migrate] makes it again as Mail next starts); signing out takes an account from the
+     * store first, then from the list, so one in either wasn't fully signed out of. Throws when the list can't be read.
+     */
+    fun kept(): Set<String> = store.accounts().mapTo(HashSet()) { it.id } + ids()
+
     /** The id of the account with the address [email], whatever its provider; null when Mail has none. */
     fun idOf(email: String): String? = list.all().firstOrNull { it.email == email.trim().lowercase() }?.id
 
     fun run(id: String): AccountRun? = runs[id]
 
     /** Whose servers [id]'s mail is on, in words: Gmail, Zoho Mail, iCloud Mail, or an IMAP server's name. */
-    fun serviceOf(id: String): String = list.all().firstOrNull { it.id == id }?.let { e -> e.imap?.let(Presets::label) ?: if (e.provider == "microsoft") MICROSOFT else null } ?: "Gmail"
+    fun serviceOf(id: String): String = list.all().firstOrNull { it.id == id }?.let { e -> e.imap?.let(Presets::label) ?: if (e.provider == "microsoft") MICROSOFT else if (e.serversLost) "the mail server" else null } ?: "Gmail"
 
     /** An IMAP account's server, for [org.liberationdata.mail.invites.ProviderCalendar]; null for any other. */
     fun imapHostOf(id: String): String? = list.all().firstOrNull { it.id == id }?.imap?.imapHost
@@ -1172,8 +1212,8 @@ class Accounts(
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
     fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
 
-    /** What the rules over Quiet moved is kept for the accounts signed in to, or whose mail is here, alone. After signing out of one, at each start, as that may have been cut short, and before the first rule is made, as those before may have been lost since ([rulesLost]). */
-    fun forgetQuietMoves() = quietMoved.keepOnly(if (rulesLost()) emptySet() else store.accounts().mapTo(HashSet()) { it.id } + list.all().map { it.id })
+    /** What the rules over Quiet moved is kept for [kept] accounts alone. After signing out of one, at each start, as that may have been cut short, and before the first rule is made, as those before may have been lost since ([rulesLost]). */
+    fun forgetQuietMoves() = quietMoved.keepOnly(if (rulesLost()) emptySet() else kept())
 
     /**
      * Whether the file of the rules was lost or damaged: something was moved by one, and none was ever made. Nobody removed
@@ -1499,7 +1539,7 @@ class Accounts(
                 else -> return@mapNotNull null
             }
             // One removed in GNOME and added there again has another id: offered, to go on with that.
-            GnomeAccountView(a.id, a.email, if (a.imap == null) "google" else "imap", service, mine.any { it.email == a.email && (it.gnome == null || it.gnome == a.id) })
+            GnomeAccountView(a.id, a.email, if (a.imap == null) "google" else "imap", service, mine.any { it.email == a.email && !(a.imap != null && it.serversLost) && (it.gnome == null || it.gnome == a.id) })
         }.sortedBy { it.email }
     }
 
@@ -1531,7 +1571,7 @@ class Accounts(
 
     /** One signed in to by hand isn't replaced by GNOME's. */
     private fun refuseOwnPassword(email: String) {
-        if (list.all().any { it.email == email && it.provider == "imap" && it.gnome == null }) throw ImapSettingsException("Mail already has $email.")
+        if (list.all().any { it.email == email && it.provider == "imap" && it.gnome == null && !it.serversLost }) throw ImapSettingsException("Mail already has $email.")
     }
 
     private fun refuseOtherProvider(email: String) {
@@ -1554,6 +1594,9 @@ class Accounts(
             throw ImapSettingsException(notKept(e, "password"))
         }
         addressBooks?.signedIn(entry.id)
+        // The password it had from before its servers were lost: with GNOME's in use, signing out would leave it in the keyring.
+        // Before the list says GNOME's: nothing uses it, and stopped or failing here, adding it again removes it.
+        if (entry.gnome != null) list.all().firstOrNull { it.email == email && it.serversLost }?.let(::removeSignIn)
         list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings, gnome = entry.gnome) else it } else now + entry }
         if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true, siblingsJoined = true))
         startKept(list.all().first { it.email == email })
@@ -1642,6 +1685,42 @@ class Accounts(
     @Synchronized
     fun eraseLeft() {
         if (Files.exists(files.root.resolve(ERASING))) erase()
+    }
+
+    /**
+     * At the start, once its other work is done, and once per store: what Mail 0.1.8 and earlier left of the accounts they
+     * signed out of ([eraseLeftoversNow]). Never throws.
+     */
+    @Synchronized
+    fun eraseLeftovers() {
+        runCatching { if (!store.leftoversErased()) eraseLeftoversNow() }
+            .onFailure { log("What an earlier Mail left of accounts signed out of couldn't be erased (${it.javaClass.simpleName}): tried again at the next start") }
+        if (Files.exists(files.root.resolve(ERASING))) erase()
+    }
+
+    /**
+     * Mail 0.1.8 and earlier signed out without erasing: the account's deleted words stayed in the stores' free space and
+     * logs, and the people only its mail named, its tombstones and what the others' noted of it stayed in the store. Done
+     * once per store, as a sign-out now does it, for every account neither listed nor in the store: its words left in the
+     * search index ([SearchIndex.removeAccount]) and what is left of it in the store go ([MailStore.eraseLeftovers], which
+     * marks the store done), in one hold of the store's lock, then [erase] (the people, the store and the search index),
+     * and the AI's passages are erased too. [ERASING] and the passages' own mark are written first, so Mail stopping
+     * partway finishes it at the next start; before the store is marked, the next start does it all again.
+     */
+    private fun eraseLeftoversNow() {
+        // The list read first: one that can't be read, or isn't written yet ([migrate] waiting for the keyring), leaves
+        // it all, unmarked, for a later start, as an account signed in to might be taken for one signed out of.
+        if (!list.exists()) return log("What an earlier Mail left of accounts signed out of isn't erased yet: their list isn't written (tried again at the next start)")
+        val listed = list.all().map { it.id }
+        Files.write(files.root.resolve(ERASING), ByteArray(0))
+        runCatching { erasePassages() }.onFailure { log("What Mail's AI forgot before isn't erased from the disk yet (${it.javaClass.simpleName}): done as it is next opened") }
+        val gone = store.alone {
+            // Every account whose words a search index can have: no sign-in or sign-out goes on, as both hold this one's lock.
+            val mine = store.accounts().mapTo(HashSet()) { it.id } + listed
+            val words = index?.let { i -> (i.accounts() - mine).onEach(i::removeAccount).size } ?: 0
+            store.eraseLeftovers(listed).also { if (words > 0) it["search index's accounts"] = words }
+        }
+        log("Erasing what an earlier Mail left on the disk of accounts signed out of" + if (gone.isEmpty()) "" else ": " + gone.entries.joinToString { (kind, n) -> "$n $kind" })
     }
 
     /**

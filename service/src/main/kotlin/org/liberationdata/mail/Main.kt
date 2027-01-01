@@ -209,6 +209,8 @@ fun main(args: Array<String>) {
                 computerContacts = if (desktopAsked) ComputerContacts(GnomeContacts(), log = ::say, startAfter = { firstPages.await(it) }) else null,
                 // The AI's passages of it, once the AI is made (below); till they are open, their opening forgets them.
                 signedOut = { aiMade.get()?.forgetAccount(it) },
+                // What they forgot before, erased: now if they are open, else as they are opened.
+                erasePassages = { Passages.owe(dataDir.resolve(Passages.FILE)); aiMade.get()?.erasePassages() },
             )
             // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
             accounts.migrate(tokenFile)
@@ -240,11 +242,11 @@ fun main(args: Array<String>) {
             val ai = Ai(models, messagesOf = { id ->
                 val shown = accounts.ids().toSet()
                 store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }?.let { summaries.ownMessages(it, shown, mine(shown)) }
-            }, log = ::say, openPassages = { Passages(dataDir.resolve(Passages.FILE)) }, accounts = accounts::ids).also(aiMade::set).start { firstPages.await() }
+            }, log = ::say, openPassages = { Passages(dataDir.resolve(Passages.FILE)) }, accounts = accounts::kept).also(aiMade::set).start { firstPages.await() }
             // New mail wakes each account's content fetch, so a body is there by the time it is opened.
             store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
             // Snippets kept from before they were made without markup (#27): made again once, in the background.
-            Thread.ofPlatform().daemon().name("snippet-repair").priority(Thread.MIN_PRIORITY).start {
+            val snippetRepair = Thread.ofPlatform().daemon().name("snippet-repair").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
                     SnippetRepair(store, files, index, ::say).run()
@@ -252,7 +254,7 @@ fun main(args: Array<String>) {
                     .onFailure { say("Making old snippets again stopped: ${it.javaClass.simpleName}") }
             }
             // The Inbox and Quiet by the person's rules (#428), which a Mail from before them sorts without.
-            Thread.ofPlatform().daemon().name("quiet-rules").priority(Thread.MIN_PRIORITY).start {
+            val quietRulesKept = Thread.ofPlatform().daemon().name("quiet-rules").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
                     store.applyQuietRules().takeIf { it > 0 }?.let { say("Sorted $it conversations again by the rules over Quiet") }
@@ -260,14 +262,14 @@ fun main(args: Array<String>) {
             }
             // Each place's listings, for a store from before them (#359): made once, in the background; till then each list page reads every thread of its place.
             // Once made, checked at each start against the threads, which a Mail from before them may have changed.
-            Thread.ofPlatform().daemon().name("listings").priority(Thread.MIN_PRIORITY).start {
+            val listings = Thread.ofPlatform().daemon().name("listings").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
                     store.keepListings().takeIf { it > 0 }?.let { say("Listed $it threads in their places") }
                 }.onFailure { say("Listing threads in their places stopped: ${it.javaClass.simpleName}") }
             }
             // Who is in the mail, for Compose's suggestions (#152).
-            Thread.ofPlatform().daemon().name("people-first").priority(Thread.MIN_PRIORITY).start {
+            val peopleFirst = Thread.ofPlatform().daemon().name("people-first").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
                     api.warmPeople()
@@ -275,7 +277,7 @@ fun main(args: Array<String>) {
             }
             // Who each thread's mail is from and to, counted by address, for a store from before them (#360): made once,
             // in the background; till then the suggestions read every message. Once made, checked at each start.
-            Thread.ofPlatform().daemon().name("people").priority(Thread.MIN_PRIORITY).start {
+            val peopleKept = Thread.ofPlatform().daemon().name("people").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
                     store.keepPeople().takeIf { it > 0 }?.let { say("Counted who $it threads are from and to") }
@@ -283,7 +285,7 @@ fun main(args: Array<String>) {
             }
             // What the sync's own reads find, for a store from before it was kept (#362): made once, in the background; till
             // then each round reads every message of the account, as before. Once made, checked at each start.
-            Thread.ofPlatform().daemon().name("reads").priority(Thread.MIN_PRIORITY).start {
+            val readsKept = Thread.ofPlatform().daemon().name("reads").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
                     store.keepReads().takeIf { it > 0 }?.let { say("Kept what the sync reads for $it threads") }
@@ -291,22 +293,28 @@ fun main(args: Array<String>) {
             }
             // When each message and file is from, for a store from before they were found by it (#361): made once, in the
             // background; till then a search with no words reads all of an account's. Checked at each start.
-            Thread.ofPlatform().daemon().name("time-spans").priority(Thread.MIN_PRIORITY).start {
+            val timeSpans = Thread.ofPlatform().daemon().name("time-spans").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
                     store.keepTimeSpans().takeIf { it > 0 }?.let { say("Kept when $it messages and files are from") }
                 }.onFailure { say("Keeping when the mail is from stopped: ${it.javaClass.simpleName}") }
             }
             // A sign-out's erase from the disk that Mail stopping kept from being over, done once the first pages are shown.
-            Thread.ofPlatform().daemon().name("erase-left").priority(Thread.MIN_PRIORITY).start {
+            val eraseLeft = Thread.ofPlatform().daemon().name("erase-left").priority(Thread.MIN_PRIORITY).start {
                 runCatching { firstPages.await(); accounts.eraseLeft() }
             }
             // Summaries of conversations or messages no longer here.
-            Thread.ofPlatform().daemon().name("summary-sweep").priority(Thread.MIN_PRIORITY).start {
+            val summarySweep = Thread.ofPlatform().daemon().name("summary-sweep").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
                     store.sweepSummaries().takeIf { it > 0 }?.let { say("Removed $it summaries of mail no longer here") }
                 }.onFailure { say("Removing summaries of mail no longer here stopped: ${it.javaClass.simpleName}") }
+            }
+            // Once per store, what an earlier Mail's sign-outs left there (#826): once the start's own work above is done,
+            // so it doesn't hold them up.
+            val startWork = listOf(snippetRepair, quietRulesKept, listings, peopleFirst, peopleKept, readsKept, timeSpans, eraseLeft, summarySweep)
+            Thread.ofPlatform().daemon().name("erase-leftovers").priority(Thread.MIN_PRIORITY).start {
+                runCatching { startWork.forEach(Thread::join); accounts.eraseLeftovers() }
             }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
             // the start so the first sync goes first.

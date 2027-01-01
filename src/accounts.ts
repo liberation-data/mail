@@ -26,7 +26,7 @@ export interface AccountJson {
    * Graph); a service from before IMAP gives none: Gmail.
    */
   readonly provider?: 'gmail' | 'imap' | 'microsoft'
-  /** For IMAP: whose servers. */
+  /** For IMAP: whose servers; none when they were lost with the list of accounts ([serversLost]). */
   readonly service?: ImapService | null
   /** Added from GNOME's Settings, which has its password (#308); signed-out: removed, or its mail turned off, there. */
   readonly gnome?: boolean
@@ -118,11 +118,12 @@ interface Native {
   readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
   readonly accountsChanged?: () => void
   /**
-   * An account was signed out of, and the page has dropped what it kept of it: the desktop app deletes the copies' files
-   * (electron/page-copies.cjs) kept under each of [accounts] (its id, and its address when no other account has that,
-   * [SignedOut]) and drops its cache, and keeps none of them until a sign-in to it completes ([signedIn]).
+   * An account was signed out of, and the page has dropped what it kept of it: the desktop app drops its cache and
+   * deletes the account's files opened from Mail in other apps, by [id] as the service has it (#819), and the copies'
+   * files (electron/page-copies.cjs) kept under each of [copies] (its id, and its address when no other account has that,
+   * [SignedOut]), and keeps none of them until a sign-in to it completes ([signedIn]).
    */
-  readonly signedOut?: (accounts: readonly string[]) => void
+  readonly signedOut?: (id: string, copies: readonly string[]) => void
   /**
    * A sign-in completed ([signedInTo]): the account's id and address, lowercased. The app keeps copies under them again.
    * Only this lifts what [signedOut] refuses: never an answer listing the accounts, which may have been asked before the
@@ -568,7 +569,7 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
       // Storage refused: what is left is dropped at the next start, as its account is gone.
     }
   }
-  native()?.signedOut?.(out.wholeAddress ? [account, address] : [account])
+  native()?.signedOut?.(id, out.wholeAddress ? [account, address] : [account])
   // Then the page's localStorage is written anew, without the bytes of what was removed of it (where Mail was left, the
   // account's fold), which Chromium's files would keep until they next compact (#814). Nothing else there names it.
   // Its fold's key, exactly: another account's address may hold this one's (nada@…, ada@….au).
@@ -838,12 +839,16 @@ export const changePlaceOf = (email: string | undefined): string | null => {
 }
 setChangePlace(changePlaceOf)
 
+/** An IMAP account whose servers Mail no longer has: signing in again asks whose they are first. */
+export const serversLost = (a: AccountJson) => a.provider === 'imap' && a.service == null
+
 /** What is wrong with an account's sign-in, said on its row in Settings, with what to do; null when nothing is. */
 export function signInProblem(a: AccountJson): string | null {
   // GNOME has its password: what is wrong is put right there, and Mail goes on by itself.
   if (a.gnome && a.state === 'signed-out') return 'This account was removed, or its mail was turned off, in GNOME’s Settings, so no new mail comes in. Turn it on there, under Online Accounts, and Mail will get new mail again.'
   if (a.gnome && a.state !== 'signed-in')
     return `${providerName(a)} turned down the password GNOME has${a.state === 'refused' ? ', so no new mail comes in' : ' for sending. New mail still comes in'}. Sign in to it again in GNOME’s Settings, under Online Accounts.`
+  if (serversLost(a)) return 'Mail no longer has this account’s server settings, so no new mail comes in. Sign in again.'
   if (a.state === 'signed-out') return 'Mail isn’t signed in to this account, so no new mail comes in.'
   if (a.state === 'refused' && a.provider === 'microsoft') return 'Microsoft no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.'
   if (a.state === 'refused' && a.provider !== 'imap') return 'Gmail no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.'

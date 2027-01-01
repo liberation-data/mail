@@ -73,10 +73,10 @@ describe('signing out drops what the page keeps of the account', () => {
 
   it('the desktop app is told once they are dropped, to have them written and its cache cleared', async () => {
     const told: string[][] = []
-    ;(globalThis as { mailNative?: unknown }).mailNative = { signedOut: () => told.push(keys()) }
+    ;(globalThis as { mailNative?: unknown }).mailNative = { signedOut: (account: string) => told.push([account, ...keys()]) }
     try {
       await signOutOfAda()
-      await waitFor(() => expect(told).toEqual([['mail.draftCopy:d-00000000000000b1', 'mail.outbox:send-0000000000b1']]))
+      await waitFor(() => expect(told).toEqual([[`gmail:${ADA}`, 'mail.draftCopy:d-00000000000000b1', 'mail.outbox:send-0000000000b1']]))
     } finally {
       delete (globalThis as { mailNative?: unknown }).mailNative
     }
@@ -142,7 +142,7 @@ describe('signing out drops what the page keeps of the account', () => {
           localStorage.clear()
           return true
         },
-        signedOut: (accounts: string[]) => told.push(accounts),
+        signedOut: (_id: string, accounts: string[]) => told.push(accounts),
         signedIn: (addresses: string[]) => signedIn.push(addresses),
       }
     })

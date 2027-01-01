@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Attachment, Thread } from './data'
 import { THREADS } from './data'
 import {
@@ -10,6 +10,8 @@ import {
   pictureUrl,
   position,
   previewKind,
+  sayKeptFiles,
+  watchKeptFiles,
   quickLookKey,
   setDownloadChoice,
   step,
@@ -170,5 +172,37 @@ describe('asking again while the service is busy drawing', () => {
     const { f, asked } = answers(503)
     expect(await whenFree('/p', f, wait, () => false)).toBeNull()
     expect(asked).toHaveLength(0)
+  })
+})
+
+describe('files changed after they were opened from Mail (#819)', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const said = async (names: readonly string[] | null) => {
+    vi.stubGlobal('mailNative', names && { keptFiles: async () => names })
+    const words: string[] = []
+    await sayKeptFiles(w => words.push(w))
+    return words
+  }
+  it('are said to be in Downloads, by name when there is one, and nothing when there is none', async () => {
+    expect(await said(['Plan (1).odt'])).toEqual(['“Plan (1).odt”, opened from Mail, may have been changed since, so Mail kept it in your Downloads folder.'])
+    expect(await said(['a.odt', 'b.odt'])).toEqual(['2 files opened from Mail may have been changed since, so Mail kept them in your Downloads folder.'])
+    expect(await said([])).toEqual([])
+    // A browser tab opens no files in other apps.
+    expect(await said(null)).toEqual([])
+  })
+  it('are said as Mail starts, and again as a sign-out keeps some', async () => {
+    let kept = ['a.odt']
+    let tell = () => {}
+    const stop = vi.fn()
+    vi.stubGlobal('mailNative', { keptFiles: async () => kept.splice(0), onFilesKept: (listener: () => void) => ((tell = listener), stop) })
+    const words: string[] = []
+    const stopped = watchKeptFiles(w => words.push(w))
+    await vi.waitFor(() => expect(words).toHaveLength(1))
+    kept = ['b.odt']
+    tell()
+    await vi.waitFor(() => expect(words).toHaveLength(2))
+    expect(words[1]).toContain('“b.odt”')
+    stopped()
+    expect(stop).toHaveBeenCalled()
   })
 })

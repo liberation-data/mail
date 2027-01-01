@@ -191,11 +191,12 @@ describe('preload: after a page that died', () => {
   })
 })
 
-it('the preload says which account was signed out of, so the app deletes its copies and drops its cache', () => {
+it('the preload says which account was signed out of, so the app deletes its copies and drops its cache and that account’s opened files', () => {
   const { native, sent } = load()
-  native.signedOut(['imap:Ada@Example.org', 'Ada@Example.org', 7])
-  native.signedOut('nothing')
-  expect(sent).toEqual([['mail:signed-out', ['imap:ada@example.org', 'ada@example.org']], ['mail:signed-out', []]])
+  native.signedOut('imap:Ada@Example.org', ['imap:Ada@Example.org', 'Ada@Example.org', 7])
+  native.signedOut('imap:ada@example.org', 'nothing')
+  // The id as the service has it, for the opened files and the cache's note; the copies' accounts lowercased.
+  expect(sent).toEqual([['mail:signed-out', 'imap:Ada@Example.org', ['imap:ada@example.org', 'ada@example.org']], ['mail:signed-out', 'imap:ada@example.org', []]])
 })
 
 describe('preload, the page’s copies in the app’s files (#814)', () => {
@@ -268,12 +269,12 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     // Listed from the files at a reload: the preload doesn't know their accounts.
     const again = load({ answers }).native
     expect(again.pageCopies.list('draft')).toHaveLength(2)
-    again.signedOut(['ada@example.org'])
+    again.signedOut('imap:ada@example.org', ['ada@example.org'])
     for (const c of held.values()) if (c.account === 'ada@example.org') held.delete(c.id)
     expect(again.pageCopies.list('draft')).toEqual([{ id: 'd-2', value: '{}' }])
-    native.signedOut(['ada@example.org'])
+    native.signedOut('imap:ada@example.org', ['ada@example.org'])
     expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-2', value: '{}' }])
-    expect(sent.at(-1)).toEqual(['mail:signed-out', ['ada@example.org']])
+    expect(sent.at(-1)).toEqual(['mail:signed-out', 'imap:ada@example.org', ['ada@example.org']])
   })
 
   it('a draft the app refused is held as the app has it, its copy before or none', async () => {
@@ -298,7 +299,7 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     native.pageCopies.onUnkept((kind, id) => told.push(`${kind}:${id}`))
     expect(native.pageCopies.list('draft')).toHaveLength(1)
     native.pageCopies.put('draft', 'd-1', 'ada@example.org', '{"rev":2}')
-    native.signedOut(['ada@example.org'])
+    native.signedOut('imap:ada@example.org', ['ada@example.org'])
     held = []
     expect(native.pageCopies.list('draft')).toEqual([])
     answers[0]({ value: '{"rev":1}' })

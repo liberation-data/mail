@@ -434,6 +434,15 @@ data class ReadsKeptNode(
     @NodeId @Unique val id: String,
 )
 
+/**
+ * That what Mail 0.1.8 and earlier left of the accounts they signed out of is gone ([MailStore.eraseLeftovers]): a store
+ * from before has none till then; a new one has it from the first.
+ */
+@NodeFragment(labels = ["LeftoversErased"])
+data class LeftoversErasedNode(
+    @NodeId @Unique val id: String,
+)
+
 /** The conversation [this] thread is part of: see [ThreadNode.conversation]. */
 val ThreadNode.conversationOf: String get() = conversation ?: id
 

@@ -48,8 +48,9 @@
 //   clearPageStorage()  clears the page's whole localStorage, for the page to write again what it keeps: Chromium then
 //                   writes its files anew, without the values removed (src/pageStorage.ts). The page waits (sendSync),
 //                   so nothing of it reads or writes the storage in between: true once cleared
-//   signedOut(accounts)  an account was signed out of: the app deletes the copies kept under each of [accounts] (its id,
-//                   and its address when no other account has that) and its cache
+//   signedOut(id, copies)  an account was signed out of: the app drops its cache and the files opened from [id]'s mail
+//                   (#819), and deletes the copies kept under each of [copies] (its id, and its address when no other
+//                   account has that)
 //   signedIn(accounts)  a sign-in completed: [the account's id, its address]. The app keeps copies under them again, the
 //                   only thing that does after signedOut (src/accounts.ts signedInTo)
 //   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
@@ -155,11 +156,12 @@ contextBridge.exposeInMainWorld('mailNative', {
   // Opens Microsoft's sign-in page in the browser; gives {ok} or {error}. With an account's address: to sign in to it again.
   startMicrosoftSignIn: again => ipcRenderer.invoke('mail:start-microsoft-sign-in', again == null ? null : String(again)),
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
-  // An account was signed out of, and the page has dropped what it kept of it: the app deletes the copies' files of
-  // each of [accounts] (its id, and its address when no other account has that) and its cache. The copies are read
-  // from the app again at the next use, as it has them after (those read from its files name no account here).
-  signedOut: accounts => {
-    ipcRenderer.send('mail:signed-out', accountsOf(accounts));
+  // An account was signed out of, and the page has dropped what it kept of it: the app drops its cache and the files
+  // opened from the account's mail ([id], as the service has it), and deletes the copies' files of each of [copies] (its
+  // id, and its address when no other account has that). The copies are read from the app again at the next use, as it
+  // has them after (those read from its files name no account here).
+  signedOut: (id, copies) => {
+    ipcRenderer.send('mail:signed-out', String(id), accountsOf(copies));
     readAgain();
   },
   pageCopies: {
@@ -204,6 +206,10 @@ contextBridge.exposeInMainWorld('mailNative', {
   showLog: () => ipcRenderer.send('mail:show-log'),
   tryAgain: () => ipcRenderer.send('mail:try-again'),
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
+  // The names of files opened that way and changed all the same, which Mail kept in Downloads: given once.
+  keptFiles: () => ipcRenderer.invoke('mail:kept-files'),
+  // There may be some now, as an account was signed out of.
+  onFilesKept: listener => hear('mail:files-kept', listener),
   addToCalendar: event => ipcRenderer.invoke('mail:add-to-calendar', String(event)),
   updates: updates && {
     state: () => updates,
