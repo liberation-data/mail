@@ -338,6 +338,14 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     expect(invoked).toEqual([])
   })
 
+  it('tells the page of a clear done after the app stopped waiting, with nothing of the app’s event', () => {
+    const { native, heard } = load()
+    const told = []
+    native.onPageStorageCleared((...args) => told.push(args))
+    heard['mail:page-storage-cleared']({ sender: 'the app' })
+    expect(told).toEqual([[undefined]])
+  })
+
   it('tells the app of a sign-in completed, its id and address lowercased, so it keeps that account’s copies again', () => {
     const { native, sent } = load()
     native.signedIn(['gmail:Ada@Example.org', 'Ada@Example.org', 7, ''])

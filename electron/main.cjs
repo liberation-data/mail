@@ -884,13 +884,15 @@ ipcMain.on('mail:page-copies-adopt', (event, copies) => {
 // writes its database anew, without the values removed from it (StoragePartitionImpl::ClearData with no origin and all
 // time runs LocalStorageImpl::CleanUpStorage, which rewrites the LevelDB). Cleared for one origin, they would stay.
 // The page waits for the answer (sendSync), so nothing of it reads the storage cleared, or writes to it, before it has
-// written it again. 10 s at most, so a clear that never ends can't hold the page up for good.
+// written it again. 10 s at most, so a clear that never ends can't hold the page up for good; one done later is told
+// to the page then ('mail:page-storage-cleared'), which writes back what it kept, as it would have.
 ipcMain.on('mail:clear-page-storage', event => {
   if (!fromPage(event)) {
     event.returnValue = false;
     return;
   }
   let answered = false;
+  const page = event.sender;
   const answer = value => {
     if (answered) return;
     answered = true;
@@ -901,7 +903,11 @@ ipcMain.on('mail:clear-page-storage', event => {
     answer(false);
   }, 10000);
   session.defaultSession.clearStorageData({ storages: ['localstorage'] }).then(
-    () => answer(true),
+    () => {
+      if (!answered) return answer(true);
+      logError('The page’s storage was cleared after 10 s');
+      if (!page.isDestroyed()) page.send('mail:page-storage-cleared');
+    },
     error => {
       logError('The page’s storage could not be cleared:', error);
       answer(false);

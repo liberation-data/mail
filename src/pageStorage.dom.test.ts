@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyStorage, resetPageStorageForTests, rewritePageStorage, WRITTEN_ANEW_KEY } from './pageStorage'
 
 /* The page's storage written anew (#814), against a made-up desktop app. */
@@ -154,12 +154,80 @@ describe('the page’s storage written anew once, with no copies to move', () =>
     expect(localStorage.getItem(WRITTEN_ANEW_KEY)).toBe('1')
   })
 
-  it('isn’t noted while a copy of a kind not yet moved keeps it from being cleared', async () => {
+  it('isn’t noted while a copy of a kind not yet moved keeps it from being cleared, and is once that has moved', async () => {
+    localStorage.setItem('mail.newestFirst', '0')
     localStorage.setItem('mail.outbox:send-1', '{}')
+    const adopted: { kind: string; id: string }[] = []
+    ;(globalThis as { mailNative?: { pageCopies: unknown } }).mailNative!.pageCopies = { ...files, adopt: (list: { kind: string; id: string }[]) => (adopted.push(...list), true) }
     // Only the drafts' module has asked: the Outbox's copy is kept only here, so the storage isn't cleared.
     copyStorage(['draft', 'removal'], () => null)
     await nextTick()
     expect(clears).toBe(0)
     expect(localStorage.getItem(WRITTEN_ANEW_KEY)).toBeNull()
+    // The Outbox's asks later: its copy moves, and the storage is written anew then, once.
+    copyStorage(['outbox'], () => null)
+    await nextTick()
+    expect(adopted.map(c => `${c.kind}:${c.id}`)).toEqual(['outbox:send-1'])
+    expect(clears).toBe(1)
+    expect(Object.keys(localStorage).sort()).toEqual(['mail.newestFirst', WRITTEN_ANEW_KEY])
+  })
+
+  it('isn’t noted when writing it back is cut short, so the next start writes it anew again', async () => {
+    localStorage.setItem('mail.newestFirst', '0')
+    const real = localStorage.setItem.bind(localStorage)
+    let refuse = true
+    // The storage refuses what is written back after the clear.
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+      if (refuse && clears) throw new Error('QuotaExceededError')
+      real(key, value)
+    })
+    try {
+      copyStorage(['draft', 'removal'], () => null)
+      copyStorage(['outbox'], () => null)
+      await nextTick()
+      expect(clears).toBe(1)
+      expect(localStorage.getItem(WRITTEN_ANEW_KEY)).toBeNull()
+      refuse = false
+      resetPageStorageForTests()
+      copyStorage(['draft', 'removal'], () => null)
+      copyStorage(['outbox'], () => null)
+      await nextTick()
+      expect(clears).toBe(2)
+      expect(localStorage.getItem(WRITTEN_ANEW_KEY)).toBe('1')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('writes back what it kept when a clear the app stopped waiting for is done after all, but what was set since', () => {
+    let clearedLate: (() => void) | null = null
+    ;(globalThis as { mailNative?: unknown }).mailNative = {
+      clearPageStorage: () => (clears++, false),
+      onPageStorageCleared: (listener: () => void) => ((clearedLate = listener), () => (clearedLate = null)),
+    }
+    localStorage.setItem('mail.newestFirst', '0')
+    localStorage.setItem('mail.firstLook', 'seen 2')
+    expect(rewritePageStorage()).toBe(false)
+    expect(localStorage.getItem(WRITTEN_ANEW_KEY)).toBeNull()
+    // Done later: the storage is empty, but for what the page set since.
+    localStorage.clear()
+    localStorage.setItem('mail.newestFirst', '1')
+    clearedLate!()
+    expect(localStorage.getItem('mail.newestFirst')).toBe('1')
+    expect(localStorage.getItem('mail.firstLook')).toBe('seen 2')
+    expect(localStorage.getItem(WRITTEN_ANEW_KEY)).toBe('1')
+    // Heard once.
+    expect(clearedLate).toBeNull()
+  })
+
+  it('stops hearing of a late clear once one is done in time', () => {
+    let hearing = false
+    ;(globalThis as { mailNative?: unknown }).mailNative = {
+      clearPageStorage: () => (clears++, localStorage.clear(), true),
+      onPageStorageCleared: () => ((hearing = true), () => (hearing = false)),
+    }
+    localStorage.setItem('mail.newestFirst', '0')
+    expect(rewritePageStorage()).toBe(true)
+    expect(hearing).toBe(false)
   })
 })

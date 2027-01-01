@@ -21,6 +21,8 @@ interface Native {
   readonly pageCopies?: PageCopiesNative
   /** Clears the page's whole localStorage, the page waiting: true once it is. */
   readonly clearPageStorage?: () => boolean
+  /** [listener] told when a clear answered false (not done in time) is done after all. Gives an unsubscribe. */
+  readonly onPageStorageCleared?: (listener: () => void) => () => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
 
@@ -109,6 +111,8 @@ export function whenCopyUnkept(kind: CopyKind, listener: (id: string) => void): 
 /** Kinds already moved from localStorage, this page. */
 const adopted = new Set<CopyKind>()
 let rewriteQueued = false
+/** Stops hearing of a late clear (rewritePageStorage). */
+let stopHearingLate = () => {}
 
 /** Moves the copies of [kinds] from localStorage to the app's files; false when the app couldn't keep them. */
 function adoptFromStorage(copies: PageCopiesNative, kinds: readonly CopyKind[], accountOf: AccountOf, storage: () => Storage | undefined): boolean {
@@ -187,31 +191,53 @@ export function rewritePageStorage(storage: () => Storage | undefined = () => gl
   } catch {
     return false
   }
+  // A clear the app gave up waiting for may still be done: what was kept is written back then, but what the page has
+  // set since, which that clear didn't reach. Only the latest rewrite's, as it read the storage last.
+  stopHearingLate()
+  const late = native()?.onPageStorageCleared
+  if (late) {
+    const stop = late(() => {
+      stop()
+      writeBack(s, kept, key => s.getItem(key) === null)
+    })
+    stopHearingLate = stop
+  }
   let cleared: boolean
   try {
     cleared = clear() === true
   } catch {
-    return false
+    cleared = false
   }
+  if (cleared) stopHearingLate()
   if (!cleared) return false
+  writeBack(s, kept, () => true)
+  return true
+}
+
+/**
+ * Writes [kept] back to [s] (each the [write] says), then notes the storage as written anew, last: should Mail stop
+ * before, the next start writes it anew again.
+ */
+function writeBack(s: Storage, kept: readonly [string, string][], write: (key: string) => boolean): void {
   try {
     // Removed first: Chromium tells this page's cache of the storage that it was cleared only after the page goes on,
     // and a cache still holding a value may not send the same one again; changed now, it is sent, and kept then.
     for (const [key, value] of kept) {
+      if (!write(key)) continue
       s.removeItem(key)
       s.setItem(key, value)
     }
-    // Noted last: should Mail stop before, the next start writes it anew again.
     s.removeItem(WRITTEN_ANEW_KEY)
     s.setItem(WRITTEN_ANEW_KEY, '1')
   } catch {
     // Storage refused: those preferences start as new, and the next start writes it anew again.
   }
-  return true
 }
 
 /** For tests: as a page that starts again. */
 export function resetPageStorageForTests() {
   adopted.clear()
   rewriteQueued = false
+  stopHearingLate()
+  stopHearingLate = () => {}
 }
