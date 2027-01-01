@@ -363,6 +363,44 @@ class AccountsTest {
         assertNotNull(store.account("imap:bo@example.net"))
     }
 
+    /** Signed out of while a list made wrongly had it as Gmail's: its mail and sign-in stayed, with nothing to reach them by (#839). */
+    @Test
+    fun `an account in the store and not on the list is listed again, signed out, and can be signed out of`() {
+        val stray = listOf("imap:bo@example.net", "microsoft:cy@example.com")
+        for (id in stray + "gmail:ada@example.org") store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+        AccountList(dir.resolve("accounts.json")).save(listOf(AccountEntry("ada@example.org", name = "Ada")))
+        secrets.put("ada@example.org", json.writeValueAsString(token("ada@example.org")))
+        secrets.put(stray[0], "a password")
+        secrets.put(stray[1], json.writeValueAsString(token("cy@example.com")))
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        accounts.startAll()
+        assertEquals(mapOf("gmail:ada@example.org" to "signed-in", stray[0] to "signed-out", stray[1] to "signed-out"), accounts.all().associate { it.id to it.state })
+        assertEquals("Ada", accounts.all().first().name)
+        assertEquals(listOf("gmail:ada@example.org"), accounts.runs().map { it.id })
+        for (id in stray) {
+            assertNull(secrets.get(id), "it would be signed in to again by itself")
+            assertNotNull(store.account(id), "never erased")
+            assertTrue(accounts.remove(id))
+            assertNull(store.account(id))
+        }
+        assertEquals(listOf("gmail:ada@example.org"), accounts.ids())
+    }
+
+    @Test
+    fun `one not on the list whose address is there as another kind is left as it is, and counted`() {
+        for (id in listOf("imap:bo@example.net", "gmail:bo@example.net")) store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+        val file = AccountList(dir.resolve("accounts.json"))
+        file.save(listOf(AccountEntry("bo@example.net")))
+        secrets.put("imap:bo@example.net", "a password")
+        accounts().migrate(dir.resolve("no-token.json"))
+        assertEquals(listOf(AccountEntry("bo@example.net")), file.all())
+        assertNotNull(store.account("imap:bo@example.net"))
+        assertEquals("a password", secrets.get("imap:bo@example.net"))
+        assertEquals(1, logged.count { it.startsWith("1 account") }, "$logged")
+        assertTrue(logged.none { "bo@" in it }, "$logged")
+    }
+
     @Test
     fun `a list that can't be read is left as it is`() {
         store.saveAccount(AccountNode("imap:bo@example.net", "imap", "bo@example.net"))

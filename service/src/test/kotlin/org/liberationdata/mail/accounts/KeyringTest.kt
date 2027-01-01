@@ -252,11 +252,12 @@ class KeyringTest {
     /** What the window was told of, by [withAccounts]' store. */
     private val told = CopyOnWriteArrayList<Set<String>>()
 
-    /** Accounts listed as [people], each with a sign-in in the keyring; [log]: what they say. */
-    private fun withAccounts(vararg people: String, log: MutableList<String> = CopyOnWriteArrayList(), given: () -> Unit = {}, test: (Accounts) -> Unit) {
+    /** Accounts listed as [people], each with a sign-in in the keyring; [log]: what they say; [stored]: the ids of those in the store. */
+    private fun withAccounts(vararg people: String, log: MutableList<String> = CopyOnWriteArrayList(), stored: List<String> = emptyList(), given: () -> Unit = {}, test: (Accounts) -> Unit) {
         for (p in people) fake.add(mapOf("service" to "Mail (test)", "account" to p), """{"token":"at","refresh_token":"r","expiry":"2999-01-01T00:00:00Z","account":"$p"}""")
         val list = AccountList(dir.resolve("accounts.json")).apply { save(people.map { AccountEntry(it) }) }
         val store = org.liberationdata.mail.store.MailStore(dir.resolve("mail.db")).also { it.changes.listen { _, ids -> told += ids } }
+        for (id in stored) store.saveAccount(org.liberationdata.mail.store.AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
         val accounts = Accounts(
             store, keyring(list::elsewhere), list, org.liberationdata.mail.store.ContentFiles(dir), null,
             gmailFor = { given(); org.liberationdata.mail.gmail.GmailClient(org.liberationdata.mail.gmail.OAuthToken(it)) }, signIn = null, sync = false, log = { log += it },
@@ -413,6 +414,35 @@ class KeyringTest {
         } finally {
             accounts.runs().forEach { it.stop() }
             store.close()
+        }
+    }
+
+    @Test
+    fun `a Microsoft account signed out of with its sign-in left here is listed again signed out once the keyring opens, and never syncs (#839)`() {
+        val cy = Ids.account("cy@example.com", "microsoft")
+        fake.add(mapOf("service" to "Mail (test)", "account" to cy), """{"token":"at","refresh_token":"r","expiry":"2999-01-01T00:00:00Z","account":"cy@example.com"}""")
+        // With another account listed, and with none.
+        for (people in listOf(arrayOf(ada), emptyArray())) {
+            fake.locked = true
+            fake.answer = false
+            withAccounts(*people, stored = listOf(cy)) { accounts ->
+                accounts.migrate(dir.resolve("token.json"))
+                accounts.startAll()
+                until("not locked") { accounts.keyringState == KeyringState.LOCKED }
+                assertEquals(people.toList(), accounts.all().map { it.email }, "listed, its sign-in would start it")
+                told.clear()
+                fake.locked = false
+                until("not listed") { cy in accounts.ids() }
+                until("the window isn't told") { told.any { cy in it } }
+                until("the keyring isn't open") { accounts.keyringState == KeyringState.OPEN }
+                assertEquals("signed-out", accounts.all().single { it.id == cy }.state)
+                accounts.startAll(idle = true)
+                assertEquals(people.toList(), accounts.runs().map { it.email })
+                assertTrue(fake.entries.values.none { it.its["account"] == cy })
+            }
+            Files.delete(dir.resolve("mail.db"))
+            fake.entries.clear()
+            fake.add(mapOf("service" to "Mail (test)", "account" to cy), """{"token":"at","refresh_token":"r","expiry":"2999-01-01T00:00:00Z","account":"cy@example.com"}""")
         }
     }
 
