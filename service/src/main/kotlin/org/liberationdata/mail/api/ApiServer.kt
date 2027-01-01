@@ -1193,22 +1193,22 @@ class ApiServer(
         val failed = ids.mapNotNull { id ->
             // Known from here on, also when it is refused below: its Undo then has nothing to take back, and isn't said to be forgotten (#859).
             val did = step?.takeIf { undo == null }?.let { steps.begin(it, id) } ?: {}
+            val toUndo = undo?.let { steps.of(it, id) }
+            // Taken back already (the answer was lost), or it changed nothing: nothing more to do, signed in or not.
+            if (toUndo != null && toUndo.isEmpty()) return@mapNotNull null
             if (System.nanoTime() >= deadline) return@mapNotNull mapOf("id" to id, "error" to ThreadChanges.TOO_SLOW)
             // Undo goes by the messages the step changed: theirs may be in another thread by now, as junk put back is (#856).
             val thread = (store.thread(id) ?: undo?.let {
                 // Not gone, as far as Mail can tell: it no longer knows which messages to look for (#859).
-                val did = steps.of(it, id) ?: return@mapNotNull mapOf("id" to id, "error" to Steps.FORGOTTEN, "forgotten" to true)
-                // Taken back already (the answer was lost), or it changed nothing: nothing more to do.
-                if (did.isEmpty()) return@mapNotNull null
-                store.messages(did.map { it.message }).firstNotNullOfOrNull { store.thread(it.threadId) }
+                if (toUndo == null) return@mapNotNull mapOf("id" to id, "error" to Steps.FORGOTTEN, "forgotten" to true)
+                store.messages(toUndo.map { it.message }).firstNotNullOfOrNull { store.thread(it.threadId) }
             })
                 ?.takeIf { it.account in shown } ?: return@mapNotNull mapOf("id" to id, "error" to "That conversation is gone.", "gone" to true)
             val changes = changesOf(thread.account)
                 ?: return@mapNotNull keyringSays()?.let { mapOf("id" to id, "error" to it, "waits" to true) } ?: mapOf("id" to id, "error" to "Mail isn't signed in to ${Ids.emailOf(thread.account)}.")
             try {
                 if (undo != null) {
-                    val did = steps.of(undo, id) ?: return@mapNotNull mapOf("id" to id, "error" to Steps.FORGOTTEN, "forgotten" to true)
-                    if (did.isNotEmpty()) changes.undo(did, deadline)
+                    changes.undo(toUndo ?: return@mapNotNull mapOf("id" to id, "error" to Steps.FORGOTTEN, "forgotten" to true), deadline)
                     steps.undone(undo, id)
                 } else changes.apply(id, change, deadline, did)
                 null

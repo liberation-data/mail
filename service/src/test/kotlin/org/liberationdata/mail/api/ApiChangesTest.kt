@@ -275,6 +275,22 @@ class ApiChangesTest {
     }
 
     @Test
+    fun `Undo of a step refused as it was too slow, or its account isn't signed in, has nothing to take back either (#859)`() {
+        val late = ServerSocket(0).use { it.localPort }
+        val slow = ApiServer(store, null, late, secret = secret, accounts = accounts, changesOf = { ThreadChanges(store, adaGmail()) }, changeWithin = java.time.Duration.ZERO)
+        slow.start()
+        try {
+            for ((id, at, why) in listOf(Triple(Ids.thread(ada, "t1"), late, ThreadChanges.TOO_SLOW), Triple(Ids.thread(bob, "t1"), port, "Mail isn't signed in to bob@example.org."))) {
+                assertEquals(listOf(mapOf("id" to id, "error" to why)), change("""{"threads":["$id"],"mailbox":"archive","step":"s1"}""", at = at).second["failed"])
+                assertEquals(emptyList<Any>(), change("""{"threads":["$id"],"undo":"s1"}""", at = at).second["failed"])
+            }
+            assertEquals(emptyList(), calls.toList())
+        } finally {
+            slow.stop()
+        }
+    }
+
+    @Test
     fun `Undo of Not junk finds the message in the conversation it went back to, once, and only for an account shown (#856)`() {
         val message = Ids.message(ada, "j1")
         fun junkOf(acct: String) = Splits.junk(Ids.thread(acct, "t1"))
