@@ -163,7 +163,7 @@ class SignOutErasesTest {
     }
 
     /** Mail as the service makes it, over [data]: the store, the search index, the AI's passages, the files, the settings. */
-    private inner class Mail : AutoCloseable {
+    private inner class Mail(log: (String) -> Unit = {}) : AutoCloseable {
         val store = MailStore(data.resolve("mail.db"))
         val index = SearchIndex(data.resolve("search.db"))
         val passages = Passages(data.resolve(Passages.FILE))
@@ -172,11 +172,14 @@ class SignOutErasesTest {
         val quietMoved = QuietMoved(data.resolve(QuietMoved.FILE))
         val addressBooks = AddressBooks(data.resolve("contacts"))
         val outgoing = OutgoingFiles(store, data, freeSpace = { Long.MAX_VALUE })
+        val list = AccountList(data.resolve("accounts.json"))
         val accounts = Accounts(
-            store, MemorySecrets(), AccountList(data.resolve("accounts.json")), files, index,
+            store, MemorySecrets(), list, files, index,
             gmailFor = { GmailClient(OAuthToken(it), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail") },
-            signIn = null, log = {}, preferences = preferences, quietMoved = quietMoved, addressBooks = addressBooks,
+            signIn = null, log = log, preferences = preferences, quietMoved = quietMoved, addressBooks = addressBooks,
             signedOut = { passages.forgetAccount(it) },
+            // As the service does while the AI isn't loaded yet: they are erased as they are opened ([start]).
+            erasePassages = { Passages.owe(data.resolve(Passages.FILE)) },
         )
 
         init {
@@ -202,7 +205,8 @@ class SignOutErasesTest {
         }
 
         override fun close() {
-            accounts.ids().forEach(addressBooks::stop)
+            // None, with a list that can't be read.
+            runCatching { accounts.ids() }.getOrDefault(emptyList()).forEach(addressBooks::stop)
             accounts.runs().forEach { it.stop() }
             passages.close()
             index.close()
@@ -501,6 +505,232 @@ class SignOutErasesTest {
         assertEquals(emptyList(), found(ada), "once the stores are closed")
     }
 
+    /**
+     * Signs out of [a] (signed in as [w]) as Mail 0.1.8 and earlier did: its messages with their files and words, then its
+     * other nodes (those kinds 0.1.8 deleted), its summaries, its words, its place in the list and its passages, each
+     * deleted, and nothing erased from the disk. The people only its mail named, its tombstones, what the others' noted of
+     * it, and a summary of the other's part of a conversation named by its thread stay. Not [index]: its words stay in the
+     * search index too, as one of 0.1.8's writes there that failed left them.
+     */
+    private fun Mail.signOutAsBefore(a: String, index: Boolean = true) {
+        accounts.run(a)?.stop(signedOut = true)
+        store.removeMessages(a, named = {}) { ids, paths -> files.deleteEach(paths); if (index) this.index.removeMessages(ids) }
+        for (label in KINDS_BEFORE) store.execForTest("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to a))
+        store.execForTest("MATCH (n:Account {id: \$a}) DETACH DELETE n", mapOf("a" to a))
+        store.execForTest("MATCH (s:Summary) WHERE s.account = \$a DETACH DELETE s", mapOf("a" to a))
+        if (index) this.index.removeAccount(a)
+        list.update { now -> now.filterNot { it.id == a } }
+        preferences.update { it.copy(contactsOff = it.contactsOff - a, aliasesRead = it.aliasesRead - a) }
+        passages.forget(Ids.thread(a, "t1"))
+        // Its store had no mark that this was done: a store made now has it from the first.
+        store.execForTest("MATCH (k:LeftoversErased) DETACH DELETE k")
+    }
+
+    /**
+     * As the service starts: a sign-out's erase left over is done, and, after the start's other work, what an earlier Mail
+     * left of accounts signed out of is erased; then the AI's passages are opened.
+     */
+    private fun Mail.start() {
+        accounts.eraseLeft()
+        accounts.eraseLeftovers()
+        passages.keepAccounts(accounts.ids())
+    }
+
+    @Test
+    fun `what an earlier Mail left of its only account signed out of is erased once, at the next start`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        Mail().use { mail ->
+            val id = mail.signIn(ada)
+            mail.store.saveDraftIfNewer(DraftNode(id = "loose", rev = 1, kind = "new", route = "new", html = "<p>Hello</p>", adopt = Ids.message(id, "m0"), modifiedAt = 1))
+            mail.store.removeDraft("loose", DraftTombstoneNode.SENT)
+            mail.signOutAsBefore(id)
+            assertTrue(people(mail.store) > 0 && tombstones(mail.store) == 2L && found(ada).isNotEmpty(), "as Mail 0.1.8 left it")
+        }
+        val said = ArrayList<String>()
+        Mail(log = { synchronized(said) { said += it } }).use { mail ->
+            mail.start()
+            // As a sign-out now leaves it: nobody, the sent draft's tombstone of no account, without the draft it was opened from.
+            assertEquals(Left(0, 1, emptyList()), Left(people(mail.store), tombstones(mail.store), found(ada)))
+            assertNull(mail.store.draftTombstone("loose")!!.adopt)
+            assertEquals(emptySet(), filesIn(data).filter { it in TRANSIENT_FILES }.toSet(), "nothing left to do")
+        }
+        assertEquals(emptyList(), found(ada), "once the stores are closed")
+        assertTrue(said.none { "@" in it || ada.owner in it }, "said by kind only: $said")
+        // Done once: a tombstone of an account long gone, written now, is the next start's to leave.
+        MailStore(data.resolve("mail.db")).use { store ->
+            store.saveDraftIfNewer(DraftNode(id = "later", rev = 1, account = id(ada), kind = "new", route = "new", html = "<p>Later</p>", modifiedAt = 1))
+            store.removeDraft("later", DraftTombstoneNode.DISCARDED, rev = 1)
+        }
+        val again = ArrayList<String>()
+        Mail(log = { synchronized(again) { again += it } }).use { mail ->
+            mail.start()
+            assertNotNull(mail.store.draftTombstone("later"))
+            assertEquals(emptySet(), filesIn(data).filter { it in TRANSIENT_FILES }.toSet())
+        }
+        assertEquals(emptyList(), again)
+    }
+
+    @Test
+    fun `what an earlier Mail left of one of two accounts signed out of is erased once, and the other's stays`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        Mail().use { mail ->
+            val b = mail.signIn(bea)
+            val a = mail.signIn(ada)
+            val both = mail.store.thread(Ids.thread(a, "t0"))!!.conversationOf
+            val tB0 = Ids.thread(b, "t0")
+            // A summary of the other's part of the conversation of both, named by the first's thread.
+            assertTrue(mail.store.saveSummary(SummaryNode("$b|$both", both, b, tB0, listOf(b), listOf("m0"), now, "Its part.", quoting("Its words"), "Notes", "made-up", writtenAt = now)))
+            // A draft of the first's, sent; and one of the other's, opened from the first's Drafts, discarded.
+            mail.store.saveDraftIfNewer(DraftNode(id = "sent-of-first", rev = 1, account = a, kind = "new", route = "new", html = "<p>Sent</p>", modifiedAt = 1))
+            mail.store.removeDraft("sent-of-first", DraftTombstoneNode.SENT)
+            val mA2 = Ids.message(a, "m2")
+            mail.store.saveDraftIfNewer(DraftNode(id = "dropped-${bea.owner}", rev = 1, account = b, kind = "new", route = "server-draft:$mA2", html = "<p>Dropped</p>", adopt = mA2, adopted = DraftNode.TAKEN, modifiedAt = 1))
+            mail.store.removeDraft("dropped-${bea.owner}", DraftTombstoneNode.DISCARDED, rev = 1)
+            mail.signOutAsBefore(a)
+            assertEquals("${ada.sharedName} Shared", mail.store.people(listOf(shared)).values.single().name, "as Mail 0.1.8 left it")
+            assertTrue(people(mail.store) > 4 && tombstones(mail.store) == 4L && found(ada).isNotEmpty(), "as Mail 0.1.8 left it")
+        }
+        Mail().use { mail ->
+            mail.start()
+            val b = id(bea)
+            // As a sign-out now leaves it: the other's people, named as its mail names them; its tombstones, and the first's
+            // sent one without its account; none of the first's words, but its address in the conversation id of the
+            // other's thread, its own.
+            assertEquals("${bea.sharedName} Shared", mail.store.people(listOf(shared)).values.single().name)
+            assertEquals(Left(4, 3, listOf("${ada.owner} in mail.db")), Left(people(mail.store), tombstones(mail.store), found(ada).sorted()))
+            assertEquals(mapOf(ada.owner to setOf("Thread.conversation")), nodesWith(ada.all))
+            assertNull(mail.store.draftTombstone("dropped-${bea.owner}")!!.adopt)
+            assertEquals(DraftTombstoneNode.SENT to null, mail.store.draftTombstone("sent-of-first")!!.let { it.reason to it.account })
+            assertNull(mail.store.draftTombstone("gone-${ada.owner}"))
+            assertNotNull(mail.store.draftTombstone("gone-${bea.owner}"))
+            assertNull(mail.store.summary("$b|${Ids.thread(id(ada), "t0")}"))
+            assertTrue(mail.store.summary(mail.store.thread(Ids.thread(b, "t1"))!!.conversationOf) != null)
+            assertEquals(Ids.thread(id(ada), "t0"), mail.store.thread(Ids.thread(b, "t0"))!!.conversationOf)
+            assertEquals(6, mail.index.search(bea.body, 100).size)
+            assertEquals(1, mail.passages.search(bea.passage, 10).size)
+            assertEquals(emptySet(), filesIn(data).filter { it in TRANSIENT_FILES }.toSet())
+        }
+        assertEquals(listOf("${ada.owner} in mail.db"), found(ada).sorted(), "once the stores are closed")
+    }
+
+    @Test
+    fun `a new store has nothing an earlier Mail left, and is marked so as it is made`() {
+        val said = ArrayList<String>()
+        Mail(log = { synchronized(said) { said += it } }).use { mail ->
+            // Of an account no longer here, as if left: a new store is never looked at for those.
+            mail.store.saveDraftIfNewer(DraftNode(id = "later", rev = 1, account = id(ada), kind = "new", route = "new", html = "<p>Later</p>", modifiedAt = 1))
+            mail.store.removeDraft("later", DraftTombstoneNode.DISCARDED, rev = 1)
+            mail.start()
+            assertNotNull(mail.store.draftTombstone("later"))
+            assertEquals(emptySet(), filesIn(data).filter { it in TRANSIENT_FILES }.toSet())
+        }
+        assertEquals(emptyList(), said)
+    }
+
+    @Test
+    fun `while the list of accounts can't be read, what an earlier Mail left stays and the store stays unmarked`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        val listFile = data.resolve("accounts.json")
+        val kept = Mail().use { mail ->
+            mail.signIn(bea)
+            mail.signOutAsBefore(mail.signIn(ada))
+            people(mail.store) to tombstones(mail.store)
+        }
+        val words = found(ada).map { it.substringBefore(" in ") }.toSet()
+        val listed = Files.readAllBytes(listFile)
+        // Damaged, or cut to nothing. One not there is made from the store's accounts as Mail starts ([Accounts.migrate]).
+        for (list in listOf("[{\"email\": ".toByteArray(), ByteArray(0))) {
+            Files.write(listFile, list)
+            Mail().use { mail ->
+                mail.accounts.eraseLeftovers()
+                assertEquals(kept, people(mail.store) to tombstones(mail.store), "nothing done")
+                assertEquals(false, mail.store.leftoversErased())
+                assertEquals(emptySet(), filesIn(data).filter { it in TRANSIENT_FILES }.toSet(), "nothing owed")
+            }
+            assertEquals(words, found(ada).map { it.substringBefore(" in ") }.toSet(), "nothing erased")
+        }
+        Files.write(listFile, listed)
+        Mail().use { mail ->
+            mail.accounts.eraseLeftovers()
+            assertEquals(true, mail.store.leftoversErased(), "done once the list can be read")
+            assertEquals(6, mail.index.search(bea.body, 100).size)
+        }
+    }
+
+    @Test
+    fun `with the list of accounts empty, an account still in the store keeps its data`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        val listFile = data.resolve("accounts.json")
+        Mail().use { mail ->
+            mail.signIn(bea)
+            mail.signOutAsBefore(mail.signIn(ada))
+        }
+        Files.writeString(listFile, "[]")
+        Mail().use { mail ->
+            mail.accounts.eraseLeftovers()
+            val b = id(bea)
+            assertEquals(6L, mail.store.counts(b).fetched)
+            assertEquals(6, mail.index.search(bea.body, 100).size)
+            assertNotNull(mail.store.draftTombstone("gone-${bea.owner}"))
+            assertTrue(mail.store.summary(mail.store.thread(Ids.thread(b, "t1"))!!.conversationOf) != null)
+            assertNull(mail.store.draftTombstone("gone-${ada.owner}"), "the other's left over goes")
+        }
+    }
+
+    @Test
+    fun `the words an earlier Mail left in the search index of an account signed out of go, and the other's stay`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        Mail().use { mail ->
+            mail.signIn(bea)
+            mail.signOutAsBefore(mail.signIn(ada), index = false)
+            assertEquals(6, mail.index.search(ada.body, 100).size, "as Mail 0.1.8 left it")
+        }
+        Mail().use { mail ->
+            mail.start()
+            assertEquals(0 to 0, mail.index.search(ada.body, 100).size to mail.index.searchFiles(ada.fileName, 100).size)
+            assertEquals(6, mail.index.search(bea.body, 100).size)
+            assertTrue(mail.index.searchFiles(bea.fileName, 100).isNotEmpty())
+        }
+        assertEquals(listOf("${ada.owner} in mail.db"), found(ada).sorted(), "once the stores are closed")
+    }
+
+    @Test
+    fun `a new store beside a search index from before has what an earlier Mail left there erased, once`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        Mail().use { mail ->
+            mail.signIn(bea)
+            mail.signOutAsBefore(mail.signIn(ada), index = false)
+        }
+        // The store made again (deleted, say), beside the search index and the passages it had.
+        for (f in listOf("mail.db", "mail.db-wal", "mail.db-shm")) Files.deleteIfExists(data.resolve(f))
+        Mail().use { mail ->
+            assertEquals(false, mail.store.leftoversErased(), "not marked as it is made")
+            mail.start()
+            assertEquals(true, mail.store.leftoversErased())
+            assertEquals(0, mail.index.search(ada.body, 100).size)
+            assertEquals(6, mail.index.search(bea.body, 100).size)
+        }
+    }
+
+    @Test
+    fun `a new store is marked as it is made only when the search index and the passages are new too`() {
+        for (beside in listOf("search.db", Passages.FILE)) {
+            val other = Files.createTempDirectory(dir, "beside")
+            Files.write(other.resolve(beside), ByteArray(0))
+            MailStore(other.resolve("mail.db")).use { assertEquals(false, it.leftoversErased(), beside) }
+        }
+        MailStore(Files.createTempDirectory(dir, "alone").resolve("mail.db")).use { assertEquals(true, it.leftoversErased()) }
+    }
+
+    /** The id of [w]'s account. */
+    private fun id(w: Words) = Ids.account(w.email)
+
     @Test
     fun `an erase the store is closed in the middle of leaves erasing, and is over at the next start`() {
         server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
@@ -568,7 +798,7 @@ class SignOutErasesTest {
          */
         val KNOWN_NODES = setOf(
             "Account", "Message", "MessageId", "Thread", "Listing", "ListingSpan", "ListingsKept", "ThreadPeople", "Correspondent",
-            "TimeSpansKept", "PeopleKept", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan", "Summary", "ReadsKept",
+            "TimeSpansKept", "PeopleKept", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan", "Summary", "ReadsKept", "LeftoversErased",
             "Split", "Person", "Label", "Attachment", "Body", "ImapFolder", "Picture", "WebPicture", "Draft", "DraftCopy",
             "DraftVersion", "DraftTombstone", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "OutgoingFile",
         )
@@ -579,6 +809,12 @@ class SignOutErasesTest {
             Passages.FILE, "${Passages.FILE}-wal", "${Passages.FILE}-shm", "accounts.json", "sign-ins.json", "preferences.json",
             QuietMoved.FILE, QuietRules.FILE, SmartMailboxes.FILE,
             "${ContentFiles.BODIES}/", "${ContentFiles.FILES}/", "${ContentFiles.PICTURES}/", "${ContentFiles.OUTGOING}/", "contacts/",
+        )
+
+        /** The kinds of node of an account that Mail 0.1.8 deleted as it was signed out of ([signOutAsBefore]), as on that tag. */
+        val KINDS_BEFORE = listOf(
+            "Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send",
+            "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan",
         )
 
         /** Those there only while an account is signed out of, or after one that couldn't all be done. */

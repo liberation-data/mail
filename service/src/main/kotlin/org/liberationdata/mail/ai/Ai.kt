@@ -162,6 +162,18 @@ class Ai(
         }
     }
 
+    /**
+     * Erases from the disk what the passages forgot before ([Passages.erase]), when they are open: else that is done as
+     * they are opened, once owed ([Passages.owe]).
+     */
+    fun erasePassages() = writing.withLock {
+        try {
+            if (!closed) (state as? State.Ready)?.passages?.erase()
+        } finally {
+            if (closed) shut()
+        }
+    }
+
     /** The passages kept that hold [words], the best [most] first ([Passages.search]). Throws [NotReady] until ready. */
     fun searchPassages(words: String, most: Int = 10): List<Passage> = passages().search(words, most)
 
