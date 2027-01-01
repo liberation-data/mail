@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { quotedOriginal } from './compose'
-import { addPeople, knownPeople, ME, person, PEOPLE, personNamed } from './data'
+import { addPeople, knownPeople, ME, person, personAt, PEOPLE, personNamed, setOwnAddresses } from './data'
 import { toThreads } from './source'
 import type { ThreadJson } from './source'
 
@@ -64,6 +64,22 @@ describe('with real mail', () => {
     addPeople([{ id: 'zoe@example.com', name: 'Zoe', email: 'zoe@example.com', hue: 1 }])
     expect(knownPeople().map(p => p.name)).toEqual(['Zoe'])
     expect(PEOPLE).not.toContain(person('tess'))
+  })
+
+  it('someone has one hue before they write and after, and an address learned to be yours is you (#704)', () => {
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    const at = 'Nia.Roe@Example.org'
+    const before = person(personAt(at))
+    expect(before).toMatchObject({ name: at, email: at })
+    addPeople(toThreads([{ me: 'ines@example.net', threads: [{ id: 't2', subject: '', mailbox: 'inbox', messages: [{ id: 'm2', from: { email: at, name: 'Nia Roe' }, to: [you], at: '2026-12-15T09:00:00Z', snippet: '' }] } as unknown as ThreadJson], next: null }]).people)
+    expect(person(personAt(at))).toMatchObject({ id: 'nia.roe@example.org', name: 'Nia Roe', hue: before.hue })
+    expect(person('unknown')).toMatchObject({ email: '', hue: 0 })
+    setOwnAddresses(['nia.roe@example.org'])
+    try {
+      expect(personAt(at)).toBe(ME)
+    } finally {
+      setOwnAddresses([])
+    }
   })
 
   it('someone named anew is who they were only when all that is known of them is the same, whatever is added to it later', () => {

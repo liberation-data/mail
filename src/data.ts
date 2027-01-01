@@ -249,10 +249,22 @@ const realMail = () => import.meta.env?.VITE_MAIL_SOURCE === 'service'
  */
 export const knownPeople = (): readonly Person[] => (realMail() ? [...OTHERS.values()].filter(p => !OWN.has(p.id)) : OTHERS.size ? [PEOPLE[0]!, ...OTHERS.values()] : PEOPLE)
 
+/** A hue for someone's initials, the same for an address every time. */
+export const hueOf = (email: string): number => [...email.toLowerCase()].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
+
+/** Someone who has sent nothing here yet: their address, and the hue they will have once they have. */
+const unnamed = (id: string): Person => (id.includes('@') ? { id, name: id, email: id, hue: hueOf(id) } : { id, name: id, email: '', hue: 0 })
+
+/** Who [email] is: you at any address of yours, the one the mail knows there (the made-up mail's people have ids of their own), else the address. */
+export const personAt = (email: string): string => {
+  const at = email.toLowerCase()
+  return OWN.has(at) ? ME : OTHERS.has(at) ? at : realMail() ? email : (PEOPLE.find(p => p.email.toLowerCase() === at)?.id ?? email)
+}
+
 /** With real mail, never one of the made-up people: you are "Me", and someone not named yet is their address. */
 export const person = (id: string): Person => {
-  if (!realMail()) return PEOPLE.find(p => p.id === id) ?? OTHERS.get(id) ?? PEOPLE[0]!
-  return OTHERS.get(id) ?? (id === ME ? { id, name: 'Me', email: '', hue: 210 } : { id, name: id, email: id.includes('@') ? id : '', hue: 0 })
+  if (!realMail()) return PEOPLE.find(p => p.id === id) ?? OTHERS.get(id) ?? (id.includes('@') ? unnamed(id) : PEOPLE[0]!)
+  return OTHERS.get(id) ?? (id === ME ? { id, name: 'Me', email: '', hue: 210 } : unnamed(id))
 }
 
 /** Hours before "now" (Tue 15 Dec 2026, 7:30 pm), as an ISO time. */
