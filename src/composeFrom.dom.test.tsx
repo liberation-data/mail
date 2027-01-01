@@ -290,6 +290,41 @@ describe('From, with aliases', () => {
       expect(document.body.textContent).not.toContain('The message is in Drafts')
     })
 
+    it('its files, which went with its account, are kept again as it is saved from another; one that can’t be is said to be gone', async () => {
+      const others = globalThis.fetch
+      // As the service has it: signing out removes the files only that account's drafts name.
+      const held = new Map<string, string>()
+      const json = (id: string) => ({ id, name: held.get(id), type: 'application/pdf', size: 3, kind: 'pdf' })
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = new URL(input, 'http://mail')
+        if (url.pathname !== '/api/outgoing') return others(input, init)
+        if (init?.method === 'POST') {
+          const id = `f${++made}`
+          held.set(id, url.searchParams.get('name')!)
+          return Response.json(json(id))
+        }
+        const ids = url.searchParams.get('ids')!.split(',')
+        return Response.json({ files: ids.filter(i => held.has(i)).map(json), missing: ids.filter(i => !held.has(i)) })
+      }))
+      let made = 0
+      held.set('f0', 'old.pdf')
+      kept = [{ id: 'd-files', rev: 1, account: ADA, fromAddress: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.com', cc: '', bcc: '', subject: 'Order', html: '<p>Yes</p>', attachments: ['f0'], sendId: null, open: true, modifiedAt: 1 }]
+      const { drafts, draftRoute } = await import('./drafts')
+      await drafts.load()
+      const { from } = await compose(draftRoute('d-files'))
+      const form = document.querySelector<HTMLElement>('form.compose')!
+      await waitFor(() => expect(form.textContent).toContain('old.pdf'))
+      fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['abc'], 'plan.pdf')] } })
+      await waitFor(() => expect(drafts.get('d-files')?.attachments).toEqual(['f0', 'f1']), { timeout: 3000 })
+      held.clear()
+      await now([gmail(KIT)])
+      fireEvent.click(from())
+      fireEvent.click(document.querySelector('.desk-popup-list [role=option]')!)
+      await waitFor(() => expect(drafts.get('d-files')).toMatchObject({ account: KIT, attachments: ['f0', 'f2'] }), { timeout: 3000 })
+      expect([...held]).toEqual([['f2', 'plan.pdf']])
+      expect(form.textContent).toContain('This file isn’t on this computer any more')
+    })
+
     it('one with nothing written closes without asking', async () => {
       const { from } = await compose('new')
       await fromKit(from)

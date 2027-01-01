@@ -822,7 +822,7 @@ export function Compose() {
    */
   const nameFiles = () => {
     drafts.change(draftId.current, now)
-    void drafts.flush(draftId.current)
+    return drafts.flush(draftId.current)
   }
   // Opened from Drafts: in a window again, so it is opened again at the next start.
   useEffect(() => {
@@ -902,7 +902,7 @@ export function Compose() {
       if (what === 'looked') return
       if (row?.state === 'kept') {
         // One made elsewhere and left as it opened is no draft of this computer's: kept, it would be taken over, and closed, deleted there.
-        if (!elsewhere || changed.current) nameFiles()
+        if (!elsewhere || changed.current) void nameFiles()
         came.current.push(row.name)
       } else if (changed.current) save()
       if (files.coming || !came.current.length) return
@@ -932,7 +932,11 @@ export function Compose() {
     }
     if (!unkept.current || !from || noAccount) return
     unkept.current = false
-    if (changed.current && !finished.current) save()
+    if (finished.current || !(changed.current || (!elsewhere && files.rows.length))) return
+    // Its files went with what was saved of it, unless this save came first: looked for once it is answered, and kept again.
+    void nameFiles().then(() => {
+      if (!finished.current) files.lookAgain(true)
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noAccount, from, accounts])
   /** Why closing the window asks: what it was as it did, as the account may come back meanwhile. */

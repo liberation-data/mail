@@ -230,8 +230,9 @@ export interface MessageFiles {
   /**
    * Looks again for the files made of received ones, and fetches any the service has let go of since: it does a day after
    * nothing names them, as when the window of a draft made elsewhere stays open as it opened (#157). Each is on its way meanwhile.
+   * [all]: for every file kept, as signing out of a draft's account removes them all (#864); one chosen here is uploaded again.
    */
-  lookAgain(): void
+  lookAgain(all?: boolean): void
   /** Fetches and looks for what a draft opened again named. Asked twice, it does it once. */
   start(): void
   readonly coming: boolean
@@ -424,8 +425,8 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
         if (row.id) void look([row.id])
         else run(key)
       },
-      lookAgain() {
-        const ids = rows.flatMap(r => (r.state === 'kept' && r.received && r.id && asks.has(r.key) ? [r.id] : []))
+      lookAgain(all = false) {
+        const ids = rows.flatMap(r => (r.state === 'kept' && r.id && (all || (r.received && asks.has(r.key))) ? [r.id] : []))
         if (!ids.length) return
         set(rows.map(r => (r.id && ids.includes(r.id) ? { ...r, state: 'coming' as const } : r)))
         void look(ids)
