@@ -16,7 +16,7 @@
  * the next start, not sent, for the person to send again or not (#512).
  */
 import { useSyncExternalStore } from 'react'
-import { isSignedOutOf, keyringOpen, knownAccounts, refreshAccounts, whenKeyringOpens, whenSignedOut } from './accounts'
+import { isCopyOf, isSignedOutOf, keyringOpen, knownAccounts, refreshAccounts, whenKeyringOpens, whenSignedOut } from './accounts'
 import { accountLabel, duration, filesWords, kindOf, logRef, seconds, toAppLog } from './outboxLog'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
@@ -24,6 +24,8 @@ import { draftIdOf, draftRoute, drafts, elsewhereRoute, serverDraftOf } from './
 import type { Draft, Drafts } from './drafts'
 import type { ChangeStart } from './invites'
 import { quietStorage } from './storage'
+import type { SignedOut } from './accounts'
+import { COPY_PREFIXES, copyStorage, whenCopyUnkept } from './pageStorage'
 import { messageHolding } from './store'
 
 /** How long a sent message waits, with Undo, before it goes. */
@@ -118,9 +120,14 @@ export interface KeptMessages {
   readonly put: (item: Kept) => boolean
   readonly remove: (sendId: string) => void
   readonly list: () => readonly Kept[]
+  /**
+   * [listener] told of one whose `put` turned out not to be kept, after it answered true: the desktop app writes its
+   * files after the page has gone on (pageStorage.ts).
+   */
+  readonly onUnkept?: (listener: (sendId: string) => void) => void
 }
 
-const KEPT_KEY = 'mail.outbox:'
+const KEPT_KEY = COPY_PREFIXES.outbox
 
 /** Whether [v], read from storage, is one [KeptMessages.put] there. */
 function isKept(v: unknown, sendId: string): v is Kept {
@@ -139,10 +146,19 @@ function isKept(v: unknown, sendId: string): v is Kept {
  * none ([needsFrom]), which the service would send from whichever account is first.
  */
 export function accountOfMessage(message: Pick<Outgoing, 'account' | 'invite' | 'change' | 'cancel'>): string | null {
-  const id = (message.change ?? message.cancel)?.event ?? message.invite?.message
-  const its = id && /^(?:gmail|imap|microsoft):([^:]+):[mtlo]:/.exec(id)
-  if (its) return its[1]!.toLowerCase()
+  const id = accountIdOfMessage(message)
+  if (id) return id.slice(id.indexOf(':') + 1)
   return message.account ? message.account.toLowerCase() : null
+}
+
+/**
+ * The account a message goes from, by its id, lowercased, when the message names that: a change's, a cancellation's or an
+ * answer's event or invitation id begins with it. Null for one that names only an address ([accountOfMessage]).
+ */
+export function accountIdOfMessage(message: Pick<Outgoing, 'invite' | 'change' | 'cancel'>): string | null {
+  const id = (message.change ?? message.cancel)?.event ?? message.invite?.message
+  const its = id && /^((?:gmail|imap|microsoft):[^:]+):[mtlo]:/.exec(id)
+  return its ? its[1]!.toLowerCase() : null
 }
 
 /**
@@ -154,7 +170,17 @@ export const needsFrom = (item: Pick<Queued, 'message'>): boolean => Boolean(ite
 /** What the Outbox says of a message [needsFrom]. */
 export const NEEDS_FROM = 'Mail can’t tell which account it goes from. Choose Edit to send it from there.'
 
-/** Kept in the page's localStorage, as drafts the service hasn't taken are (drafts.ts, storageCopies). */
+/** Kept where drafts the service hasn't taken are (drafts.ts, pageCopies): in the desktop app, files of the app's (#814). */
+export const pageMessages = (): KeptMessages => {
+  const files = copyStorage(['outbox'], (_, v) => {
+    const message = (v as Partial<Kept> | null)?.message
+    // Its account's id where it names that, else its address: an IMAP and a Microsoft account may share one.
+    return message && typeof message === 'object' ? (accountIdOfMessage(message) ?? accountOfMessage(message)) : null
+  })
+  return files ? { ...storedMessages(() => files), onUnkept: listener => void whenCopyUnkept('outbox', listener) } : storedMessages()
+}
+
+/** Kept in a Storage: localStorage unless given another. */
 export function storedMessages(storage: () => Storage | undefined = () => globalThis.localStorage): KeptMessages {
   const quietly = quietStorage(storage)
   return {
@@ -221,7 +247,7 @@ export function createOutbox({
     const item = find(sendId)
     if (!kept || !item || item.message.draft) return
     // Not one of an account signed out of: signing out erases the account's data from disk, not only from Mail's view.
-    if (isSignedOutOf(accountOfMessage(item.message))) {
+    if (isSignedOutOf(accountOfMessage(item.message), accountIdOfMessage(item.message))) {
       safe.delete(sendId)
       kept.remove(sendId)
       return
@@ -236,6 +262,13 @@ export function createOutbox({
       kept.remove(sendId)
     }
   }
+  // The app couldn't write it after all: as when `put` says so at once, none kept that no longer says how it is, and the
+  // app told so (outboxView.tsx). One taken back into a window stays as it is, as its window may still send it.
+  kept?.onUnkept?.(sendId => {
+    if (!safe.delete(sendId) || !find(sendId)) return
+    kept.remove(sendId)
+    set(items)
+  })
   /** As it is now, kept before anyone is told of it, so the app hears of it as kept, or not (outboxView.tsx). */
   const settle = (sendId: string, item: Queued) => {
     items = changed(sendId, () => item)
@@ -409,10 +442,13 @@ export function createOutbox({
         wait(i.message.sendId, 0)
       }
     },
-    /** The account at [address] signed out of: what is kept of its messages goes now, not at the next start. */
-    forgetAccount(address: string) {
+    /**
+     * The account [out] signed out of: what is kept of its messages goes now, not at the next start. One naming only its
+     * address stays while another account has that, as whose it is can't be told.
+     */
+    forgetAccount(out: SignedOut) {
       for (const { message } of kept?.list() ?? []) {
-        if (accountOfMessage(message) !== address.toLowerCase()) continue
+        if (!isCopyOf(out, accountOfMessage(message), accountIdOfMessage(message))) continue
         safe.delete(message.sendId)
         kept?.remove(message.sendId)
       }
@@ -444,11 +480,11 @@ const pretend: Send = async () => ({ sent: true, id: 'prototype' })
 /** The app's Outbox: every window of the app shares the page, so this one queue. */
 export const outbox = createOutbox(
   SOURCE === 'service'
-    ? { send: sendMessage, kept: storedMessages(), log: toAppLog, accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
+    ? { send: sendMessage, kept: pageMessages(), log: toAppLog, accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
     : { send: pretend },
 )
 whenKeyringOpens(() => outbox.release())
-whenSignedOut(address => outbox.forgetAccount(address))
+whenSignedOut(out => outbox.forgetAccount(out))
 // Opened as it was asked, the change may be told already.
 outbox.watch(e => {
   if (e.kind === 'held') void refreshAccounts().then(now => now && keyringOpen(now) && outbox.release())

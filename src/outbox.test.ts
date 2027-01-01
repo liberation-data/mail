@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { accountOfMessage, createOutbox, needsFrom, originalRoute, reopen, setComposeOpener, storedMessages, takenBack, tellCameBack, watchCameBack } from './outbox'
+import { accountIdOfMessage, accountOfMessage, createOutbox, needsFrom, originalRoute, reopen, setComposeOpener, storedMessages, takenBack, tellCameBack, watchCameBack } from './outbox'
 import { createDrafts, memoryBackend } from './drafts'
 import type { Draft } from './drafts'
 import type { OutboxEvent } from './outbox'
@@ -455,6 +455,8 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
   describe('of an account signed out of', () => {
     const ADA = 'ada@example.org'
     const BOB = 'bob@example.org'
+    /** Signed out of the Gmail account at [address], the only one there. */
+    const out = (address: string) => ({ id: `gmail:${address}`, address, wholeAddress: true })
     const named = (sendId: string, account: string) => ({ ...answer(sendId), message: { ...answer(sendId).message, account } })
     /** An answer to an invitation in [account]: it goes from the account the invitation is in, named by its id. */
     const answering = (sendId: string, account: string) => ({ ...answer(sendId), message: { ...answer(sendId).message, invite: { message: `gmail:${account}:m:1`, answer: 'accepted' as const } } })
@@ -517,6 +519,13 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
       expect(disk.held.size).toBe(1)
     })
 
+    it('names the account a message goes from by its id where the message says it, and by its address only otherwise', () => {
+      expect(accountIdOfMessage(cancelling('c', 'Ada@example.org').message)).toBe(`gmail:${ADA}`)
+      expect(accountIdOfMessage(answering('a', ADA).message)).toBe(`gmail:${ADA}`)
+      expect(accountIdOfMessage(named('n', ADA).message)).toBe(null)
+      expect(accountOfMessage(named('n', 'Ada@example.org').message)).toBe(ADA)
+    })
+
     it('a cancellation naming no account is of the account that organised its event, at sign-out and at the next start', async () => {
       expect(accountOfMessage(cancelling('c', 'Ada@example.org').message)).toBe(ADA)
       const disk = storage()
@@ -527,7 +536,7 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
       const { box } = restart(disk, [BOB])
       await vi.advanceTimersByTimeAsync(0)
       expect(box.items.map(i => i.message.sendId)).toEqual(['bob-000000000003'])
-      box.forgetAccount(BOB)
+      box.forgetAccount(out(BOB))
       expect(disk.held.size).toBe(0)
     })
 
@@ -555,12 +564,28 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
       expect(disk.held.size).toBe(1)
     })
 
+    it('of two accounts of one address, signing out of one keeps what is the other’s, and what names only the address', () => {
+      const disk = storage()
+      const { box } = start(disk)
+      const cancelOf = (sendId: string, account: string) => {
+        const c = cancelling(sendId, ADA)
+        return { ...c, message: { ...c.message, cancel: { event: `${account}:o:0123456789abcdef0123456789abcdef`, sequence: 0 } } }
+      }
+      box.add(cancelOf('imap-00000000001', `imap:${ADA}`))
+      box.add(cancelOf('msft-00000000001', `microsoft:${ADA}`))
+      box.add(named('ada-000000000009', ADA))
+      box.forgetAccount({ id: `imap:${ADA}`, address: ADA, wholeAddress: false })
+      expect([...disk.held.keys()].sort()).toEqual(['mail.outbox:ada-000000000009', 'mail.outbox:msft-00000000001'])
+      box.forgetAccount({ id: `microsoft:${ADA}`, address: ADA, wholeAddress: true })
+      expect(disk.held.size).toBe(0)
+    })
+
     it('an answer to one of its invitations goes from the page’s storage as it is signed out of, as a message naming it does', () => {
       const disk = storage()
       const { box } = start(disk)
       box.add(answering('ada-000000000002', ADA))
       box.add(answering('bob-000000000002', BOB))
-      box.forgetAccount(ADA)
+      box.forgetAccount(out(ADA))
       expect([...disk.held.keys()]).toEqual(['mail.outbox:bob-000000000002'])
     })
   })

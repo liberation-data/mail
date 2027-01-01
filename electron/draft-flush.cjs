@@ -107,7 +107,7 @@ function composeWindows({ log }) {
 /**
  * Quitting's line, after the page's answer (or none): how many drafts open in Compose the service has, and how many
  * Compose windows had no answer, whose drafts are only what was saved before. Those the service didn't take are named
- * on a line of their own (main.cjs logFlush), kept in the page's storage.
+ * on a line of their own (main.cjs logFlush), kept by the app (page-copies.cjs).
  */
 function quitLine({ answered, saved }, open) {
   return `Quitting: ${answered ? saved : 0} drafts saved, ${answered ? 0 : open} not answered`;
