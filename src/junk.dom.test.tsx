@@ -6,6 +6,7 @@ import { THREADS } from './data'
 import type { Message, Thread } from './data'
 import { asksOf, linkAt } from './junk'
 import { JUNK_SANDBOX, SANDBOX } from './mailHtml'
+import { outbox } from './outbox'
 import { setLoadImages } from './readingPrefs'
 import { filesIn } from './others'
 import { allThreads, diff, replaceThreads, threadById, toInboxLabel, undo } from './store'
@@ -214,6 +215,32 @@ describe('Junk (#850)', () => {
     expect(found().filter(r => r.startsWith('junk'))).toEqual([])
   })
 
+  it('a search typed over the Outbox opened from Junk stays of all mail as the last message in it goes', () => {
+    mailbox(/^Junk/)
+    act(() => outbox.add({ message: { to: 'tess@example.org', subject: 'Hi', text: 'Hello', html: '<p>Hello</p>', sendId: 'id-0000000000000850' }, route: 'new', toShown: 'Tess Calder' }))
+    mailbox(/^Outbox/)
+    search('Search mail')
+    expect(found()).toContain('inbox')
+    act(() => void outbox.takeBack('id-0000000000000850'))
+    expect(within(sidebar()).queryByRole('button', { name: /^Outbox/ })).toBeNull()
+    expect(found()).toContain('inbox')
+    expect(found().filter(r => r.startsWith('junk'))).toEqual([])
+    // Left, it is for Junk, which the Outbox was opened over.
+    fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: '' } })
+    expect(rows()).toEqual(['junk', 'junkHtml'])
+  })
+
+  it('a link asked about isn’t asked about again over the next message, when its own has gone meanwhile', () => {
+    mailbox(/^Junk/)
+    fireEvent.click(option('junk'))
+    fireEvent.click(screen.getByRole('link', { name: LINK }))
+    expect(alert()).toBeTruthy()
+    act(() => replaceThreads(MAIL.filter(t => t.id !== 'junk')))
+    expect(alert()).toBeNull()
+    fireEvent.click(option('junkHtml'))
+    expect(alert()).toBeNull()
+  })
+
   it('a link in HTML mail is asked about too, and its frame can open none itself; out of Junk it can', () => {
     const page = document.implementation.createHTMLDocument()
     page.body.innerHTML = HTML
@@ -248,13 +275,14 @@ describe('Junk (#850)', () => {
       thread('inboxCopy', { account: 'a@example.net', conversation: 'copies', messages: [message('inboxCopy', { ...copy, at: '2026-12-14T02:00:01.000Z' })] }),
     ]))
     mailbox(/^Junk/)
-    fireEvent.click(option('copies'))
-    expect(document.querySelector('[data-message]')!.getAttribute('data-message')).toBe('inboxCopy:1')
+    fireEvent.click(option('junkCopy'))
+    expect(document.querySelector('[data-message]')!.getAttribute('data-message')).toBe('junkCopy:1')
     expect(frame().getAttribute('sandbox')).toBe(JUNK_SANDBOX)
     expect(screen.queryByRole('button', { name: 'Load images' })).toBeNull()
     // In the Inbox, where it is read as Inbox mail, it is as any other.
     mailbox(/^Inbox/)
     fireEvent.click(option('copies'))
+    expect(document.querySelector('[data-message]')!.getAttribute('data-message')).toBe('inboxCopy:1')
     expect(frame().getAttribute('sandbox')).toBe(SANDBOX)
     expect(screen.getByRole('button', { name: 'Load images' })).toBeTruthy()
   })

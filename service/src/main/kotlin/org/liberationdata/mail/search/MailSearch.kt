@@ -252,9 +252,9 @@ class MailSearch(
         val index = index ?: return emptyList()
         return page(listOf(accounts, words, narrow, now, newest), limit, offset, keep) {
             val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until, narrow.names, newest) }
-            val theirs by lazy { sentBy(accounts, narrow) }
+            val theirs by lazy { looksIn(accounts, narrow) }
             val asked = asked(accounts, narrow)
-            var left = if (narrow.narrows) candidates else Int.MAX_VALUE
+            var left = if (narrow.narrows && !narrow.junk) candidates else Int.MAX_VALUE
             Reading(narrow, joined = false) { most ->
                 val n = if (newest) most else minOf(most, left)
                 val some = if (left > 0) ranking.next(n) else null
@@ -274,16 +274,22 @@ class MailSearch(
         if (narrow.from.isEmpty()) null
         else store.newestMessageIds(accounts, narrow.from, narrow.earliest, narrow.latest, scan).takeIf { it.size < scan }?.mapTo(HashSet()) { it.first }
 
-    /** The ids of the unread or flagged threads, as asked, so no other thread is read; null where neither is. */
+    /** The ids of the unread or flagged threads, or those in Junk, as asked, so no other thread is read; null where none of these is. */
     private fun markedOnly(accounts: Set<String>, narrow: Narrow): Set<String>? =
-        if (narrow.unread || narrow.flagged) store.markedThreadIds(accounts, narrow.unread, narrow.flagged, narrow.trash, narrow.junk).toHashSet() else null
+        if (narrow.unread || narrow.flagged || narrow.junk) store.markedThreadIds(accounts, narrow.unread, narrow.flagged, narrow.trash, narrow.junk).toHashSet() else null
 
-    /** The ids of the messages from the sender and in the unread or flagged threads asked for; null where neither is. */
+    /** The ids of the messages from the sender and in the threads asked for ([markedOnly]); null where neither is. */
     private fun only(accounts: Set<String>, narrow: Narrow): Set<String>? {
         val marked = markedOnly(accounts, narrow)?.let(store::messageIdsIn)
         val theirs = sentBy(accounts, narrow) ?: return marked
         return if (marked == null) theirs else theirs.intersect(marked)
     }
+
+    /**
+     * The ids of the messages a best-first search reads, so no other match is; null: any. Junk's are known beforehand, being
+     * few: its matches are then all found, however many better ones there are in the rest of the mail (#850).
+     */
+    private fun looksIn(accounts: Set<String>, narrow: Narrow): Set<String>? = if (narrow.junk) only(accounts, narrow) else sentBy(accounts, narrow)
 
     /**
      * As [threadsOf], of some messages' ids, a list after another: the first [lookUp] are looked up as they come, and on
@@ -317,9 +323,9 @@ class MailSearch(
      * [newest]: newest first, of the newest [candidates] of each that are [asked] for.
      */
     private fun files(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, newest: Boolean = false): List<Found> {
-        // Junk's few among everyone's: as many looked at as when anything narrows.
-        val most = if (!narrow.narrows && !narrow.junk && !newest) limit * 3 else candidates
-        val theirs = if (newest) null else sentBy(accounts, narrow)
+        // Junk's few are picked out of everyone's matches by their ids ([looksIn]), so as many are read as ever are.
+        val most = if (newest) candidates else if (narrow.junk) scan else if (narrow.narrows) candidates else limit * 3
+        val theirs = if (newest) null else looksIn(accounts, narrow)
         val asked = asked(accounts, narrow)
         fun <T> Sequence<List<T>>.newest(id: (T) -> String): List<T> =
             flatMap { some -> asked(some.map(id)).let { threads -> some.filter { id(it) in threads } } }.take(most).toList()

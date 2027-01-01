@@ -608,13 +608,26 @@ function inView(threads: readonly Thread[], view: ViewId): Thread[] {
 export const conversationOf = (t: Thread): string => t.conversation ?? t.id
 
 /**
+ * The threads shown as one: those of a conversation, its junk apart from the rest (#850). A message in Junk may name one
+ * of yours as what it answers: it is never shown among the mail it claims to belong to, nor is Reply there to its sender.
+ */
+const shownWith = (t: Thread): string => `${t.mailbox === 'spam' ? 'junk ' : ''}${conversationOf(t)}`
+
+/** The id of the row [t] is in: its conversation's; in Junk, its own, as the conversation's is the row's elsewhere. */
+export const rowOf = (t: Thread): string => (t.mailbox === 'spam' ? t.id : conversationOf(t))
+
+/**
  * [rows] (thread ids, or the ids of rows standing for a conversation) as the loaded threads they reach: every thread in
- * the same conversation as one named, in every account. What reading a row marks read; an action stays within `rowThreads`.
+ * the same conversation as one named, in every account, its junk only where a thread in Junk is named, or there is nothing
+ * else of it. What reading a row marks read; an action stays within `rowThreads`.
  */
 export function withConversations(rows: readonly string[], threads: readonly Thread[] = state.threads): string[] {
   const wanted = new Set(rows)
-  const convs = new Set(threads.filter(t => wanted.has(t.id) || wanted.has(conversationOf(t))).map(conversationOf))
-  return threads.filter(t => wanted.has(t.id) || convs.has(conversationOf(t))).map(t => t.id)
+  const named = threads.filter(t => wanted.has(t.id) || wanted.has(rowOf(t)))
+  const found = new Set(named.flatMap(t => [t.id, rowOf(t)]))
+  const junk = threads.filter(t => t.mailbox === 'spam' && wanted.has(conversationOf(t)) && !found.has(conversationOf(t)))
+  const reached = new Set([...named, ...junk].map(shownWith))
+  return threads.filter(t => reached.has(shownWith(t))).map(t => t.id)
 }
 
 /** The row made of some threads, kept by them: each thread leads on to the next. Gone with the threads. */
@@ -640,7 +653,7 @@ export function asOne(members: readonly Thread[]): Thread {
 }
 
 /**
- * Those threads joined: its id is the conversation's, its subject, place and account the newest
+ * Those threads joined: its id is the row's ([rowOf]), its subject, place and account the newest
  * thread's; unread or flagged when any is; its messages every thread's, oldest first, each message once (copies in two
  * accounts share a Message-ID; the copy in the newest thread is kept).
  */
@@ -656,7 +669,7 @@ function joined(members: readonly Thread[]): Thread {
   }).sort((a, b) => a.at.localeCompare(b.at))
   return {
     ...newest,
-    id: conversationOf(newest),
+    id: rowOf(newest),
     unread: members.some(t => t.unread),
     flagged: members.some(t => t.flagged),
     messages,
@@ -664,13 +677,13 @@ function joined(members: readonly Thread[]): Thread {
   }
 }
 
-/** A list's threads as conversations: one row for the threads of each, newest first, each where its newest thread is. */
+/** A list's threads as conversations: one row for the threads of each ([shownWith]), newest first, each where its newest thread is. */
 export function asConversations(threads: readonly Thread[]): Thread[] {
   const groups = new Map<string, Thread[]>()
   for (const t of threads) {
-    const g = groups.get(conversationOf(t))
+    const g = groups.get(shownWith(t))
     if (g) g.push(t)
-    else groups.set(conversationOf(t), [t])
+    else groups.set(shownWith(t), [t])
   }
   return [...groups.values()]
     .map(g => ({ row: asOne(g), newest: g.reduce((a, b) => (newestFirst(a, b) <= 0 ? a : b)) }))
@@ -681,12 +694,15 @@ export function asConversations(threads: readonly Thread[]): Thread[] {
 /**
  * The row [id] names (a thread's id, or a conversation's) as one thread: every loaded thread of its conversation, in
  * [account] only when one is given (an account's own mailboxes). What the reader shows and a reply answers. It keeps
- * [id], so it is the row selected even where a list shows threads (a search's hits).
+ * [id], so it is the row selected even where a list shows threads (a search's hits). Where [id] names both a thread in
+ * Junk and the conversation it began, which is elsewhere, [junk] says which is meant.
  */
-export function conversationById(id: string | null, account: string | null = null, threads: readonly Thread[] = state.threads): Thread | undefined {
+export function conversationById(id: string | null, account: string | null = null, threads: readonly Thread[] = state.threads, junk = false): Thread | undefined {
   if (!id) return undefined
   const reached = new Set(withConversations([id], threads))
-  const members = threads.filter(t => reached.has(t.id) && (!account || t.account === account))
+  const all = threads.filter(t => reached.has(t.id) && (!account || t.account === account))
+  const meant = all.filter(t => (t.mailbox === 'spam') === junk)
+  const members = meant.length ? meant : all
   return members.length ? { ...asOne(members), id } : undefined
 }
 
@@ -695,7 +711,7 @@ export function conversationById(id: string | null, account: string | null = nul
  * shows it, so Trash and Archive act as they would there though a thread of the conversation is elsewhere.
  */
 export function readerThread(row: Thread | undefined, account: string | null, threads: readonly Thread[] = state.threads): Thread | undefined {
-  const c = row && conversationById(row.id, account, threads)
+  const c = row && conversationById(row.id, account, threads, row.mailbox === 'spam')
   // Read as the whole conversation, acted on as the row: its threads in this list (`members`), not copies elsewhere.
   return c && row && { ...c, mailbox: row.mailbox, also: row.also, quiet: row.quiet, quietFrom: row.quietFrom, unread: row.unread, flagged: row.flagged, members: row.members ?? [row.id] }
 }

@@ -41,7 +41,7 @@ import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand, searchedIn } from './search'
 import type { Filters, Hit } from './search'
 import { useUnreadStays } from './unreadStays'
-import { allThreads, asConversations, backToInbox, canArchive, canBackIn, canJunk, canTrash, toInboxLabel, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, pushStep, readerThread, rowHolding, rowKept, rowThreads, rowThreadsThat, setFlagged, setUnread, sortQuiet, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
+import { allThreads, asConversations, backToInbox, canArchive, canBackIn, canJunk, canTrash, toInboxLabel, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, rowOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, pushStep, readerThread, rowHolding, rowKept, rowThreads, rowThreadsThat, setFlagged, setUnread, sortQuiet, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Avatar, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePeopleKnown, usePerson, When } from './ui'
@@ -218,7 +218,7 @@ export function MailWindow({
   // Which conversation is chosen; the selection itself is worked out from the list (see selection.ts).
   // A person's page may have asked for one before this window opened.
   /** An anchor on a thread's conversation in its own place. */
-  const anchorInPlace = (t: Thread): Anchor => anchorOn(conversationOf(t), listKey(placeOf(t), '', 'all', false))
+  const anchorInPlace = (t: Thread): Anchor => anchorOn(rowOf(t), listKey(placeOf(t), '', 'all', false))
   // Opened where it was left, nothing until that message is here (`returning`). Otherwise the window starting opens its
   // list: the first row, by its id once there is one (see `settled` below); a search window, nothing. The made-up mail
   // opens on its welcome.
@@ -510,9 +510,12 @@ export function MailWindow({
   const keptHere = view === 'drafts' && !filters ? closedDrafts(draftsHere, account).length : 0
   // The Outbox is a place in the sidebar only while it holds something, as in Apple Mail.
   const queued = useOutbox()
+  // Not while a search typed over it shows: begun there it is of all mail, and would turn into one of Junk, had that been
+  // open before (`ofJunk`).
+  const typing = filters !== null
   useEffect(() => {
-    if (queued.length === 0) setInOutbox(false)
-  }, [queued.length])
+    if (queued.length === 0 && !typing) setInOutbox(false)
+  }, [queued.length, typing])
   const showOutbox = inOutbox && !filters
   // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
   // has no list beside it.
@@ -605,7 +608,7 @@ export function MailWindow({
   const read = () => {
     if (!selected || showGrid) return
     const row = selectedRow
-    if (conversationById(selected)?.unread) {
+    if (row?.unread || conversationById(selected)?.unread) {
       setKept(new Set(row ? rowThreads(row) : [selected]))
       markRead(selected)
     } else if (!(row ? rowKept(row, kept) : kept.has(selected))) setKept(new Set())

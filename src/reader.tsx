@@ -18,7 +18,7 @@ import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
 import { modelDoes } from './models'
-import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, picturesOf, placeOf, rowThreads, SPLIT_LABEL, threadById, threadsShowing } from './store'
+import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, picturesOf, placeOf, SPLIT_LABEL, threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, useLatest, When } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
@@ -480,6 +480,8 @@ export function Reader({
   const [citedNote, setCitedNote] = useState('')
   /** A link pressed in a message in Junk, asked about before it opens. */
   const [pressed, setPressed] = useState<string | null>(null)
+  // Gone with its conversation (deleted or moved elsewhere meanwhile): not asked about over the next one opened.
+  useEffect(() => setPressed(null), [thread?.id])
   const citedIn = cited && thread?.id === cited.thread && open.has(cited.message) ? cited : null
   useEffect(() => {
     if (!citedIn) return
@@ -506,11 +508,8 @@ export function Reader({
 
   if (!thread) return <ReaderEmpty waiting={waiting} />
 
-  // By message: a conversation may have some in Junk, in another account, and some not. Read in Junk, one whose copy
-  // elsewhere is the one shown (joined, store.ts) is held back too: by its Message-ID, which the copies share.
-  const inJunk = [...threadsShowing(thread), ...rowThreads(thread)].map(id => threadById(id)).filter(t => t?.mailbox === 'spam').flatMap(t => t!.messages)
-  const junkIds = new Set(inJunk.flatMap(m => (m.messageId ? [m.id, m.messageId] : [m.id])))
-  const isJunk = (m: Message) => junkIds.has(m.id) || Boolean(m.messageId && junkIds.has(m.messageId))
+  // All of it or none: a conversation's junk is shown apart from the rest (store.ts).
+  const junk = thread.mailbox === 'spam'
   const people = [...new Set(thread.messages.flatMap(m => [m.from, ...m.to]))].filter(id => id !== ME)
   const toggle = (id: string) =>
     setOpen(prev => {
@@ -577,9 +576,9 @@ export function Reader({
                 {...(onSplit && messageMenu(thread, m.id, onSplit, onMoveBack).length ? { menu: () => messageMenu(thread, m.id, onSplit, onMoveBack) } : {})}
               />
               {isOpen && (
-                <div className="message-body" {...(isJunk(m) && { onClickCapture: askFirst(setPressed), onAuxClickCapture: askFirst(setPressed) })}>
+                <div className="message-body" {...(junk && { onClickCapture: askFirst(setPressed), onAuxClickCapture: askFirst(setPressed) })}>
                   <Drawn failed="Mail can’t show the invitation in this message." of={[m]}><MessageInvite m={m} /></Drawn>
-                  <Drawn failed="Mail can’t show this message." of={[m]}><Body m={m} leaving={leaving} onLink={isJunk(m) ? setPressed : undefined} /></Drawn>
+                  <Drawn failed="Mail can’t show this message." of={[m]}><Body m={m} leaving={leaving} onLink={junk ? setPressed : undefined} /></Drawn>
                   {m.attachments && m.attachments.length > 0 && (
                     <Drawn failed="Mail can’t show the files in this message." of={[m]}>
                       <div className="files">

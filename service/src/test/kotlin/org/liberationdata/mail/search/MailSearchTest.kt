@@ -320,6 +320,11 @@ class MailSearchTest {
         // The files of everyone else's mail, better matches or not, don't use up what is looked at.
         for (i in 1..6) mail("more$i", "more$i", 9_000L + i, ada, "heron", "heron$i.pdf" to "application/pdf", labels = listOf("INBOX"))
         assertEquals(spam.toSet(), search.find(setOf(acct), "heron", junk, 3, files = true).map { it.thread.id.substringAfterLast(':') }.toSet())
+        // Nor do they where more than are looked through match better: every match in Junk is found, narrowed or not.
+        val few = MailSearch(store, index, candidates = 2, batch = 2, lookUp = 1)
+        for (files in listOf(false, true)) for (narrow in listOf(junk, junk.copy(unread = true), junk.copy(from = setOf(ada)), junk.copy(since = 900))) {
+            assertEquals(spam.toSet(), found("heron", narrow, by = few, files = files).toSet(), "$narrow $files")
+        }
     }
 
     @Test
@@ -678,6 +683,7 @@ class MailSearchTest {
             MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccountunread",
             MailStore.markedThreadsCypher(unread = true, flagged = false, trash = true) to "Threadaccountunread",
             MailStore.markedThreadsCypher(unread = true, flagged = false, junk = true) to "Threadaccountunread",
+            MailStore.markedThreadsCypher(unread = false, flagged = false, junk = true) to "Threadaccountmailbox",
             MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccountflagged",
             MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccountflagged",
         )

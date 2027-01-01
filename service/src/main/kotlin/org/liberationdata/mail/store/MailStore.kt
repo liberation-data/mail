@@ -2981,7 +2981,7 @@ class MailStore(
         return n
     }
 
-    /** The ids of [accounts]' threads that are [unread], [flagged] or both, outside Spam and the Trash (unless [trash]), or with [junk] in Spam alone, newest first. */
+    /** The ids of [accounts]' threads that are [unread], [flagged] or both, outside Spam and the Trash (unless [trash]), newest first; with [junk], those in Spam alone, all of them where neither is asked. */
     fun markedThreadIds(accounts: Collection<String>, unread: Boolean, flagged: Boolean, trash: Boolean = false, junk: Boolean = false): List<String> = pm.query(
         QuerySpecification.withStatement(markedThreadsCypher(unread, flagged, trash, junk)).bind(mapOf("accounts" to accounts.toList())).transform(String::class.java),
     )
@@ -3581,10 +3581,17 @@ class MailStore(
         internal const val MESSAGES_TO_NARROW =
             "UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN {id: m.id, a: m.account, t: m.threadId, at: m.at, e: m.fromEmail, l: m.labelIds}"
 
-        /** [markedThreadIds], by the index on account and the mark (for both, the flag: fewer have it). */
-        internal fun markedThreadsCypher(unread: Boolean, flagged: Boolean, trash: Boolean = false, junk: Boolean = false) =
-            "UNWIND \$accounts AS account MATCH (t:Thread {account: account, ${if (flagged) "flagged" else "unread"}: true}) WHERE ${if (junk) "t.mailbox = 'spam'" else "t.mailbox <> 'spam'${if (trash) "" else " AND t.mailbox <> 'trash'"}"}" +
-                "${if (unread && flagged) " AND t.unread = true" else ""} RETURN t.id ORDER BY t.lastAt DESC, t.id DESC"
+        /** [markedThreadIds], by the index on account and the mark (for both, the flag: fewer have it); all those in Spam, by the one on account and mailbox. */
+        internal fun markedThreadsCypher(unread: Boolean, flagged: Boolean, trash: Boolean = false, junk: Boolean = false): String {
+            val where = listOfNotNull(
+                "t.mailbox <> 'spam'".takeIf { !junk },
+                "t.mailbox <> 'trash'".takeIf { !junk && !trash },
+                "t.flagged = true".takeIf { junk && flagged },
+                "t.unread = true".takeIf { unread && (junk || flagged) },
+            )
+            val by = if (junk) "mailbox: 'spam'" else if (flagged) "flagged: true" else "unread: true"
+            return "UNWIND \$accounts AS account MATCH (t:Thread {account: account, $by})${if (where.isEmpty()) "" else where.joinToString(" AND ", " WHERE ")} RETURN t.id ORDER BY t.lastAt DESC, t.id DESC"
+        }
 
         /** An account's threads that rules over Quiet may move, by the index on account and mailbox ([applyQuietRules]). */
         internal const val SORTED_BY_QUIET = "MATCH (t:Thread {account: \$a, mailbox: 'inbox'}) WHERE t.quiet IS NOT NULL OR t.keptBy IS NOT NULL RETURN {id: t.id, q: t.quiet, k: t.keptBy}"
