@@ -8,7 +8,8 @@
 // to the page then (late()), which writes back what it kept, as it would have. One at a time: one asked for while
 // another is under way is answered false at once, so the page that asked last (with what it read last) hears of the one
 // that ends, and none ends after a later one was written back. A page loaded again while one is under way that asks
-// for none loses its preferences when it ends, and writes the storage anew at the next start.
+// for none loses its preferences when it ends, and writes the storage anew at the next start; a value the page
+// removed between its last read and a late clear may come back (src/pageStorage.ts hearLateClear).
 
 /**
  * A clearer of the page's storage: clearer(answer, late) clears it, then answer(true), or answer(false) when it can't
