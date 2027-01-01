@@ -118,6 +118,45 @@ class ThreadChangesTest {
     }
 
     @Test
+    fun `the Trash's row for junk shows only what Gmail has in its Trash, and nothing done to it deletes mail for good (#856)`() {
+        gmail["gm2"] = mutableSetOf("SPAM")
+        store.setLabels(acct, mapOf(Ids.message(acct, "gm2") to setOf("SPAM")))
+        val junk = org.liberationdata.mail.store.Splits.junk(thread)
+        val binned = org.liberationdata.mail.store.Splits.binned(thread)
+        requests.clear()
+        changes().apply(junk, ThreadChange(mailbox = "trash"))
+        // Gmail's own Trash, and the message still there.
+        assertEquals(listOf("POST /messages/gm2/trash"), requests.filter { it.endsWith("/trash") })
+        assertTrue("TRASH" in gmail.getValue("gm2"))
+        assertEquals(listOf("gm2"), store.messagesOf(listOf(binned)).map { it.providerId })
+        // To the Trash again, and each other thing that can be asked of the row.
+        val inPlace = listOf(ThreadChange(mailbox = "trash"), ThreadChange(mailbox = "spam"), ThreadChange(unread = true), ThreadChange(flagged = true), ThreadChange(unread = false, flagged = false)) +
+            ThreadChange.QUIET.map { ThreadChange(quiet = it) }
+        for (change in inPlace) {
+            changes().apply(binned, change)
+            assertEquals("trash", store.thread(binned)!!.mailbox)
+            assertTrue("TRASH" in gmail.getValue("gm2"), "$change")
+        }
+        changes().apply(binned, ThreadChange(mailbox = "inbox"))
+        assertTrue("TRASH" !in gmail.getValue("gm2"))
+        // Out of Gmail's Trash, it has no row in Mail's.
+        assertNull(store.thread(binned))
+        assertEquals(emptyList(), requests.filterNot { it.startsWith("GET ") || it.startsWith("POST ") })
+        assertEquals(emptyList(), requests.filter { "delete" in it.lowercase() })
+    }
+
+    @Test
+    fun `the one thing Mail deletes for good in Gmail is a draft's copy, never a message or a conversation`() {
+        val gmailCode = java.io.File("src/main/kotlin/org/liberationdata/mail/gmail")
+        val client = gmailCode.resolve("GmailClient.kt").readText()
+        val all = gmailCode.walk().filter { it.isFile }.joinToString("\n") { it.readText() }
+        assertEquals(listOf("/drafts/"), Regex("\"DELETE\", \"(/[a-z]+/)").findAll(client).map { it.groupValues[1] }.toList())
+        // The one DELETE in all of Mail's Gmail code, however it is built; batchDelete is a POST.
+        assertEquals(1, Regex("\"DELETE\"|\\.DELETE\\(").findAll(all).count())
+        assertEquals(false, "batchDelete" in all)
+    }
+
+    @Test
     fun `a conversation changed while its junk is apart leaves the junk as it is, and so does Undo (#856)`() {
         gmail["gm2"] = mutableSetOf("SPAM", "UNREAD")
         store.setLabels(acct, mapOf(Ids.message(acct, "gm2") to setOf("SPAM", "UNREAD")))
