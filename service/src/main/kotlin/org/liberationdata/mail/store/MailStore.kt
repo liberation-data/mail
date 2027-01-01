@@ -1178,9 +1178,7 @@ class MailStore(
         transaction {
             val held = storedThreads(given.map { it.id })
             // A message held in a part of its provider thread ([Splits]) stays there: listing knows only the provider's thread.
-            val stubs = if (splitsOf(listOf(account)).isEmpty()) given else {
-                given.map { m -> held[m.id]?.takeIf { Splits.base(it) == m.threadId }?.let { m.copy(threadId = it) } ?: m }
-            }
+            val stubs = given.map { m -> held[m.id]?.takeIf { it != m.threadId && Splits.base(it) == m.threadId }?.let { m.copy(threadId = it) } ?: m }
             val threads = stubs.map { it.threadId }.distinct()
             gom.saveAll(stubs)
             // One held listed in another thread now: the reads of both ([Reads]) say so.
@@ -1312,11 +1310,11 @@ class MailStore(
             // One group for each message not held and side of a split, not its replies added to each of [nodes]' threads:
             // thousands of replies to one (a bot's alerts, an issue's notifications) would be thousands squared.
             val naming = HashMap<Pair<String, String?>, MutableSet<String>>()  // (Message-ID not held, side) -> threads of [nodes] naming it
-            for (n in nodes) for (a in ancestorsOf(n)) if (a in siblings) naming.getOrPut(a to Splits.sideOf(n.threadId)) { HashSet() } += n.threadId
-            for ((key, ts) in naming) siblingGroups += siblings.getValue(key.first).flatMap { threadsOf[it].orEmpty() }.filter { Splits.sideOf(it) == key.second }.toSet() + ts
+            for (n in nodes) for (a in ancestorsOf(n)) if (a in siblings) naming.getOrPut(a to Splits.joinedBy(n.threadId)) { HashSet() } += n.threadId
+            for ((key, ts) in naming) siblingGroups += siblings.getValue(key.first).flatMap { threadsOf[it].orEmpty() }.filter { Splits.joinedBy(it) == key.second }.toSet() + ts
         }
         // Never across a split ([Splits]): a reply to a split-off message names the messages before it too.
-        mergeThreads(related.map { (t, rel) -> rel.flatMap { threadsOf[it].orEmpty() }.filter { Splits.sideOf(it) == Splits.sideOf(t) }.toSet() + t } + siblingGroups)
+        mergeThreads(related.map { (t, rel) -> rel.flatMap { threadsOf[it].orEmpty() }.filter { Splits.joinedBy(it) == Splits.joinedBy(t) }.toSet() + t } + siblingGroups)
     }
 
     /**
@@ -1431,7 +1429,7 @@ class MailStore(
                     // A copy of the reply itself (in another folder) is not what it answers.
                     .firstOrNull { it.account == reply.account && !(reply.messageId != null && it.messageId == reply.messageId) && Subjects.between(it, reply, own) }
                     ?: continue
-                if ((reply.id in fresh || answered.id in fresh) && reply.threadId != answered.threadId && Splits.sideOf(reply.threadId) == Splits.sideOf(answered.threadId)) {
+                if ((reply.id in fresh || answered.id in fresh) && reply.threadId != answered.threadId && Splits.joinedBy(reply.threadId) == Splits.joinedBy(answered.threadId)) {
                     groups += setOf(reply.threadId, answered.threadId)
                 }
             }
@@ -1899,12 +1897,20 @@ class MailStore(
      * names (an IMAP one may be away: [settleSplits]), so a reply follows what it answers; else its provider's
      * thread. [nodes] itself when their accounts have no split. Call in a transaction, before they are saved.
      */
-    @Suppress("UNCHECKED_CAST")
     private fun place(nodes: List<MessageNode>): List<MessageNode> {
+        // Junk of a conversation, in the Trash now, is still no part of it (#856): known only by where it is held.
+        val trashed = storedThreads(nodes.filter { Gmail.TRASH in it.labelIds.orEmpty() }.map { it.id }).filterValues(Splits::isJunk)
+        val placed = placeBySplits(nodes)
+        return if (trashed.isEmpty()) placed else placed.map { if (it.id in trashed) it.copy(threadId = Splits.binned(it.threadId)) else it }
+    }
+
+    /** [place], but for what was junk. */
+    @Suppress("UNCHECKED_CAST")
+    private fun placeBySplits(nodes: List<MessageNode>): List<MessageNode> {
         if (nodes.isEmpty()) return nodes
         val splits = splitsOf(nodes.map { it.account }.distinct())
         // With none, every message is in its provider's thread: those of a split just undone go back there.
-        if (splits.isEmpty()) return if (nodes.none { Splits.sideOf(it.threadId) != null }) nodes else nodes.map { it.copy(threadId = Splits.base(it.threadId)) }
+        if (splits.isEmpty()) return if (nodes.none { Splits.isPart(it.threadId) }) nodes else nodes.map { it.copy(threadId = Splits.base(it.threadId)) }
         val ids = splits.mapTo(HashSet()) { it.id }
         val byMessageId = splits.filter { it.messageId != null }.associate { (it.account to it.messageId!!) to it.id }
         val named = nodes.flatMap(::ancestorsOf).distinct()
@@ -1912,7 +1918,11 @@ class MailStore(
         for (batch in named.chunked(500)) for (r in pm.query(
             QuerySpecification.withStatement("UNWIND ${'$'}ids AS id MATCH (m:Message {messageId: id}) WHERE m.fetched = true RETURN {a: m.account, i: id, t: m.threadId}")
                 .bind(mapOf("ids" to batch)).transform(Map::class.java),
-        )) held[(r["a"] as String) to (r["i"] as String)] = r["t"] as String
+        )) {
+            // One in a junk part says nothing of its side: the next before it does, or the split naming it.
+            val t = r["t"] as String
+            if (!Splits.isJunk(t)) held[(r["a"] as String) to (r["i"] as String)] = t
+        }
         val out = HashMap<String, MessageNode>()
         // Oldest first, so a reply in the same batch usually finds what it answers placed already; again until nothing
         // moves, so one dated before what it answers (a skewed clock) follows the reply graph, not the dates. Each
@@ -1978,9 +1988,7 @@ class MailStore(
         for (batch in threads.chunked(500)) exec("UNWIND ${'$'}ids AS id MATCH (t:Thread {id: id}) SET t.conversation = null, t.inConversation = null", mapOf("ids" to batch))
         joinConversations(placed.filter { it.messageId != null })
         joinBySubject(placed)
-        refresh(all)
-        changed(Changes.Kind.MAIL, all)
-        return all
+        return refresh(all).also { changed(Changes.Kind.MAIL, it) }
     }
 
     /** How many fetched messages of [account] still wait for their threading headers: by their flag ([Reads.threadingUnread]). */
@@ -2231,8 +2239,59 @@ class MailStore(
         changed(kind, threadIds)
     }
 
-    private fun refresh(threadIds: Set<String>) {
-        if (threadIds.isEmpty()) return
+    /**
+     * Moves what is in Spam of [threadIds]' provider threads to their junk part ([Splits.junk]), where something else of
+     * the thread it would be in isn't, and back from there where all of it is, or it is out of Spam (#856).
+     * What goes from there to the Trash, or is in both, has a part of its own there ([Splits.binned]) until it leaves the
+     * Trash, even with nothing else of the thread left: that alone says it was junk, should more of the thread come.
+     * Gives [threadIds] with those it moved messages to and from. Call in a transaction.
+     */
+    private fun settleJunk(threadIds: Set<String>): Set<String> {
+        // Those with a junk part too: what it was apart from may be what left.
+        val junks = threadIds.flatMap { listOf(Splits.junk(it), Splits.binned(it)) }.distinct().chunked(500).flatMap { ids("UNWIND \$ids AS id MATCH (t:Thread {id: id}) RETURN t.id", it) }
+        val concerned = (junks + threadIds.chunked(500).flatMap { ids(WITH_SPAM, it) }).toSet()
+        if (concerned.isEmpty()) return threadIds
+        val home = place(messagesOf(withParts(concerned).values.flatten().toSet()))
+        fun MessageNode.isJunk() = Gmail.SPAM in labelIds.orEmpty() && Gmail.TRASH !in labelIds.orEmpty()
+        val others = home.filterNot { it.isJunk() }.mapTo(HashSet()) { it.threadId }
+        val good = home.filterNot { Gmail.SPAM in it.labelIds.orEmpty() }.mapTo(HashSet()) { it.threadId }
+        val settled = home.map {
+            when {
+                it.isJunk() && it.threadId in others -> it.copy(threadId = Splits.junk(it.threadId))
+                Gmail.SPAM in it.labelIds.orEmpty() && it.threadId in good -> it.copy(threadId = Splits.binned(it.threadId))
+                else -> it
+            }
+        }
+        val stored = storedThreads(settled.map { it.id })
+        val moved = settled.filter { stored[it.id] != it.threadId }
+        return threadIds + rehome(moved) + moved.map { it.threadId }
+    }
+
+    /**
+     * Puts the junk in conversations that aren't in Junk apart ([settleJunk]), for a store from before that (#856). At each
+     * start, as an older Mail doesn't know it: nor does it put back what left Spam from a junk part, which it takes for a
+     * split's, and marks so as it works it out again. Gives how many conversations had some.
+     */
+    fun keepJunkApart(batch: Int = PASS): Int {
+        val accounts = accounts().map { it.id }
+        val mixed = (accounts.flatMap { ids(SPAM_AMONG_MAIL, listOf(labelId(it, Gmail.SPAM))) } + ids(JUNK_AS_SPLIT, accounts.flatMap(Splits::junkAsSplit))).distinct()
+        mixed.chunked(batch).forEach { refreshThreads(it.toSet()) }
+        return mixed.size
+    }
+
+    /** For tests: [message] in [thread] as a Mail from before [settleJunk] had it. */
+    internal fun asBeforeJunkApart(message: String, thread: String) = transaction {
+        val junk = rehome(messages(listOf(message)).map { it.copy(threadId = thread) })
+        exec("UNWIND \$ids AS id MATCH (t:Thread {id: id}) DETACH DELETE t", mapOf("ids" to junk.toList()))
+        relist(junk.associateWith { null })
+    }
+
+    /** Works [given] out again; gives those and any their junk moved to or from ([settleJunk]). */
+    private fun refresh(given: Set<String>): Set<String> {
+        if (given.isEmpty()) return given
+        val threadIds = settleJunk(given)
+        // Listed elsewhere now, whatever the caller tells of those given (or doesn't: [saveContent]).
+        (threadIds - given).let { if (it.isNotEmpty()) changed(Changes.Kind.MAIL, it) }
         val byThread = messagesOf(threadIds).groupBy { it.threadId }
         val rules = quietRules()
         val empty = threadIds.filter { byThread[it].isNullOrEmpty() && !hasStubs(it) }
@@ -2273,6 +2332,7 @@ class MailStore(
         relist(summaries.associateBy { it.id } + empty.associateWith { null })
         keepPeopleOf(threadIds)
         keepReadsOf(threadIds)
+        return threadIds
     }
 
     /**
@@ -3593,6 +3653,15 @@ class MailStore(
             val by = if (junk) "mailbox: 'spam'" else if (flagged) "flagged: true" else "unread: true"
             return "UNWIND \$accounts AS account MATCH (t:Thread {account: account, $by})${if (where.isEmpty()) "" else where.joinToString(" AND ", " WHERE ")} RETURN t.id ORDER BY t.lastAt DESC, t.id DESC"
         }
+
+        /** Those of some threads with a fetched message in Spam ([settleJunk]). */
+        internal const val WITH_SPAM = "UNWIND \$ids AS id MATCH (m:Message {threadId: id}) WHERE m.fetched = true AND 'SPAM' IN coalesce(m.labelIds, []) RETURN m.threadId"
+
+        /** The threads listed elsewhere than Junk that hold something in Spam, by the account's Spam label ([keepJunkApart]). */
+        internal const val SPAM_AMONG_MAIL = "UNWIND \$ids AS l MATCH (m:Message)-[:LABELLED]->(:Label {id: l}) MATCH (t:Thread {id: m.threadId}) WHERE t.mailbox <> 'spam' AND NOT 'TRASH' IN m.labelIds RETURN t.id"
+
+        /** The junk parts an older Mail worked out again, by the split it took each for ([keepJunkApart]). */
+        internal const val JUNK_AS_SPLIT = "UNWIND \$ids AS s MATCH (t:Thread {split: s}) RETURN t.id"
 
         /** An account's threads that rules over Quiet may move, by the index on account and mailbox ([applyQuietRules]). */
         internal const val SORTED_BY_QUIET = "MATCH (t:Thread {account: \$a, mailbox: 'inbox'}) WHERE t.quiet IS NOT NULL OR t.keptBy IS NOT NULL RETURN {id: t.id, q: t.quiet, k: t.keptBy}"

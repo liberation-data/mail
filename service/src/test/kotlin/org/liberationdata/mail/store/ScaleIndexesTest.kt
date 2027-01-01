@@ -243,6 +243,10 @@ class ScaleIndexesTest {
             // Its groups are read whole, once they are counted: only the threads are to be found by the index.
             store.planOf(MailStore.KEPT_BY_RULES, mapOf("a" to acct)).let { plan -> assertTrue(plan.any { "SEARCH" in it && "USING INDEX drivine_ix2_Threadaccountmailbox" in it }, plan.joinToString("\n")) }
             store.searchesBy("MessagethreadId", MailStore.MESSAGES_TO_SORT, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
+            // Junk in other conversations (#856): looked for in every thread worked out again, and at each start.
+            store.searchesBy("MessagethreadId", MailStore.WITH_SPAM, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
+            store.findsBy("drivine_edge_dst", MailStore.SPAM_AMONG_MAIL, mapOf("ids" to listOf("l1")))
+            store.searchesBy("Threadsplit", MailStore.JUNK_AS_SPLIT, mapOf("ids" to listOf("s1")), equalities = 2)
         }
     }
 

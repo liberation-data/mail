@@ -716,14 +716,82 @@ describe('saving changes to Gmail', () => {
   it('Undo of a step on a conversation gone since says so, and takes back the rest', async () => {
     const said: string[] = []
     const off = store.onChangeFailed(m => said.push(m))
-    const sent = sink()
+    const asked: string[] = []
+    store.setChangeSink(async (ids, _, step) => {
+      if (step?.undo) asked.push(...ids)
+      return step?.undo ? ids.filter(id => id === 't-falls').map(id => ({ id, error: 'That conversation is gone.' })) : []
+    })
     store.moveTo(['t-falls', 't-ride'], 'archive')
     await settle()
     store.mergeThreads([], ['t-falls'])
     store.undo()
     await settle()
     expect(said).toEqual(['Can’t undo this for a conversation moved or deleted since.'])
-    expect(sent.slice(1)).toEqual([{ ids: ['t-ride'], change: { mailbox: 'inbox', quiet: 'none' }, undo: true }])
+    expect([...asked].sort()).toEqual(['t-falls', 't-ride'])
+    off()
+  })
+
+  // Not junk on the junk of a conversation: in the conversation again, its own row gone, its messages still known to the step.
+  it('Undo reaches the service for a conversation gone into another since, and says nothing where it could (#856)', async () => {
+    const said: string[] = []
+    const off = store.onChangeFailed(m => said.push(m))
+    const sent = sink()
+    store.moveTo(['t-falls'], 'archive')
+    await settle()
+    store.mergeThreads([], ['t-falls'])
+    store.undo()
+    await settle()
+    expect(said).toEqual([])
+    expect(sent.slice(1).map(s => [s.ids, s.undo])).toEqual([[['t-falls'], true]])
+    off()
+  })
+
+  it('Not junk on a conversation’s junk, and its Undo, move the message between the two, whatever comes late (#856)', async () => {
+    const sent = sink()
+    const ride = get('t-ride')
+    const [m1] = ride.messages
+    const win = { ...m1!, id: 'win', messageId: 'win@x', from: 'lookalike', at: '2030-01-01T00:00:00Z' }
+    const good: Thread = { ...ride, id: 'g', mailbox: 'inbox', unread: false, messages: [{ ...m1!, id: 'g1' }] }
+    const both: Thread = { ...good, unread: true, messages: [...good.messages, win] }
+    const junk: Thread = { ...good, id: 'g:s:junk', mailbox: 'spam', unread: true, messages: [win] }
+    store.replaceThreads([good, junk])
+    const early = store.asking()
+    store.backToInbox([junk.id])
+    // The service tells of both before it answers the change.
+    store.mergeThreads([both], [junk.id])
+    await settle()
+    // What was asked for before the move doesn't bring the row back.
+    store.mergeThreads([good, junk], [], early)
+    expect(store.allThreads().map(t => t.id)).toEqual(['g'])
+    expect(store.messageHolding('win')!.thread.id).toBe('g')
+    const before = store.asking()
+    expect(store.undo()).toBe('Not junk')
+    store.mergeThreads([good, junk])
+    await settle()
+    store.mergeThreads([both], [junk.id], before)
+    expect(store.messageHolding('win')!.thread).toMatchObject({ id: junk.id, mailbox: 'spam' })
+    expect(store.conversationById('g')!.messages.map(m => m.id)).toEqual(['g1'])
+    expect(sent.map(s => [s.ids, s.undo])).toEqual([[[junk.id], undefined], [[junk.id], true]])
+  })
+
+  // Back to different places, so asked in more than one request.
+  it('Undo not made for conversations gone from several places says so once', async () => {
+    const said: string[] = []
+    store.moveTo(['t-ride'], 'archive')
+    await settle()
+    const off = store.onChangeFailed(m => said.push(m))
+    let asked = 0
+    store.setChangeSink(async (ids, _, step) => {
+      if (step?.undo) asked++
+      return step?.undo ? ids.map(id => ({ id, error: 'That conversation is gone.' })) : []
+    })
+    store.moveTo(['t-falls', 't-ride'], 'trash')
+    await settle()
+    store.mergeThreads([], ['t-falls', 't-ride'])
+    store.undo()
+    await settle()
+    expect(asked).toBe(2)
+    expect(said).toEqual(['Can’t undo this for 2 conversations moved or deleted since.'])
     off()
   })
 

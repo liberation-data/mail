@@ -220,7 +220,8 @@ class GraphChanges(
     /** The folder [a] goes to for [mailbox], or null where it stays. */
     private fun target(a: At, mailbox: String, folders: Map<FolderRole, String>, draft: Boolean): FolderRole? = when (mailbox) {
         "trash" -> FolderRole.TRASH
-        "spam" -> FolderRole.JUNK
+        // What you sent or are writing stays: it isn't junk, and the provider may empty Junk (#857). So does what is in the Trash.
+        "spam" -> if (a.role == FolderRole.SENT || a.role == FolderRole.DRAFTS || a.role == FolderRole.TRASH) null else FolderRole.JUNK
         "inbox" -> if (a.role == FolderRole.SENT || a.role == FolderRole.DRAFTS) null else FolderRole.INBOX
         "archive" -> when (a.role) {
             FolderRole.INBOX, FolderRole.JUNK -> FolderRole.ARCHIVE

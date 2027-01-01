@@ -202,6 +202,9 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
     g.to.set(from.id, to)
     groups.set(key, g)
   }
+  // Undos not made for conversations gone from the window, over every group: said once, as the last is answered.
+  let unanswered = groups.size
+  let notUndone = 0
   for (const { change, from, to } of groups.values()) {
     const ids = from.map(t => t.id)
     // Undo pressed once its step was said to have failed, not while that was still being asked.
@@ -244,7 +247,7 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
           const left = failed.find(f => here.has(f.id) && f.left)
           if (left) tellFailed(left.error)
           // An Undo not made is said all the same, unless the mail was loaded afresh since (that sign-out).
-          if (step?.undo && loaded === afresh) tellGone(failed.filter(f => !here.has(f.id)).length)
+          if (step?.undo && loaded === afresh) notUndone += failed.filter(f => !here.has(f.id)).length
           const n = shown.length
           // Named only when every failed thread's account has the same one (a selection can span Gmail and Zoho Mail).
           const places = new Set(shown.map(f => changePlace(from.find(t => t.id === f.id)?.account)))
@@ -252,6 +255,7 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
           const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed${where ? ` ${where}` : ''}, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${shown[0]?.error}`
           if (n > 0) for (const l of failureListeners) l(shown.every(f => f.forgotten) ? shown[0]!.error : said)
         }
+        if (--unanswered === 0) tellGone(notUndone)
         const settled = ids.filter(id => inFlight.get(id) === done)
         for (const id of settled) {
           inFlight.delete(id)
@@ -370,12 +374,14 @@ export const undo = (): string | null => {
   // nothing here differs: sent mail marked unread is never shown so on an IMAP or Outlook account (#333). Not a thread
   // that was so already (one flagged, of several flagged): the step never sent it, so the service doesn't know it.
   const sent = new Set(last.before.filter(b => Object.keys(diff(b, last.after?.get(b.id) ?? b)).length > 0).map(b => b.id))
-  // Gone from here since (on IMAP one moved in another app comes back as another): the service can't take it back either.
-  const gone = sent.size - now.filter(t => sent.has(t.id)).length
-  if (sink) tellGone(gone)
+  // One gone from here since is asked of the service too: a conversation's junk, put back, is in the conversation again,
+  // and its messages can still go back (#856). Where it can't (on IMAP one moved in another app comes back as another),
+  // that is said as it answers ([save]).
+  const here = new Set(now.map(t => t.id))
+  const gone = sink ? last.before.filter(b => sent.has(b.id) && !here.has(b.id)) : []
   for (const t of now) if (sent.has(t.id)) touched.add(t.id)
   save(
-    now.filter(t => sent.has(t.id)).map(t => ({ from: t, to: restore(t) })),
+    [...now.filter(t => sent.has(t.id)).map(t => ({ from: t, to: restore(t) })), ...gone.map(b => ({ from: last.after?.get(b.id) ?? b, to: b }))],
     { id: last.id, undo: true },
   )
   return last.label

@@ -1191,7 +1191,13 @@ class ApiServer(
         val deadline = System.nanoTime() + changeWithin.toNanos()
         val failed = ids.mapNotNull { id ->
             if (System.nanoTime() >= deadline) return@mapNotNull mapOf("id" to id, "error" to ThreadChanges.TOO_SLOW)
-            val thread = store.thread(id)?.takeIf { it.account in shown } ?: return@mapNotNull mapOf("id" to id, "error" to "That conversation is gone.")
+            // Undo goes by the messages the step changed: theirs may be in another thread by now, as junk put back is (#856).
+            val thread = (store.thread(id) ?: undo?.let { steps.of(it, id) }?.let { did ->
+                // Taken back already (the answer was lost), or it changed nothing: nothing more to do.
+                if (did.isEmpty()) return@mapNotNull null
+                store.messages(did.map { it.message }).firstNotNullOfOrNull { store.thread(it.threadId) }
+            })
+                ?.takeIf { it.account in shown } ?: return@mapNotNull mapOf("id" to id, "error" to "That conversation is gone.")
             val changes = changesOf(thread.account)
                 ?: return@mapNotNull keyringSays()?.let { mapOf("id" to id, "error" to it, "waits" to true) } ?: mapOf("id" to id, "error" to "Mail isn't signed in to ${Ids.emailOf(thread.account)}.")
             try {

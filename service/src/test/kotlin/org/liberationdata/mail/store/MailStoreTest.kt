@@ -139,6 +139,196 @@ class MailStoreTest {
     }
 
     @Test
+    fun `junk in a conversation that isn't in Junk is listed there on its own, and back in it once it is no junk (#856)`() {
+        val good = Ids.thread(acct, "t1")
+        val junk = Splits.junk(good)
+        fun inIt(thread: String) = store.messagesOf(listOf(thread)).map { it.providerId }
+        store.saveFetched(acct, listOf(
+            Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX"))),
+            Mapping.parse(acct, gm("m2", "t1", 2000, listOf("SPAM", "UNREAD"), from = "Win <win@example.net>")),
+        ))
+        assertEquals(listOf("m1"), inIt(good))
+        assertEquals(listOf("m2"), inIt(junk))
+        assertEquals(listOf(junk), store.threads(acct, Place.JUNK, 10, null).map { it.id })
+        assertEquals(listOf(good), store.threads(acct, Place.INBOX, 10, null).map { it.id })
+        assertEquals(1L, store.placeCounts(acct)["spam"])
+        assertEquals(1000L, store.thread(good)!!.lastAt)
+        assertFalse(store.thread(good)!!.unread == true)
+        // Not one conversation, though headers or the subject would join them.
+        assertTrue(store.thread(junk)!!.conversationOf != store.thread(good)!!.conversationOf)
+        assertTrue(store.sharesProviderThread(store.thread(junk)!!))
+
+        // Listed and fetched again, it stays there.
+        store.saveStubs(acct, listOf(stub("m2", "t1", 1)))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m2", "t1", 2000, listOf("SPAM", "UNREAD")))))
+        assertEquals(listOf("m2"), inIt(junk))
+
+        // No junk: in its conversation again, the other thread gone.
+        store.setLabels(acct, mapOf(Ids.message(acct, "m2") to setOf("INBOX")))
+        assertEquals(listOf("m1", "m2"), inIt(good))
+        assertNull(store.thread(junk))
+        assertTrue(store.threads(acct, Place.JUNK, 10, null).isEmpty())
+
+        // All of it junk: one conversation in Junk. One of it back out: the rest apart.
+        store.setLabels(acct, mapOf(Ids.message(acct, "m1") to setOf("SPAM"), Ids.message(acct, "m2") to setOf("SPAM")))
+        assertEquals(listOf(good), store.threads(acct, Place.JUNK, 10, null).map { it.id })
+        store.setLabels(acct, mapOf(Ids.message(acct, "m1") to setOf("INBOX")))
+        assertEquals(listOf("m1") to listOf("m2"), inIt(good) to inIt(junk))
+        // The good mail in the Trash: the junk isn't there with it.
+        store.setLabels(acct, mapOf(Ids.message(acct, "m1") to setOf("TRASH")))
+        assertEquals("trash" to "spam", store.thread(good)!!.mailbox to store.thread(junk)!!.mailbox)
+        // The good mail deleted from the account: what is left is the whole of it.
+        store.deleteMessages(listOf(Ids.message(acct, "m1")))
+        assertEquals(listOf("m2"), inIt(good))
+        assertNull(store.thread(junk))
+    }
+
+    @Test
+    fun `junk fetched before the rest of its thread, listed again, and moved in and out of Spam stays out of the conversation (#856)`() {
+        val good = Ids.thread(acct, "t1")
+        val junk = Splits.junk(good)
+        val m2 = Ids.message(acct, "m2")
+        fun inIt(thread: String) = store.messagesOf(listOf(thread)).map { it.providerId }
+        store.saveStubs(acct, listOf(stub("m1", "t1", 1), stub("m2", "t1", 0)))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m2", "t1", 2000, listOf("SPAM")))))
+        // All that is known of the thread: one in Junk.
+        assertEquals("spam", store.thread(good)!!.mailbox)
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX")))))
+        assertEquals(listOf("m1") to listOf("m2"), inIt(good) to inIt(junk))
+        // Everything listed again, as a full resync does: each stays, and is known to be still there.
+        store.saveStubs(acct, listOf(stub("m1", "t1", 1), stub("m2", "t1", 0)))
+        assertEquals(listOf("m1") to listOf("m2"), inIt(good) to inIt(junk))
+        // One more of the thread listed and not fetched: the junk apart still, and back from Spam still goes home.
+        store.saveStubs(acct, listOf(stub("m3", "t1", 2)))
+        store.setLabels(acct, mapOf(m2 to setOf("INBOX")))
+        assertEquals(listOf("m1", "m2"), inIt(good))
+        assertNull(store.thread(junk))
+        store.setLabels(acct, mapOf(m2 to setOf("SPAM", "UNREAD", "STARRED")))
+        assertEquals(listOf("m1") to listOf("m2"), inIt(good) to inIt(junk))
+        // In the Trash too, as the junk of a conversation moved there is: it lends the conversation nothing.
+        for (labels in listOf(setOf("SPAM", "TRASH", "UNREAD", "STARRED"), setOf("TRASH", "UNREAD", "STARRED"))) {
+            store.setLabels(acct, mapOf(m2 to labels))
+            assertNull(store.thread(junk))
+            val t = store.thread(good)!!
+            assertEquals(listOf<Any?>("inbox", 1L, 1000L, Ids.message(acct, "m1"), false, false), listOf(t.mailbox, t.messageCount, t.lastAt, t.latestMessageId, t.unread == true, t.flagged == true))
+        }
+    }
+
+    @Test
+    fun `junk of a conversation in the Trash stays out of it, whatever comes and goes, until it leaves the Trash (#856)`() {
+        val good = Ids.thread(acct, "t1")
+        val (junk, binned) = Splits.junk(good) to Splits.binned(good)
+        val m2 = Ids.message(acct, "m2")
+        fun inIt(thread: String) = store.messagesOf(listOf(thread)).map { it.providerId }
+        fun listed(place: Place) = store.threads(acct, place, 10, null).map { it.id }
+        fun label(vararg labels: String) = store.setLabels(acct, mapOf(m2 to labels.toSet()))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX"))), Mapping.parse(acct, gm("m2", "t1", 2000, listOf("SPAM")))))
+        label("TRASH")
+        assertEquals(listOf(binned), listed(Place.TRASH))
+        // Listed and fetched again.
+        store.saveStubs(acct, listOf(stub("m2", "t1", 1)))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m2", "t1", 2000, listOf("TRASH")))))
+        assertEquals(listOf("m1") to listOf("m2"), inIt(good) to inIt(binned))
+        // The good mail junk too, then deleted for good; and more of the thread after that.
+        store.setLabels(acct, mapOf(Ids.message(acct, "m1") to setOf("SPAM")))
+        assertEquals(listOf(good) to listOf(binned), listed(Place.JUNK) to listed(Place.TRASH))
+        store.deleteMessages(listOf(Ids.message(acct, "m1")))
+        assertEquals(emptyList<String>() to listOf(binned), listed(Place.JUNK) to listed(Place.TRASH))
+        assertNull(store.thread(good))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m3", "t1", 3000, listOf("INBOX")))))
+        assertEquals(listOf("m3") to listOf("m2"), inIt(good) to inIt(binned))
+        // Out of the Trash, as another app may put it: archived, it is no junk; in Spam, it is again.
+        label()
+        assertEquals(listOf("m2", "m3"), inIt(good))
+        assertNull(store.thread(binned))
+        label("SPAM")
+        label("TRASH")
+        label("SPAM")
+        assertEquals(listOf("m3") to listOf("m2"), inIt(good) to inIt(junk))
+        assertNull(store.thread(binned))
+        // Deleted for good.
+        label("TRASH")
+        store.deleteMessages(listOf(m2))
+        assertEquals(listOf("m3"), inIt(good))
+        assertEquals(setOf(good), store.withParts(setOf(good)).getValue(good))
+    }
+
+    @Test
+    fun `a message first seen in both Spam and the Trash is apart from its conversation, but not from other junk (#856)`() {
+        val both = listOf("SPAM", "TRASH", "UNREAD")
+        store.saveFetched(acct, listOf(
+            Mapping.parse(acct, gm("m1", "t1", 1000, listOf("TRASH"))), Mapping.parse(acct, gm("m2", "t1", 2000, both)),
+            Mapping.parse(acct, gm("m3", "t2", 3000, both)),
+        ))
+        val (t1, t2) = Ids.thread(acct, "t1") to Ids.thread(acct, "t2")
+        assertEquals(setOf(t1, Splits.binned(t1), t2), store.threads(acct, Place.TRASH, 10, null).map { it.id }.toSet())
+        assertEquals("m1", store.messagesOf(listOf(t1)).single().providerId)
+        // Good mail for one that was on its own.
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m4", "t2", 4000, listOf("INBOX")))))
+        assertEquals(listOf("m4") to listOf("m3"), store.messagesOf(listOf(t2)).map { it.providerId } to store.messagesOf(listOf(Splits.binned(t2))).map { it.providerId })
+    }
+
+    @Test
+    fun `junk an older Mail put in the Trash, or worked out again there, is known as junk at a start (#856)`() {
+        store.saveFetched(acct, listOf("t1", "t2").flatMap { t -> listOf(Mapping.parse(acct, gm("$t-good", t, 1000, listOf("INBOX"))), Mapping.parse(acct, gm("$t-junk", t, 2000, listOf("SPAM")))) })
+        val (t1, t2) = Ids.thread(acct, "t1") to Ids.thread(acct, "t2")
+        store.setLabels(acct, mapOf(Ids.message(acct, "t2-junk") to setOf("TRASH")))
+        // As it would: each part summarised as a split's, and the first one's message binned in the junk part.
+        store.execForTest("MATCH (m:Message {id: \$id}) SET m.labelIds = ['TRASH']", mapOf("id" to Ids.message(acct, "t1-junk")))
+        store.execForTest("MATCH (m:Message {id: \$id})-[e:LABELLED]->() DELETE e", mapOf("id" to Ids.message(acct, "t1-junk")))
+        for ((part, split) in listOf(Splits.junk(t1) to "junk", Splits.binned(t2) to "junk-binned")) {
+            store.execForTest("MATCH (t:Thread {id: \$id}) SET t.mailbox = 'trash', t.split = \$s", mapOf("id" to part, "s" to "$acct:m:$split"))
+        }
+        assertEquals(2, store.keepJunkApart())
+        assertEquals(setOf(Splits.binned(t1), Splits.binned(t2)), store.threads(acct, Place.TRASH, 10, null).map { it.id }.toSet())
+        assertNull(store.thread(Splits.junk(t1)))
+        assertNull(store.thread(Splits.binned(t2))!!.split)
+        assertEquals(0, store.keepJunkApart())
+    }
+
+    @Test
+    fun `junk an older Mail left in a conversation is put apart at a start (#856)`() {
+        store.saveFetched(acct, listOf(
+            Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX"))), Mapping.parse(acct, gm("m2", "t1", 2000, listOf("SPAM"))),
+            Mapping.parse(acct, gm("m3", "t2", 3000, listOf("SPAM"))), Mapping.parse(acct, gm("m4", "t3", 4000, listOf("INBOX"))),
+        ))
+        val good = Ids.thread(acct, "t1")
+        store.asBeforeJunkApart(Ids.message(acct, "m2"), good)
+        assertEquals(listOf(Ids.thread(acct, "t2")), store.threads(acct, Place.JUNK, 10, null).map { it.id })
+        assertEquals(1, store.keepJunkApart())
+        assertEquals(setOf(Splits.junk(good), Ids.thread(acct, "t2")), store.threads(acct, Place.JUNK, 10, null).map { it.id }.toSet())
+        assertEquals(0, store.keepJunkApart())
+    }
+
+    @Test
+    fun `what an older Mail took out of Spam in a junk part goes back to its conversation at a start (#856)`() {
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX"))), Mapping.parse(acct, gm("m2", "t1", 2000, listOf("SPAM")))))
+        val good = Ids.thread(acct, "t1")
+        val junk = Splits.junk(good)
+        // As it would: the message's labels, and the part summarised as a split's.
+        store.execForTest("MATCH (m:Message {id: \$id}) SET m.labelIds = ['INBOX']", mapOf("id" to Ids.message(acct, "m2")))
+        store.execForTest("MATCH (m:Message {id: \$id})-[e:LABELLED]->() DELETE e", mapOf("id" to Ids.message(acct, "m2")))
+        store.execForTest("MATCH (t:Thread {id: \$id}) SET t.mailbox = 'inbox', t.split = \$s", mapOf("id" to junk, "s" to "$acct:m:junk"))
+        assertEquals(1, store.keepJunkApart())
+        assertEquals(listOf("m1", "m2"), store.messagesOf(listOf(good)).map { it.providerId })
+        assertNull(store.thread(junk))
+        assertEquals(0, store.keepJunkApart())
+    }
+
+    @Test
+    fun `junk put apart as a body is stored is told of, though the caller tells only of its thread (#856)`() {
+        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX"))), Mapping.parse(acct, gm("m2", "t1", 2000, listOf("SPAM")))))
+        val good = Ids.thread(acct, "t1")
+        val m1 = Ids.message(acct, "m1")
+        store.asBeforeJunkApart(Ids.message(acct, "m2"), good)
+        val told = mutableListOf<Pair<Changes.Kind, Set<String>>>()
+        store.changes.listen { k, ids -> told += k to ids }.use {
+            store.saveContent(listOf(MailStore.Content(m1, good, BodyNode(m1, good, acct, 1000, "Hello", "Ada", "Hi", true), emptyList())), tell = false)
+        }
+        assertEquals(listOf(Changes.Kind.MAIL to setOf(Splits.junk(good))), told.toList())
+    }
+
+    @Test
     fun `relabelling moves a thread, and paging goes back in time`() {
         store.saveFetched(acct, (1..5).map { Mapping.parse(acct, gm("m$it", "t$it", it * 1000L, listOf("INBOX", "CATEGORY_PERSONAL"))) })
         assertEquals(listOf("t5", "t4", "t3"), store.threads(acct, Place.INBOX, 3, null).map { it.providerId })

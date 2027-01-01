@@ -260,6 +260,13 @@ fun main(args: Array<String>) {
                     store.applyQuietRules().takeIf { it > 0 }?.let { say("Sorted $it conversations again by the rules over Quiet") }
                 }.onFailure { say("Sorting by the rules over Quiet stopped: ${it.javaClass.simpleName}") }
             }
+            // Junk in a conversation that isn't in Junk (#856), which a Mail from before that leaves there, shown nowhere.
+            val junkApart = Thread.ofPlatform().daemon().name("junk-apart").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.keepJunkApart().takeIf { it > 0 }?.let { say("Listed the junk of $it conversations in Junk") }
+                }.onFailure { say("Listing the junk of conversations stopped: ${it.javaClass.simpleName}") }
+            }
             // Each place's listings, for a store from before them (#359): made once, in the background; till then each list page reads every thread of its place.
             // Once made, checked at each start against the threads, which a Mail from before them may have changed.
             val listings = Thread.ofPlatform().daemon().name("listings").priority(Thread.MIN_PRIORITY).start {
@@ -312,7 +319,7 @@ fun main(args: Array<String>) {
             }
             // Once per store, what an earlier Mail's sign-outs left there (#826): once the start's own work above is done,
             // so it doesn't hold them up.
-            val startWork = listOf(snippetRepair, quietRulesKept, listings, peopleFirst, peopleKept, readsKept, timeSpans, eraseLeft, summarySweep)
+            val startWork = listOf(snippetRepair, quietRulesKept, junkApart, listings, peopleFirst, peopleKept, readsKept, timeSpans, eraseLeft, summarySweep)
             Thread.ofPlatform().daemon().name("erase-leftovers").priority(Thread.MIN_PRIORITY).start {
                 runCatching { startWork.forEach(Thread::join); accounts.eraseLeftovers() }
             }

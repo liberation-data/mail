@@ -90,6 +90,115 @@ class SplitConversationTest {
     }
 
     @Test
+    fun `junk of two splits shares one row, and each goes back to its own side once it is no junk (#856)`() {
+        branch()
+        save(home, "e", "g1", 5 * day, "Re: Plans for Friday", listOf("a", "d"))
+        store.splitOff(Ids.message(home, "b"))
+        store.splitOff(Ids.message(home, "d"))
+        val g1 = Ids.thread(home, "g1")
+        val (b, d) = listOf("b", "d").map { Splits.part(g1, Ids.message(home, it)) }
+        val junk = Splits.junk(g1)
+        fun label(label: String, vararg ids: String) = store.setLabels(home, ids.associate { Ids.message(home, it) to setOf(label) })
+        fun places() = listOf("a", "b", "c", "d", "e").map { threadOf(home, it) }
+        label("SPAM", "c", "e")
+        assertEquals(listOf(g1, b, junk, d, junk), places())
+        // One side with nothing else left: its junk is the whole of it, the other's stays apart.
+        label("SPAM", "b")
+        assertEquals(listOf(g1, b, b, d, junk), places())
+        assertEquals("spam", store.thread(b)!!.mailbox)
+        label("INBOX", "b")
+        assertEquals(listOf(g1, b, junk, d, junk), places())
+        // Undone while its junk is apart, which then goes back where the rest of that side went.
+        store.rejoin(Ids.message(home, "b"))
+        assertEquals(listOf(g1, g1, junk, d, junk), places())
+        label("INBOX", "c", "e")
+        assertEquals(listOf(g1, g1, g1, d, d), places())
+        assertNull(store.thread(junk))
+        assertEquals(conv(home, "d"), conv(home, "e"))
+        assertNotEquals(conv(home, "a"), conv(home, "d"))
+    }
+
+    @Test
+    fun `a message of a split's side in both Spam and the Trash is apart while that side holds good mail, whatever the other holds (#856)`() {
+        branch()
+        store.splitOff(Ids.message(home, "b"))
+        val g1 = Ids.thread(home, "g1")
+        val part = Splits.part(g1, Ids.message(home, "b"))
+        fun label(id: String, vararg labels: String) = store.setLabels(home, mapOf(Ids.message(home, id) to labels.toSet()))
+        fun places() = listOf("a", "b", "c", "d").map { threadOf(home, it) }
+        // All of the side so: on its own already, though the other side is good.
+        store.setLabels(home, listOf("b", "c").associate { Ids.message(home, it) to setOf("SPAM", "TRASH") })
+        assertEquals(listOf(g1, part, part, g1), places())
+        // One of it in Spam alone: in Junk, not hidden with the one in the Trash.
+        label("c", "SPAM")
+        assertEquals(listOf(g1, part, Splits.junk(g1), g1), places())
+        assertEquals("trash" to "spam", store.thread(part)!!.mailbox to store.thread(Splits.junk(g1))!!.mailbox)
+        // Good mail on that side.
+        label("c", "INBOX")
+        assertEquals(listOf(g1, Splits.binned(g1), part, g1), places())
+        label("b", "INBOX")
+        assertEquals(listOf(g1, part, part, g1), places())
+        assertNull(store.thread(Splits.binned(g1)))
+    }
+
+    @Test
+    fun `a split made in the junk of a conversation never brings the rest of it into that conversation (#856)`() {
+        branch()
+        store.setLabels(home, mapOf(Ids.message(home, "b") to setOf("SPAM"), Ids.message(home, "c") to setOf("SPAM")))
+        val g1 = Ids.thread(home, "g1")
+        val junk = Splits.junk(g1)
+        val part = Splits.part(g1, Ids.message(home, "c"))
+        assertEquals(setOf(Ids.message(home, "a"), Ids.message(home, "b")), store.conversationStarts(store.threadsById(listOf(g1, junk))))
+        assertIs<MailStore.SplitResult.Refused>(store.splitOff(Ids.message(home, "b")))
+        val told = assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(home, "c"))).threads
+        assertTrue(told.containsAll(listOf(junk, part)))
+        assertEquals(listOf(junk, part), listOf("b", "c").map { threadOf(home, it) })
+        assertEquals(2L, store.thread(g1)!!.messageCount)
+        assertEquals(3, listOf("a", "b", "c").map { conv(home, it) }.toSet().size)
+        // No junk: the one goes back, the other stays where the person moved it.
+        store.setLabels(home, mapOf(Ids.message(home, "b") to setOf("INBOX"), Ids.message(home, "c") to setOf("INBOX")))
+        assertEquals(listOf(g1, part), listOf("b", "c").map { threadOf(home, it) })
+        // Junk again, and the split undone: with the junk, not the conversation.
+        store.setLabels(home, mapOf(Ids.message(home, "c") to setOf("SPAM")))
+        assertEquals(part, threadOf(home, "c"))
+        store.rejoin(Ids.message(home, "c"))
+        assertEquals(junk, threadOf(home, "c"))
+    }
+
+    @Test
+    fun `junk of a split's side, in the Trash, goes back to that side from there, or where the split's Undo put it (#856)`() {
+        branch()
+        store.splitOff(Ids.message(home, "b"))
+        val g1 = Ids.thread(home, "g1")
+        val part = Splits.part(g1, Ids.message(home, "b"))
+        fun label(id: String, label: String) = store.setLabels(home, mapOf(Ids.message(home, id) to setOf(label)))
+        fun binned(vararg ids: String) = ids.forEach { label(it, "SPAM"); label(it, "TRASH") }
+        binned("c", "d")
+        assertEquals(listOf(g1, part, Splits.binned(g1), Splits.binned(g1)), listOf("a", "b", "c", "d").map { threadOf(home, it) })
+        label("c", "INBOX")
+        label("d", "INBOX")
+        assertEquals(listOf(g1, part, part, g1), listOf("a", "b", "c", "d").map { threadOf(home, it) })
+        // The split undone meanwhile: still no part of the conversation, until it is out of the Trash.
+        binned("c")
+        store.rejoin(Ids.message(home, "b"))
+        assertEquals(listOf(g1, g1, Splits.binned(g1), g1), listOf("a", "b", "c", "d").map { threadOf(home, it) })
+        label("c", "INBOX")
+        assertEquals(listOf(g1, g1, g1, g1), listOf("a", "b", "c", "d").map { threadOf(home, it) })
+    }
+
+    @Test
+    fun `a split message that is junk and deleted leaves no thread behind, its answers back in the conversation (#856)`() {
+        branch()
+        store.splitOff(Ids.message(home, "b"))
+        store.setLabels(home, mapOf(Ids.message(home, "b") to setOf("SPAM")))
+        val g1 = Ids.thread(home, "g1")
+        assertEquals(Splits.junk(g1), threadOf(home, "b"))
+        store.deleteMessages(listOf(Ids.message(home, "b")))
+        assertEquals(setOf(g1), listOf("a", "c", "d").map { threadOf(home, it) }.toSet())
+        assertEquals(setOf(g1), store.withParts(setOf(g1)).getValue(g1))
+    }
+
+    @Test
     fun `a message joined only by its subject is split on its own`() {
         save(work, "p", "inbox.1.1", 1 * day)
         save(work, "q", "inbox.1.2", 2 * day, "Re: Plans for Friday")
@@ -292,6 +401,25 @@ class SplitConversationTest {
         store.saveFetched(home, listOf(undated.copy(node = undated.node.copy(at = null))))
         assertIs<MailStore.SplitResult.Refused>(store.splitOff(Ids.message(home, "a")))
         assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(home, "u")))
+    }
+
+    @Test
+    fun `a reply to a split-off message that is junk now, or to junk answering it, still follows the split (#856)`() {
+        branch()
+        store.splitOff(Ids.message(home, "b"))
+        val part = conv(home, "b")
+        // c, an answer to b, is junk: each side and the junk is a thread.
+        store.setLabels(home, mapOf(Ids.message(home, "c") to setOf("SPAM")))
+        val junk = Splits.junk(Ids.thread(home, "g1"))
+        assertEquals(junk, threadOf(home, "c"))
+        // In a thread of its own at Gmail.
+        save(home, "e", "g2", 5 * day, "Re: Plans for Friday", listOf("a", "b", "c"))
+        assertEquals(part, conv(home, "e"))
+        assertNotEquals(conv(home, "a"), conv(home, "e"))
+        // The split's own message in the junk part (an older Mail had it with the rest).
+        store.asBeforeJunkApart(Ids.message(home, "b"), junk)
+        save(home, "f", "g3", 6 * day, "Re: Plans for Friday", listOf("a", "b"))
+        assertEquals(Splits.part(Ids.thread(home, "g3"), Ids.message(home, "b")), threadOf(home, "f"))
     }
 
     @Test

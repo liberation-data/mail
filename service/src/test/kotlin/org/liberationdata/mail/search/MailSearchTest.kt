@@ -305,25 +305,31 @@ class MailSearchTest {
         mail("in", "in", 1_000, ada, "heron", "a.pdf" to "application/pdf", labels = listOf("INBOX", "UNREAD"))
         mail("binned", "binned", 2_000, ada, "heron", "b.pdf" to "application/pdf", labels = listOf("TRASH", "UNREAD"))
         mail("both", "both", 2_500, ada, "heron", "b.pdf" to "application/pdf", labels = listOf("TRASH", "SPAM", "UNREAD"))
-        mail("part1", "part", 2_600, ada, "heron", labels = listOf("SPAM", "UNREAD"))
+        // Junk of a conversation that isn't there: on its own (#856).
+        mail("part1", "part", 2_600, ada, "heron", "p.pdf" to "application/pdf", labels = listOf("SPAM", "UNREAD"))
         mail("part2", "part", 500, ada, "other", labels = listOf("INBOX"))
         for (i in 1..3) mail("spam$i", "spam$i", 3_000L + i, ada, "heron", "c$i.pdf" to "application/pdf", labels = listOf("SPAM", "UNREAD"))
-        val spam = listOf("spam3", "spam2", "spam1")
+        val spam = listOf("spam3", "spam2", "spam1", "part:s:junk")
         val junk = Narrow(junk = true)
-        fun of(words: String, narrow: Narrow, files: Boolean = false) = search.find(setOf(acct), words, narrow, 50, files, newest = true).map { it.thread.id.substringAfterLast(':') }.filter { it in setOf("in", "binned", "both", "part") + spam }
+        fun of(words: String, narrow: Narrow, files: Boolean = false) = search.find(setOf(acct), words, narrow, 50, files, newest = true).map { it.thread.id.substringAfter(":t:") }.filter { it in setOf("in", "binned", "both", "part") + spam }
         for (files in listOf(false, true)) for (narrow in listOf(junk, junk.copy(unread = true), junk.copy(from = setOf(ada)))) {
             assertEquals(spam, of("heron", narrow, files), "$narrow $files")
-            assertEquals(3, search.count(setOf(acct), "heron", narrow, 50, files), "$narrow $files")
+            assertEquals(4, search.count(setOf(acct), "heron", narrow, 50, files), "$narrow $files")
         }
         for (narrow in listOf(junk.copy(unread = true), junk.copy(since = 900), junk.copy(kind = HasFile.PDF))) assertEquals(spam, of("", narrow), "$narrow")
         assertEquals(emptyList<String>(), of("", junk))
         // The files of everyone else's mail, better matches or not, don't use up what is looked at.
         for (i in 1..6) mail("more$i", "more$i", 9_000L + i, ada, "heron", "heron$i.pdf" to "application/pdf", labels = listOf("INBOX"))
-        assertEquals(spam.toSet(), search.find(setOf(acct), "heron", junk, 3, files = true).map { it.thread.id.substringAfterLast(':') }.toSet())
+        assertEquals(spam.toSet(), search.find(setOf(acct), "heron", junk, 4, files = true).map { it.thread.id.substringAfter(":t:") }.toSet())
         // Nor do they where more than are looked through match better: every match in Junk is found, narrowed or not.
         val few = MailSearch(store, index, candidates = 2, batch = 2, lookUp = 1)
         for (files in listOf(false, true)) for (narrow in listOf(junk, junk.copy(unread = true), junk.copy(from = setOf(ada)), junk.copy(since = 900))) {
-            assertEquals(spam.toSet(), found("heron", narrow, by = few, files = files).toSet(), "$narrow $files")
+            assertEquals(spam.toSet(), few.find(setOf(acct), "heron", narrow, 50, files).map { it.thread.id.substringAfter(":t:") }.toSet(), "$narrow $files")
+        }
+        // Binned, it is found with the Trash only, and not as its conversation.
+        store.setLabels(acct, mapOf(Ids.message(acct, "part1") to setOf("TRASH", "UNREAD")))
+        for ((narrow, found) in listOf(Narrow(trash = true) to setOf("part:s:junk-binned"), Narrow() to emptySet(), junk to emptySet())) {
+            assertEquals(found, search.find(setOf(acct), "heron", narrow, 50, newest = true).map { it.thread.id.substringAfter(":t:") }.filter { it.startsWith("part") }.toSet(), "$narrow")
         }
     }
 
