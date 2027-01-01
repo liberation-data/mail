@@ -486,6 +486,8 @@ data class AccountView(
     val sendsAs: List<String> = emptyList(),
     /** Added from GNOME's Online Accounts: signed-out then means removed, or its mail switched off, in GNOME's Settings. */
     val gnome: Boolean = false,
+    /** When a sign-in to it last completed: as the service started, when that was before; null while it is signed out (#844). */
+    val signedInAt: RunTime? = null,
 )
 
 /**
@@ -766,6 +768,13 @@ class Accounts(
 
     /** The accounts with a newer sign-in kept than their work has, as it couldn't be read back ([startKept]): started again though at work. */
     private val outdated = HashSet<String>()
+
+    private val clock = RunClock()
+    /** When a sign-in to each account last completed in this run ([AccountView.signedInAt]), until it is signed out of. */
+    private val signedInAt = ConcurrentHashMap<String, RunTime>()
+
+    /** Before the accounts are listed ([all]): a sign-in to one not among them is later than this. */
+    fun now(): RunTime = clock.now()
 
     init {
         // The window's mail names its sender's photo: told whose are new, as the address books are read (#828).
@@ -1238,7 +1247,7 @@ class Accounts(
             val asked = peek(it, inGnome)
             val signIn = asked.getOrNull()
             val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null)
+            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null, signedInAt = if (state == "signed-out") null else signedInAt[it.id] ?: clock.start)
         }
         if (views.none { it.state == "signed-out" }) return views
         // Looked at after the keyring, in this order: one not leaving now either was never signed out of, or its sign-out
@@ -1442,8 +1451,10 @@ class Accounts(
         return all().first { it.id == entry.id }
     }
 
-    /** The work of [entry], whose sign-in was just kept. */
+    /** The work of [entry], whose sign-in was just kept. The window is told, as it may have given up waiting for it, or be a new one (#844). */
     private fun startKept(entry: AccountEntry) = try {
+        signedInAt[entry.id] = clock.next()
+        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(entry.id))
         // Until its work has it ([replaceWork]).
         outdated += entry.id
         start(entry)
@@ -1843,9 +1854,9 @@ class Accounts(
      * Always true for an IMAP account, which has none to withdraw. False for a Microsoft account: Microsoft has no way
      * for an app like Mail to withdraw one sign-in of its own, so its refresh token is only forgotten here (it lapses
      * after 90 days unused), and the person removes Mail's access in their account if they want it gone there too. [left]: the name of its keyring entry, when that may still be
-     * there (locked, say): Mail removes it once it can ([removeLeft]).
+     * there (locked, say): Mail removes it once it can ([removeLeft]). [at]: when; a sign-in to it after is later (#844).
      */
-    data class SignedOut(val revoked: Boolean, val left: String? = null)
+    data class SignedOut(val revoked: Boolean, val left: String? = null, val at: RunTime? = null)
 
     /** The drafts signing out would delete for good ([draftsNotCopied]): how many, and how many of them another device may have sent (#179). */
     data class DraftsLeft(val notCopied: Int, val maybeSent: Int)
@@ -1894,11 +1905,11 @@ class Accounts(
         val entry = list.all().firstOrNull { it.id == id } ?: return null
         if (entry.gnome == null) keyring.ask()
         val provider = entry.provider
-        val (email, token, latch, gmail, left) = forgetAccount(id) ?: return null
+        val (email, token, latch, gmail, left, at) = forgetAccount(id) ?: return null
         sweepFiles()
         // An IMAP account's password is only forgotten: there is no access at the provider to withdraw, so nothing failed.
         // A Microsoft account's refresh token is only forgotten too, but its access stays at Microsoft until removed there.
-        if (!gmail) return SignedOut(revoked = provider != "microsoft", left)
+        if (!gmail) return SignedOut(revoked = provider != "microsoft", left, at)
         // Outside the lock: Google may take seconds to answer, and other accounts' changes needn't wait for it.
         val revoked = try {
             revoke != null && token != null && revoke.invoke(token)
@@ -1909,11 +1920,11 @@ class Accounts(
             }
         }
         if (revoke != null) log(if (revoked) "Withdrew Mail's access to $email at Google" else "Couldn't withdraw Mail's access to $email at Google")
-        return SignedOut(revoked, left)
+        return SignedOut(revoked, left, at)
     }
 
     /** What [forgetAccount] took away: the address, its sign-in, and the latch a sign-in to it waits on (see [withdrawing]); [left], as [SignedOut]'s. */
-    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?, val gmail: Boolean, val left: String?)
+    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?, val gmail: Boolean, val left: String?, val at: RunTime)
 
     /** [entry]'s sign-in removed from the keyring; when that still has it, or doesn't say, it is written down in [LEFT_IN_KEYRING]. Gives the entry's name then. */
     private fun removeSignIn(entry: AccountEntry): String? {
@@ -2022,7 +2033,9 @@ class Accounts(
         // Marked last, still in the lock: a sign-out that failed above leaves no mark for signOut to clear, and so no
         // sign-in to the address waiting on it.
         val latch = if (revoke != null && token != null) CountDownLatch(1).also { withdrawing[entry.email] = it } else null
-        return Forgotten(entry.email, token, latch, entry.provider == "gmail", left)
+        // In the lock, and off the list: a sign-in after is later, and no list asked for before says so of this one.
+        signedInAt.remove(id)
+        return Forgotten(entry.email, token, latch, entry.provider == "gmail", left, clock.next())
     }
 
     internal companion object {

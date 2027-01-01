@@ -112,7 +112,7 @@ class ImapAccountsTest {
     @Test
     fun `signing in checks the password, keeps it in the keyring only, and syncs the account`() {
         val view = accounts.addImap(request(), password)
-        assertEquals(AccountView(acct, email, null, "signed-in", "imap", "other"), view.copy(server = null))
+        assertEquals(AccountView(acct, email, null, "signed-in", "imap", "other"), view.copy(server = null, signedInAt = null))
         assertEquals("127.0.0.1", view.server?.imapHost)
         assertEquals(password, secrets.get("imap:$email"))
         // Never under the address alone, where a Gmail sign-in is kept.

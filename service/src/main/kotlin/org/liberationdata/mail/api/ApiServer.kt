@@ -786,11 +786,14 @@ class ApiServer(
 
     /**
      * GET /api/accounts: each account, whether Mail can sign in from the app (to Google: canSignIn; to Microsoft:
-     * canSignInMicrosoft), and the latest sign-in's progress.
+     * canSignInMicrosoft), and the latest sign-in's progress. `now` is when they were listed ([RunTime]), and each one's
+     * `signedInAt` when it was last signed in to.
      */
     private fun accountsJson(): Map<String, Any?> {
+        // First: one signed in to as they are listed is later than this, or among them.
+        val now = accounts?.now()
         val list = accounts?.all() ?: shown().map { AccountView(it, Ids.emailOf(it), null, "signed-in") }
-        return mapOf("accounts" to list, "keyring" to (accounts?.keyringState ?: KeyringState.OPEN).json, "left" to accounts?.leftSignIns().orEmpty(), "canSignIn" to (accounts?.canSignIn == true), "canSignInMicrosoft" to (accounts?.canSignInMicrosoft == true), "signIn" to accounts?.signInState)
+        return mapOf("accounts" to list, "now" to now, "keyring" to (accounts?.keyringState ?: KeyringState.OPEN).json, "left" to accounts?.leftSignIns().orEmpty(), "canSignIn" to (accounts?.canSignIn == true), "canSignInMicrosoft" to (accounts?.canSignInMicrosoft == true), "signIn" to accounts?.signInState)
     }
 
     /**
@@ -820,8 +823,8 @@ class ApiServer(
      *                                   JSON {unsaved: [draft id]}: its drafts Compose couldn't save, too large to keep (#445), counted too
      *   POST /api/accounts/<id>/copies  before signing out: makes the copies in its Sent still to be made, seconds at most, and
      *                                   gives {notInSent, sending}, how many messages that went still have none there (#571), and how many are still being sent (#574)
-     *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone; `left` names the keyring
-     *                                   entry that may still be there, which is removed once it can be
+     *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone; `at` says when ([RunTime], #844);
+     *                                   `left` names the keyring entry that may still be there, which is removed once it can be
      */
     private fun accountWrite(ex: HttpExchange) {
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change accounts."))
@@ -891,7 +894,7 @@ class ApiServer(
             ex.requestMethod == "POST" && rest.endsWith("/copies") ->
                 accounts.copiesNotInSent(rest.removeSuffix("/copies"))?.let { send(ex, 200, it) } ?: send(ex, 404, mapOf("error" to "no such account"))
             ex.requestMethod == "DELETE" && '/' !in rest ->
-                accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked) + (it.left?.let { left -> mapOf("left" to left) }.orEmpty())) } ?: send(ex, 404, mapOf("error" to "no such account"))
+                accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked, "at" to it.at) + (it.left?.let { left -> mapOf("left" to left) }.orEmpty())) } ?: send(ex, 404, mapOf("error" to "no such account"))
             else -> send(ex, 404, mapOf("error" to "not found"))
         }
     }
