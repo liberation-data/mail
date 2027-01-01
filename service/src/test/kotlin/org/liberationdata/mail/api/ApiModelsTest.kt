@@ -103,7 +103,7 @@ class ApiModelsTest {
         // A GET, which any web page can make, looks again but never starts Fornax4j.
         assertEquals(listOf(false to Start.NEVER, true to Start.NEVER), checks)
         // Only what the app shows: no token, no URL.
-        assertEquals(setOf("state", "version", "roles", "checked", "startedByMail", "stuck", "needs", "installed", "restart", "launcher"), checked.fieldNames().asSequence().toSet())
+        assertEquals(setOf("state", "version", "roles", "checked", "startedByMail", "stuck", "needs", "installed", "restart", "launcher", "app"), checked.fieldNames().asSequence().toSet())
     }
 
     @Test

@@ -148,6 +148,7 @@ class FornaxModels(
             version = (f as? Found.Running)?.server?.version ?: (f as? Found.NotRunning)?.version,
             stuck = (f as? Found.NotRunning)?.stuck?.json,
             launcher = (f as? Found.NotRunning)?.launcher,
+            app = (f as? Found.NotRunning)?.app,
             needs = (f as? Found.NotRunning)?.takeIf { it.stuck == Stuck.TOO_OLD }?.let { ServerDiscovery.STARTS_FROM },
             startedByMail = (f as? Found.Running)?.startedByMail == true,
             installed = installed,
