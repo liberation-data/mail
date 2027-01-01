@@ -64,13 +64,12 @@ describe('what Chromium keeps of an account signed out of (#819)', () => {
     expect(existsSync(note)).toBe(false)
   })
 
-  it('tells of those asked for in this run until the page says they are done, or a sign-in to them completes (#844)', async () => {
+  it('tells of those asked for in this run until the page says they are done (#844)', async () => {
     const note = join(tmp(), 'signing-out')
     writeFileSync(note, '["imap:old@example.org"]')
     const clearer = createClearer({ note, session: chromium })
     expect(clearer.unanswered()).toEqual([])
-    for (const a of ['gmail:ada@example.org', 'imap:Bo@Example.net', 'imap:kai@example.org']) clearer.noted(a)
-    clearer.signedIn(['imap:bo@example.net', 'bo@example.net'])
+    for (const a of ['gmail:ada@example.org', 'imap:kai@example.org']) clearer.noted(a)
     await clearer.clear('gmail:ada@example.org')
     expect(clearer.unanswered()).toEqual(['imap:kai@example.org'])
   })

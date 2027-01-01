@@ -100,8 +100,11 @@ describe('signing out drops what the page keeps of the account', () => {
     await waitFor(() => expect(keys()).toEqual(['mail.draftCopy:d-00000000000000b1', 'mail.draftCopy:d-00000000000000b2', 'mail.outbox:send-0000000000b1']))
   })
 
-  it('a page loaded while it is on its way out keeps its copies until that is done, as it may fail (#844)', async () => {
-    vi.stubGlobal('mailNative', { signingOut: () => [`gmail:${ADA}`] })
+  it.each([
+    ['asked for by the page before', () => [`gmail:${ADA}`]],
+    ['not known to the app', () => []],
+  ])('a page loaded while it is on its way out keeps its copies until that is done, as it may fail (#844): %s', async (_, signingOut) => {
+    vi.stubGlobal('mailNative', { signingOut })
     accounts = [BOB]
     leaving = [`gmail:${ADA}`]
     saves = () => Response.json({ error: 'away' }, { status: 503 })

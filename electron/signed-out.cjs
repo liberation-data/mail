@@ -45,10 +45,6 @@ function createClearer({ note, session, logError = () => {} }) {
    * page is to know, as the account goes once the service lists it no more (#844, src/accounts.ts `unanswered`).
    */
   const unanswered = new Set();
-  /** A sign-in to one of [accounts] (lowercased) completed: whatever came of its sign-out, it isn't signed out of now. */
-  function signedIn(accounts) {
-    for (const id of [...unanswered]) if (accounts.includes(id.toLowerCase())) unanswered.delete(id);
-  }
   /** A sign-out of [account] is asked for. Signing out goes on whether or not this can be written. */
   function noted(account) {
     unanswered.add(account);
@@ -80,7 +76,7 @@ function createClearer({ note, session, logError = () => {} }) {
    * say): one signed in failed to be, or was signed in to again since, and an editor may have its files open.
    */
   const signedOut = accounts => cutOff.filter(id => !Array.isArray(accounts) || !accounts.some(a => a?.id === id && a.state !== 'signed-out'));
-  return { noted, clear, signedOut, clearLeft, signedIn, unanswered: () => [...unanswered] };
+  return { noted, clear, signedOut, clearLeft, unanswered: () => [...unanswered] };
 }
 
 module.exports = { createClearer, signsOut };

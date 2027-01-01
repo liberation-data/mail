@@ -908,11 +908,7 @@ ipcMain.on('mail:clear-page-storage', event => {
 // A sign-in the page saw complete (Google's, Microsoft's, IMAP's, GNOME's): the account's id and address, whose copies
 // are kept again. With a time, an account the service lists as signed in to then: kept again only when that is later
 // than its sign-out (#844), as the list may have been asked for before it (src/accounts.ts signedInTo, heardOf).
-ipcMain.on('mail:signed-in', (event, addresses, at) => {
-  if (!fromPage(event)) return;
-  pageCopies.signedIn(addresses, at ?? null);
-  if (!at && Array.isArray(addresses)) clearer.signedIn(addresses);
-});
+ipcMain.on('mail:signed-in', (event, addresses, at) => fromPage(event) && pageCopies.signedIn(addresses, at ?? null));
 // The accounts asked to be signed out of that no page said were, for a page loaded since (signed-out.cjs).
 ipcMain.on('mail:signing-out', event => {
   event.returnValue = fromPage(event) ? clearer.unanswered() : [];

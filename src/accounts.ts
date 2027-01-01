@@ -182,11 +182,12 @@ const signedOutOf = new Map<string, RunTime | null>()
 /**
  * Those whose sign-out gave no answer, or failed, by id lowercased, each as the service has it: signed out of once it lists
  * them no more, and they aren't on their way out, which may fail yet ([refreshAccounts]). With those an earlier page asked
- * for, as it may have loaded again before the answer: the desktop app remembers them.
+ * for, as it may have loaded again before the answer: the desktop app remembers them. A sign-in since leaves it here, as it
+ * may be one from before, heard of late; a list from before the latest heard of says nothing ([signedInHeard]).
  */
 const unanswered = new Map<string, string>((native()?.signingOut?.() ?? []).map(id => [id.toLowerCase(), id]))
-/** The time the desktop app was last told each account was signed in to at ([heardOf]). */
-const toldAt = new Map<string, string>()
+/** The latest sign-in to each account this page heard of, and told the desktop app. */
+const signedInHeard = new Map<string, RunTime>()
 
 /**
  * What the accounts listed in [now] say of sign-ins and sign-outs this page didn't see finish. The app is told of each
@@ -197,9 +198,9 @@ function heardOf(now: AccountsJson): void {
     if (!at) continue
     const id = as.toLowerCase()
     if (later(at, signedOutOf.get(id))) signedOutOf.delete(id)
-    const time = `${at.started} ${at.run} ${at.n}`
-    if (toldAt.get(id) === time) continue
-    toldAt.set(id, time)
+    const heard = signedInHeard.get(id)
+    if (heard?.run === at.run && heard.n === at.n) continue
+    signedInHeard.set(id, at)
     native()?.signedIn?.([id, email.toLowerCase()], at)
   }
 }
@@ -215,7 +216,9 @@ function signedInTo(a: Pick<AccountJson, 'id' | 'email' | 'signedInAt'>): void {
   // Signed out of again since: the answer that says so came late (#844).
   if (later(signedOutOf.get(id), a.signedInAt)) return
   signedOutOf.delete(id)
-  unanswered.delete(id)
+  // Without a time, there is none to tell a list from before it by.
+  if (!a.signedInAt) unanswered.delete(id)
+  else if (!later(signedInHeard.get(id), a.signedInAt)) signedInHeard.set(id, a.signedInAt)
   native()?.signedIn?.([id, a.email.toLowerCase()])
 }
 const signOutListeners = new Set<(out: SignedOut) => void>()
@@ -236,9 +239,11 @@ export interface SignedOut {
 export const isCopyOf = (out: SignedOut, address: string | null | undefined, id: string | null = null): boolean =>
   id ? id.toLowerCase() === out.id : out.wholeAddress && address?.toLowerCase() === out.address
 
-/** Whether an account other than those signed out of here is listed at [address] (lowercased). */
+/** Whether an account other than those signed out of here is listed at [address] (lowercased), or on its way out, as that may fail yet. */
 const listedAt = (address: string, but: string | null = null): boolean =>
-  (known?.accounts ?? []).some(a => a.email.toLowerCase() === address && a.id.toLowerCase() !== but && !signedOutOf.has(a.id.toLowerCase()))
+  [...(known?.accounts ?? []), ...(known?.leaving ?? []).map(id => ({ id, email: addressIn(id) }))].some(a => a.email.toLowerCase() === address && a.id.toLowerCase() !== but && !signedOutOf.has(a.id.toLowerCase()))
+/** The address in an account's id (`imap:ada@example.org`). */
+const addressIn = (id: string): string => id.slice(id.indexOf(':') + 1)
 
 /**
  * Whether what names the account [id] (null: only [address]) is of an account signed out of since the page started, and
@@ -349,7 +354,9 @@ export async function refreshAccounts(fetcher: typeof fetch = fetch): Promise<Ac
       // Before anyone hears of the accounts: what they keep then is kept.
       heardOf(next)
       set(next)
-      for (const id of [...unanswered.values()]) if (!next.accounts.some(a => a.id === id) && !next.leaving?.includes(id)) dropKept(id, next.now ?? null)
+      for (const [key, id] of [...unanswered]) {
+        if (!next.accounts.some(a => a.id === id) && !next.leaving?.includes(id) && !later(signedInHeard.get(key), next.now)) dropKept(id, next.now ?? null)
+      }
     }
     return known
   } catch {
@@ -364,7 +371,9 @@ export async function refreshAccounts(fetcher: typeof fetch = fetch): Promise<Ac
  */
 export async function addressesKept(): Promise<readonly string[] | null> {
   const now = await refreshAccounts()
-  return now && [...now.accounts.map(a => a.email), ...(now.leaving ?? []).map(id => id.slice(id.indexOf(':') + 1))]
+  // Also one the desktop app didn't name as the page loaded: else its copies would stay until the next start.
+  for (const id of now?.leaving ?? []) unanswered.set(id.toLowerCase(), id)
+  return now && [...now.accounts.map(a => a.email), ...(now.leaving ?? []).map(addressIn)]
 }
 
 export function useAccounts(): AccountsJson | null {
@@ -644,7 +653,7 @@ export const copiesLost = (left: CopiesLeft | null): string => {
 function dropKept(id: string, at: RunTime | null): void {
   unanswered.delete(id.toLowerCase())
   // A sign-in since, heard of already, is to be told again after this.
-  toldAt.delete(id.toLowerCase())
+  signedInHeard.delete(id.toLowerCase())
   forgetWhereLeft(id)
   forgetFold(id)
   // What the page keeps of it in its own storage goes now, and none is kept again ([isSignedOutOf]): by its id, and by

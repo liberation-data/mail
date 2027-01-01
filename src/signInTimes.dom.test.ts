@@ -197,6 +197,25 @@ describe('a sign-in the page didn’t see finish', () => {
     answered(Response.json({ revoked: true, at: at(2) }))
   })
 
+  it('signed out of beside another of its address on its way out, leaves that one’s copies until it is out too, as it may fail', async () => {
+    const IMAP = 'imap:ada@example.org'
+    underWay = [ID]
+    listed = [{ id: IMAP, signedInAt: at(1) }]
+    leaving = [ID]
+    const { signOut, refreshAccounts, isSignedOutOf } = await page()
+    await signOut(IMAP)
+    // A draft names only the address, so it may be the other's.
+    expect([isSignedOutOf(ADA, IMAP), isSignedOutOf(ADA), refused()]).toEqual([true, false, false])
+    leaving = []
+    listed = [{ id: ID, signedInAt: at(1) }]
+    await refreshAccounts()
+    expect([isSignedOutOf(ADA), refused()]).toEqual([false, false])
+    listed = []
+    now = at(4)
+    await refreshAccounts()
+    expect([isSignedOutOf(ADA), refused()]).toEqual([true, true])
+  })
+
   it('a sign-in’s answer from before the sign-out, come after it, doesn’t lift it', async () => {
     const { signOut, signIn: start, isSignedOutOf, whenSignedOut } = await page()
     signIn = { state: 'signed-in', email: ADA }
@@ -221,6 +240,19 @@ describe('a sign-in the page didn’t see finish', () => {
     expect([isSignedOutOf(ADA, ID), refused()]).toEqual([true, true])
     on()
     await Promise.all([out, started])
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([true, true])
+  })
+
+  it('a sign-out with no answer counts though a sign-in from before it is heard of after', async () => {
+    const { signOut, addGnomeAccount, refreshAccounts, isSignedOutOf } = await page()
+    const fetched = fetch
+    signOutAnswers = () => Promise.reject(new Error('gone'))
+    const down: typeof fetch = async (url, init) => (url === '/api/accounts' ? new Response(null, { status: 503 }) : fetched(url, init))
+    await signOut(ID, down)
+    await addGnomeAccount('g-1', async (url, init) => (init?.method === 'POST' ? Response.json({ id: ID, email: ADA, signedInAt: at(1) }) : down(url, init)))
+    listed = []
+    now = at(2)
+    await refreshAccounts()
     expect([isSignedOutOf(ADA, ID), refused()]).toEqual([true, true])
   })
 
