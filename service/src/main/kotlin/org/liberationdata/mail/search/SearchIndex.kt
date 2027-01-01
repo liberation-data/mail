@@ -1,5 +1,6 @@
 package org.liberationdata.mail.search
 
+import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.Checkpoints
 import org.liberationdata.mail.store.MailStore
@@ -149,6 +150,15 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         } finally {
             conn.autoCommit = true
         }
+    }
+
+    /**
+     * The accounts whose messages' words or files are here, by their messages' ids ([Ids.accountOf]): for those an earlier
+     * Mail left ([org.liberationdata.mail.accounts.Accounts.eraseLeftovers]). One of an id of no account isn't named.
+     */
+    @Synchronized
+    fun accounts(): Set<String> = listOf("doc", "fdoc").flatMapTo(HashSet()) { docs ->
+        conn.createStatement().use { st -> st.executeQuery("SELECT DISTINCT mid FROM $docs").use { rs -> generateSequence { if (rs.next()) rs.getString(1) else null }.mapNotNull(Ids::accountOf).toSet() } }
     }
 
     /**
