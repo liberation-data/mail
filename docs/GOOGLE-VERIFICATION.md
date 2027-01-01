@@ -124,9 +124,10 @@ Paste into the verification form's "What does your app do?":
 > and to show who wrote to them. If the user turns it on (Settings › On-device AI, off by default), a language model
 > on their own computer summarises long conversations: those from the last 90 days ahead of time, while Fornax4j is
 > running, and older ones when the user opens them; nothing is sent to a cloud model. Mail permanently deletes only
-> the user's drafts: when they send or delete them in Mail, or when a draft can't stay in that Gmail account because
-> they chose another account to send it from or added files larger than Gmail takes (the draft is then still in Mail).
-> (One begun in Gmail too, once the user has changed it or sent it in Mail.) Other mail goes to the Trash at most. It never changes Gmail settings.
+> the user's drafts: when they send, delete or empty them in Mail, or when a draft can't stay in that Gmail account
+> because they chose another account to send it from or added files larger than Gmail takes (the draft is then still
+> in Mail). (One begun in Gmail too, once the user has changed it or sent it in Mail.) Other mail goes to the Trash at
+> most. It never changes Gmail settings.
 >
 > Source code: https://github.com/liberation-data/mail (Apache 2.0).
 
@@ -233,7 +234,7 @@ The full reasoning for `gmail.modify` (the box takes the console text at the end
 questions.
 
 **Note, 2027-01-01.** The console text above is as it was submitted. Its last sentence, corrected: "Mail permanently
-deletes only the user's drafts: when they send or delete them in Mail, or when a draft can't stay in that Gmail
+deletes only the user's drafts: when they send, delete or empty them in Mail, or when a draft can't stay in that Gmail
 account because they chose another account to send it from or added files larger than Gmail takes (the draft is then
 still in Mail)." That includes a draft begun in Gmail that the user has changed or sent in Mail, which isn't a copy of
 Mail's own (Drafts, above).
