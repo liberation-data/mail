@@ -21,8 +21,8 @@ export function tellComposeWindows(desk: Pick<Desk, 'getState' | 'subscribe'>, t
 }
 
 /**
- * The answer to the desktop app's flush: the ids of the drafts the service didn't take, kept in the page's storage (but
- * those too large to save, which the app asks about instead), and how many of the drafts open in Compose it has.
+ * The answer to the desktop app's flush: the ids of the drafts the service didn't take, kept by the app in `page-copies/`
+ * (but those too large to save, which the app asks about instead), and how many of the drafts open in Compose it has.
  */
 export function flushAnswer(items: readonly Pick<Draft, 'id' | 'open'>[], unsaved: readonly string[], tooLarge: (id: string) => boolean): { unsaved: string[]; saved: number } {
   const notSaved = new Set(unsaved)

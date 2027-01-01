@@ -276,7 +276,7 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     expect(sent.at(-1)).toEqual(['mail:signed-out', ['ada@example.org']])
   })
 
-  it('a draft the app refused is held as the app has it: its copy before, or none', async () => {
+  it('a draft the app refused is held as the app has it, its copy before or none', async () => {
     const answers = []
     const { native } = load({ answers: { 'mail:page-copies': () => [] }, invokes: { 'mail:page-copy-put': () => new Promise(done => answers.push(done)) } })
     native.pageCopies.put('draft', 'd-1', null, '{"rev":1}')
