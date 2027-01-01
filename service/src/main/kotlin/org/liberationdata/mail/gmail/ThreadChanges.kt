@@ -35,8 +35,8 @@ data class ThreadChange(
     }
 }
 
-/** A change Gmail wouldn't make: its message says why, in words. */
-class ChangeFailedException(message: String) : RuntimeException(message)
+/** A change Gmail wouldn't make: its message says why, in words. [gone]: as the conversation or message was moved or deleted since (#859). */
+class ChangeFailedException(message: String, val gone: Boolean = false) : RuntimeException(message)
 
 /** Makes [ThreadChange]s at an account's provider; a refusal is a [ChangeFailedException] saying why, in words. */
 interface ThreadChanger {
@@ -68,7 +68,7 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
      */
     override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
         if (change.isEmpty) return
-        val thread = store.thread(threadId) ?: throw ChangeFailedException("That conversation is gone.")
+        val thread = store.thread(threadId) ?: throw ChangeFailedException("That conversation is gone.", gone = true)
         val messages = store.messagesOf(listOf(threadId)).sortedWith(compareBy({ it.at ?: 0 }, { it.id }))
         val live = messages.filter { m -> m.labelIds.orEmpty().none { it == Gmail.TRASH || it == Gmail.SPAM } }
         // Not a draft where there is mail: a draft's labels go with it when it is sent or discarded.
@@ -164,12 +164,12 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         if (did.isEmpty()) return
         val stored = store.messages(did.map { it.message }.distinct())
         // All of one Gmail thread, though it may have been split here since.
-        val thread = stored.firstNotNullOfOrNull { store.thread(it.threadId) } ?: throw ChangeFailedException(GONE)
+        val thread = stored.firstNotNullOfOrNull { store.thread(it.threadId) } ?: throw ChangeFailedException(GONE, gone = true)
         making(thread.providerId, thread.account, stored, deadline) {
             val now = gmail.threadLabels(thread.providerId, deadline, waited).orEmpty()
             // One deleted since (a draft saved again is another message) has nothing to put back.
             val there = did.filter { it.providerId in now }
-            if (there.isEmpty()) throw ChangeFailedException(GONE)
+            if (there.isEmpty()) throw ChangeFailedException(GONE, gone = true)
             // Moved again since, by another app or a later step: it stays there.
             val stay = there.groupBy { it.providerId }.filter { (id, its) -> placeOf(now.getValue(id)) != its.last().to }
             // The last done first.
@@ -200,7 +200,7 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         } catch (e: GmailException) {
             // The sign-in withdrawn: the caller says so, as a send does.
             if (e.status == 401) throw e
-            throw ChangeFailedException(if (e.status == 404) GONE else "Gmail didn't make the change (HTTP ${e.status}).")
+            throw if (e.status == 404) ChangeFailedException(GONE, gone = true) else ChangeFailedException("Gmail didn't make the change (HTTP ${e.status}).")
         } catch (e: SendTooSlowException) {
             throw ChangeFailedException(TOO_SLOW)
         } finally {

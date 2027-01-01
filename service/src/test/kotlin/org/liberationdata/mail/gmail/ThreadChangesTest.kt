@@ -776,7 +776,7 @@ class ThreadChangesTest {
         changes().undo(did)
         assertTrue("INBOX" in gmail.getValue("gm1"))
         gmail.remove("gm1")
-        assertEquals("That conversation is gone from Gmail.", assertFailsWith<ChangeFailedException> { changes().undo(did) }.message)
+        assertEquals("That conversation is gone from Gmail.", assertFailsWith<ChangeFailedException> { changes().undo(did) }.also { assertTrue(it.gone) }.message)
     }
 
     @Test

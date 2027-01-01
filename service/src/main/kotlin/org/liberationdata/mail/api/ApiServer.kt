@@ -235,7 +235,8 @@ import java.util.concurrent.TimeUnit
  *                                       waits: true on one not made for want of the keyring, for the window to ask again.
  *                                       `step`: the window's id for it, for its Undo: {threads, undo: <step>} takes back
  *                                       what that step did in each thread, and only that ([Steps]); `forgotten`: true
- *                                       on one it isn't known of any more (Mail restarted since)
+ *                                       on one it isn't known of any more (Mail restarted since); `gone`: true on a
+ *                                       conversation or message moved or deleted since (#859)
  *   GET /api/drafts                     the messages being written, kept in the store (#42): {drafts: [DraftJson]},
  *                                       the most recently changed first
  *   PUT /api/drafts/<id>                JSON DraftJson: keeps it, in place of what was kept under the id, if its `rev`
@@ -1192,12 +1193,14 @@ class ApiServer(
         val failed = ids.mapNotNull { id ->
             if (System.nanoTime() >= deadline) return@mapNotNull mapOf("id" to id, "error" to ThreadChanges.TOO_SLOW)
             // Undo goes by the messages the step changed: theirs may be in another thread by now, as junk put back is (#856).
-            val thread = (store.thread(id) ?: undo?.let { steps.of(it, id) }?.let { did ->
+            val thread = (store.thread(id) ?: undo?.let {
+                // Not gone, as far as Mail can tell: it no longer knows which messages to look for (#859).
+                val did = steps.of(it, id) ?: return@mapNotNull mapOf("id" to id, "error" to Steps.FORGOTTEN, "forgotten" to true)
                 // Taken back already (the answer was lost), or it changed nothing: nothing more to do.
                 if (did.isEmpty()) return@mapNotNull null
                 store.messages(did.map { it.message }).firstNotNullOfOrNull { store.thread(it.threadId) }
             })
-                ?.takeIf { it.account in shown } ?: return@mapNotNull mapOf("id" to id, "error" to "That conversation is gone.")
+                ?.takeIf { it.account in shown } ?: return@mapNotNull mapOf("id" to id, "error" to "That conversation is gone.", "gone" to true)
             val changes = changesOf(thread.account)
                 ?: return@mapNotNull keyringSays()?.let { mapOf("id" to id, "error" to it, "waits" to true) } ?: mapOf("id" to id, "error" to "Mail isn't signed in to ${Ids.emailOf(thread.account)}.")
             try {
@@ -1213,7 +1216,7 @@ class ApiServer(
                 // Left where it was moved since, the rest taken back: the window says only that (#353).
                 val left = undo != null && e.message == Steps.MOVED_SINCE
                 if (left) steps.undone(undo, id)
-                mapOf("id" to id, "error" to e.message) + if (left) mapOf("left" to true) else emptyMap()
+                mapOf("id" to id, "error" to e.message) + (if (left) mapOf("left" to true) else emptyMap()) + if (e.gone) mapOf("gone" to true) else emptyMap()
             } catch (e: Exception) {
                 // Never a token or a body: the class only, and that in the log.
                 log("A change to ${Ids.emailOf(thread.account)} failed (${e.javaClass.simpleName})")

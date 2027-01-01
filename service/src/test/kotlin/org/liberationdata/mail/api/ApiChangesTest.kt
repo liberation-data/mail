@@ -272,12 +272,14 @@ class ApiChangesTest {
         fun junkOf(acct: String) = Splits.junk(Ids.thread(acct, "t1"))
         for (acct in listOf(ada, eve)) store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("j1", "t1", listOf("SPAM"), "win", 2000, 100, "text/plain", mapOf("from" to "Win <win@example.net>", "subject" to "Hi")))))
         val undone = Collections.synchronizedList(mutableListOf<String>())
+        var offline = false
         val changer = object : ThreadChanger {
             override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
                 did(Did(message, "j1", setOf("INBOX"), setOf("SPAM")))
                 store.setLabels(ada, mapOf(message to setOf("INBOX")))
             }
             override fun undo(did: List<Did>, deadline: Long?) {
+                if (offline) throw java.net.ConnectException()
                 undone += did.map { it.message }
             }
         }
@@ -293,12 +295,19 @@ class ApiChangesTest {
             shown = emptySet()
             assertEquals("Mail isn't signed in to ada@example.org.", ((change("""{"threads":["$junk"],"undo":"s1"}""", at = at).second["failed"] as List<*>).single() as Map<*, *>)["error"])
             shown = setOf(ada)
+            // Offline: said so, not that it is gone (#859), and still to be undone.
+            offline = true
+            assertEquals(listOf(mapOf("id" to junk, "error" to "Mail couldn't reach Gmail. Try again in a moment.")), change("""{"threads":["$junk"],"undo":"s1"}""", at = at).second["failed"])
+            offline = false
             // Asked twice (the answer was lost): nothing more to do, and not said to have failed.
             repeat(2) { assertEquals(emptyList<Any>(), change("""{"threads":["$junk"],"undo":"s1"}""", at = at).second["failed"]) }
             assertEquals(listOf(message), undone.toList())
-            // A step Mail doesn't know, of a thread gone; and an account not shown.
-            for ((id, step) in listOf(junk to "s2", junkOf(eve) to "s1")) {
-                assertEquals(listOf(mapOf("id" to id, "error" to "That conversation is gone.")), change("""{"threads":["$id"],"undo":"$step"}""", at = at).second["failed"])
+            // A step Mail doesn't know, of a thread that is no more: not said to be gone, as Mail can't tell (#859). An account not shown is.
+            for ((id, step, why) in listOf(
+                Triple(junk, "s2", mapOf("error" to Steps.FORGOTTEN, "forgotten" to true)),
+                Triple(junkOf(eve), "s1", mapOf("error" to "That conversation is gone.", "gone" to true)),
+            )) {
+                assertEquals(listOf(mapOf("id" to id) + why), change("""{"threads":["$id"],"undo":"$step"}""", at = at).second["failed"])
             }
         } finally {
             api.stop()
