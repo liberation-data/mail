@@ -10,9 +10,12 @@ import { Alert } from '@liberation-data/desk/react'
 /** The whole address of the link an event is on, in the window or a message's frame; null for none, or one within the page. */
 export function linkAt(target: EventTarget | null): string | null {
   // By what it can do, not its class: an element of a frame is of that frame's own.
-  const link = (target as Element | null)?.closest?.('a, area')
+  let link = (target as Element | null)?.closest?.('a, area')
   // A drawing's link (SVG) may have the older name for it.
-  const said = link?.getAttribute('href') ?? link?.getAttribute('xlink:href')
+  const address = () => link?.getAttribute('href') ?? link?.getAttribute('xlink:href')
+  // A named place (an <a> with no address) may be inside a link, in a table's cell: a click there opens the link.
+  while (link && address() == null) link = link.parentElement?.closest('a, area')
+  const said = address()
   if (!link || !said || said.trim().startsWith('#')) return null
   try {
     // Read as the browser will: spaces and line breaks inside it dropped, letters of other alphabets in a site's name spelt out.

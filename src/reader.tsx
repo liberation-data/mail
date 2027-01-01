@@ -11,14 +11,14 @@ import { askFirst, LinkAlert } from './junk'
 import { MessageInvite } from './inviteBanner'
 import { showWords } from './citedWords'
 import { edgeOf, heedGestures, keepPlace, settlePlace } from './readingPlace'
-import { passKeys, SANDBOX, setMailTextScale, srcdoc, whenParsed } from './mailHtml'
+import { JUNK_SANDBOX, passKeys, SANDBOX, setMailTextScale, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
 import { letFilesFall } from './sendFiles'
 import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
 import { modelDoes } from './models'
-import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, picturesOf, placeOf, SPLIT_LABEL, threadById, threadsShowing } from './store'
+import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, picturesOf, placeOf, rowThreads, SPLIT_LABEL, threadById, threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, useLatest, When } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
@@ -42,6 +42,7 @@ function MailHtml({ html, remote, leaving, onLink }: { readonly html: string; re
   const [asked, setImages] = useState(false)
   const images = !onLink && (always || asked)
   const link = useLatest(onLink)
+  const sandbox = onLink ? JUNK_SANDBOX : SANDBOX
   const [height, setHeight] = useState(80)
   const frame = useRef<HTMLIFrameElement>(null)
   const doc = useMemo(() => srcdoc(html, { origin: location.origin, images }), [html, images])
@@ -108,7 +109,7 @@ function MailHtml({ html, remote, leaving, onLink }: { readonly html: string; re
     attached.current = d
     if (frame.current) passKeys(d, frame.current)
     heedGestures(d, () => scrollerOf(frame.current))
-    // Asked as each is pressed: the message may have gone to Junk, or come out, since its page was made.
+    // In Junk, given to the window to ask about: the frame itself can open none.
     const press = (e: globalThis.MouseEvent) => link.current && askFirst(link.current)(e)
     d.addEventListener('click', press, true)
     d.addEventListener('auxclick', press, true)
@@ -126,7 +127,7 @@ function MailHtml({ html, remote, leaving, onLink }: { readonly html: string; re
   }
   // Fitted as soon as the page is parsed, not only at load, which waits for its pictures (whenParsed).
   // And again at a new text size, which makes its text taller.
-  useEffect(() => (frame.current ? whenParsed(frame.current, loaded) : undefined), [doc, scale])
+  useEffect(() => (frame.current ? whenParsed(frame.current, loaded) : undefined), [doc, scale, sandbox])
   return (
     <>
       {remote && !images && !onLink && (
@@ -137,12 +138,13 @@ function MailHtml({ html, remote, leaving, onLink }: { readonly html: string; re
         </div>
       )}
       <iframe
-        // A new frame for each page (Load images), so whenParsed never takes the one it shows for the next.
-        key={doc}
+        // A new frame for each page (Load images), so whenParsed never takes the one it shows for the next; and as the
+        // message goes to Junk or comes out, since a frame keeps the sandbox it was made with.
+        key={`${sandbox} ${doc}`}
         ref={frame}
         className="mail-html"
         title="Message"
-        sandbox={SANDBOX}
+        sandbox={sandbox}
         referrerPolicy="no-referrer"
         srcDoc={doc}
         // Light, as the message is drawn on white: a frame is told its owner's scheme, and the window's dark one made
@@ -504,8 +506,11 @@ export function Reader({
 
   if (!thread) return <ReaderEmpty waiting={waiting} />
 
-  // By message: a conversation may have some in Junk, in another account, and some not.
-  const junk = new Set(threadsShowing(thread).flatMap(id => { const t = threadById(id); return t?.mailbox === 'spam' ? t.messages.map(m => m.id) : [] }))
+  // By message: a conversation may have some in Junk, in another account, and some not. Read in Junk, one whose copy
+  // elsewhere is the one shown (joined, store.ts) is held back too: by its Message-ID, which the copies share.
+  const inJunk = [...threadsShowing(thread), ...rowThreads(thread)].map(id => threadById(id)).filter(t => t?.mailbox === 'spam').flatMap(t => t!.messages)
+  const junkIds = new Set(inJunk.flatMap(m => (m.messageId ? [m.id, m.messageId] : [m.id])))
+  const isJunk = (m: Message) => junkIds.has(m.id) || Boolean(m.messageId && junkIds.has(m.messageId))
   const people = [...new Set(thread.messages.flatMap(m => [m.from, ...m.to]))].filter(id => id !== ME)
   const toggle = (id: string) =>
     setOpen(prev => {
@@ -572,9 +577,9 @@ export function Reader({
                 {...(onSplit && messageMenu(thread, m.id, onSplit, onMoveBack).length ? { menu: () => messageMenu(thread, m.id, onSplit, onMoveBack) } : {})}
               />
               {isOpen && (
-                <div className="message-body" {...(junk.has(m.id) && { onClickCapture: askFirst(setPressed), onAuxClickCapture: askFirst(setPressed) })}>
+                <div className="message-body" {...(isJunk(m) && { onClickCapture: askFirst(setPressed), onAuxClickCapture: askFirst(setPressed) })}>
                   <Drawn failed="Mail can’t show the invitation in this message." of={[m]}><MessageInvite m={m} /></Drawn>
-                  <Drawn failed="Mail can’t show this message." of={[m]}><Body m={m} leaving={leaving} onLink={junk.has(m.id) ? setPressed : undefined} /></Drawn>
+                  <Drawn failed="Mail can’t show this message." of={[m]}><Body m={m} leaving={leaving} onLink={isJunk(m) ? setPressed : undefined} /></Drawn>
                   {m.attachments && m.attachments.length > 0 && (
                     <Drawn failed="Mail can’t show the files in this message." of={[m]}>
                       <div className="files">

@@ -19,7 +19,7 @@ export function LoadPictures() {
       checked={loadImages}
       onChange={setLoadImages}
       label="Load pictures from the web"
-      description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
+      description="In every message but those in Junk, without asking. Senders can tell when you open their mail, from their pictures being fetched."
     />
   )
 }

@@ -5,16 +5,17 @@ import { App, desk } from './app'
 import { THREADS } from './data'
 import type { Message, Thread } from './data'
 import { asksOf, linkAt } from './junk'
+import { JUNK_SANDBOX, SANDBOX } from './mailHtml'
 import { setLoadImages } from './readingPrefs'
 import { filesIn } from './others'
-import { allThreads, diff, replaceThreads, threadById, undo } from './store'
+import { allThreads, diff, replaceThreads, threadById, toInboxLabel, undo } from './store'
 
 /** Junk (#850): each account's junk as a mailbox, the way in and out of it, and what is held back while reading it. */
 
 const LINK = 'https://parcels.example/track?id=7'
 const message = (id: string, more: Partial<Message> = {}): Message => ({ id: `${id}:1`, from: 'tess', to: ['me'], at: '2026-12-14T02:00:00.000Z', body: `About the ${id} picnic: ${LINK}`, ...more })
 const thread = (id: string, more: Partial<Thread> = {}): Thread => ({ id, subject: `Subject ${id}`, mailbox: 'inbox', unread: false, flagged: false, messages: [message(id)], ...more })
-const file = { id: 'f1', name: 'Parcel.pdf', kind: 'pdf' as const, size: '1 KB', tags: [] }
+const file = { id: 'f1', name: 'Parcel.pdf', kind: 'pdf' as const, size: '1 KB', tags: ['picnic'] }
 const HTML = `<p>Your parcel <a href="${LINK}">parcels.example</a> <a id="in" href="#top">Top</a></p><img data-remote-src="https://parcels.example/seen.png">`
 const MAIL = [
   thread('inbox'),
@@ -40,6 +41,17 @@ const messageMenu = () => {
   const title = screen.getByRole('menuitem', { name: 'Message' })
   fireEvent.click(title)
   const items = within(screen.getByRole('menu')).getAllByRole('menuitem').filter(i => i.getAttribute('aria-disabled') !== 'true').map(i => i.textContent ?? '')
+  fireEvent.click(title)
+  return items
+}
+const search = (label: string) => fireEvent.change(screen.getByLabelText(label), { target: { value: 'picnic' } })
+const found = () => [...new Set(rows().map(r => r.replace(/^top-/, '')))].sort()
+const frame = () => document.querySelector<HTMLIFrameElement>('iframe.mail-html')!
+/** Every item of the Message menu, off or not. */
+const messageMenuWords = () => {
+  const title = screen.getByRole('menuitem', { name: 'Message' })
+  fireEvent.click(title)
+  const items = within(screen.getByRole('menu')).getAllByRole('menuitem').map(i => i.textContent ?? '')
   fireEvent.click(title)
   return items
 }
@@ -177,13 +189,89 @@ describe('Junk (#850)', () => {
   })
 
   it('a search there finds what is there alone, and none made elsewhere does', () => {
-    const search = (label: string) => fireEvent.change(screen.getByLabelText(label), { target: { value: 'picnic' } })
     search('Search mail')
     expect(rows().length).toBeGreaterThan(0)
     expect(rows().filter(r => r.includes('junk'))).toEqual([])
     mailbox(/^Junk/)
     search('Search Junk')
-    expect([...new Set(rows().map(r => r.replace(/^top-/, '')))].sort()).toEqual(['junk', 'junkHtml'])
+    expect(found()).toEqual(['junk', 'junkHtml'])
+    // Its files too, in the search's Media.
+    fireEvent.click(screen.getByRole('radio', { name: 'Media' }))
+    expect(screen.getByRole('heading', { level: 2, name: /^Junk/ }).textContent).toContain('1 files')
+  })
+
+  it('a search typed over a smart mailbox opened from Junk is of all mail, not of Junk', async () => {
+    search('Search mail')
+    fireEvent.click(screen.getByRole('button', { name: 'Save as smart mailbox…' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Picnics' } })
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Save' })))
+    mailbox(/^Junk/)
+    mailbox(/^Picnics/)
+    expect(found()).toContain('inbox')
+    expect(found().filter(r => r.startsWith('junk'))).toEqual([])
+    search('Search mail')
+    expect(found()).toContain('inbox')
+    expect(found().filter(r => r.startsWith('junk'))).toEqual([])
+  })
+
+  it('a link in HTML mail is asked about too, and its frame can open none itself; out of Junk it can', () => {
+    const page = document.implementation.createHTMLDocument()
+    page.body.innerHTML = HTML
+    Object.defineProperty(page, 'URL', { value: 'about:srcdoc' })
+    Object.defineProperty(page, 'readyState', { value: 'complete' })
+    Object.defineProperty(page, 'images', { value: [] })
+    const none = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument')!
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentDocument', { configurable: true, get: () => page })
+    try {
+      mailbox(/^Junk/)
+      fireEvent.click(option('junkHtml'))
+      expect(frame().getAttribute('sandbox')).toBe(JUNK_SANDBOX)
+      for (const press of [new MouseEvent('click', { bubbles: true, cancelable: true }), new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })]) {
+        act(() => void page.querySelector('a')!.dispatchEvent(press))
+        expect(press.defaultPrevented).toBe(true)
+        expect(alert()!.textContent).toContain(LINK)
+        fireEvent.click(within(alert()!).getByRole('button', { name: 'Cancel' }))
+      }
+      mailbox(/^Inbox/)
+      fireEvent.click(option('html'))
+      expect(frame().getAttribute('sandbox')).toBe(SANDBOX)
+    } finally {
+      Object.defineProperty(HTMLIFrameElement.prototype, 'contentDocument', none)
+    }
+  })
+
+  it('read in Junk, a message whose copy in another account is in the Inbox is held back all the same', () => {
+    const copy = { html: HTML, remoteImages: true, messageId: '<copy@parcels.example>' }
+    act(() => replaceThreads([
+      ...MAIL,
+      thread('junkCopy', { mailbox: 'spam', account: 'b@example.net', conversation: 'copies', messages: [message('junkCopy', copy)] }),
+      thread('inboxCopy', { account: 'a@example.net', conversation: 'copies', messages: [message('inboxCopy', { ...copy, at: '2026-12-14T02:00:01.000Z' })] }),
+    ]))
+    mailbox(/^Junk/)
+    fireEvent.click(option('copies'))
+    expect(document.querySelector('[data-message]')!.getAttribute('data-message')).toBe('inboxCopy:1')
+    expect(frame().getAttribute('sandbox')).toBe(JUNK_SANDBOX)
+    expect(screen.queryByRole('button', { name: 'Load images' })).toBeNull()
+    // In the Inbox, where it is read as Inbox mail, it is as any other.
+    mailbox(/^Inbox/)
+    fireEvent.click(option('copies'))
+    expect(frame().getAttribute('sandbox')).toBe(SANDBOX)
+    expect(screen.getByRole('button', { name: 'Load images' })).toBeTruthy()
+  })
+
+  it('the menu bar says what the window in front would do, and the main one’s again once that is closed', async () => {
+    mailbox(/^Junk/)
+    fireEvent.click(option('junk'))
+    expect(has(messageMenuWords(), 'Not junk')).toBe(true)
+    let other = ''
+    await act(async () => {
+      other = desk.openInstance('mail', { route: 'search:picnic' })
+      desk.setRoute(other, 'search:picnic')
+    })
+    expect(has(messageMenuWords(), 'Move to Inbox')).toBe(true)
+    await act(async () => void desk.close(other))
+    act(() => desk.focus('mail'))
+    expect(has(messageMenuWords(), 'Not junk')).toBe(true)
   })
 })
 
@@ -196,15 +284,63 @@ describe('what a change to Junk sends, and where a link goes', () => {
     expect(diff(t('inbox'), t('sent'))).toEqual({})
   })
 
+  it('is Not junk only where all it moves is in Junk', () => {
+    replaceThreads(MAIL)
+    expect([['junk'], ['junk', 'junkHtml'], ['junk', 'archive'], ['trash'], []].map(toInboxLabel)).toEqual(['Not junk', 'Not junk', 'Move to Inbox', 'Move to Inbox', 'Move to Inbox'])
+    replaceThreads(THREADS)
+  })
+
   it('reads a link from what is in it, a map’s area and a drawing’s link, and none within the page', () => {
     const box = document.createElement('div')
     box.innerHTML = `<a id="a" href="${LINK}"><b id="b">x</b></a><map><area id="c" href="mailto:bo@example.net"></map><svg><a id="d" href="${LINK}"><text id="e">x</text></a></svg><a id="f" href="#top">x</a><p id="g">x</p>`
     const at = (id: string) => linkAt(box.querySelector(`#${id}`))
     expect(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(at)).toEqual([LINK, LINK, 'mailto:bo@example.net', LINK, LINK, null, null])
     expect(linkAt(null)).toBeNull()
+    // A named place inside a link, as in a table's cell: the browser opens the link round it.
+    const outer = document.createElement('a')
+    outer.href = LINK
+    const inner = document.createElement('a')
+    outer.appendChild(document.createElement('table')).appendChild(inner)
+    expect(linkAt(inner)).toBe(LINK)
     // As the browser reads it, not as it is written.
     box.innerHTML = '<a id="a" href=" ht\ntps://p\u0430rcels.example/">x</a><a id="b" href="javascript:x()">x</a><a id="c" href="https://[bad">x</a><a id="d">x</a>'
     expect(['a', 'b', 'c', 'd'].map(at)).toEqual(['https://xn--prcels-3nf.example/', null, null, null])
     expect([LINK, 'mailto:bo@example.net'].map(asksOf)).toEqual(['Open parcels.example?', 'Open this email link?'])
+  })
+})
+
+describe('Junk, with the service', () => {
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it('says Gmail’s rule only where Gmail’s mail is listed', async () => {
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    localStorage.setItem('mail.firstLook', 'seen 2')
+    const account = (email: string, provider: string) => ({ id: `${provider}:${email}`, email, name: null, provider, state: 'signed-in' })
+    vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const url = decodeURIComponent(input)
+      if (url === '/api/accounts') return Response.json({ accounts: [account('a@gmail.example', 'gmail'), account('b@example.net', 'imap')], canSignIn: true, signIn: null })
+      if (url.startsWith('/api/threads?')) return Response.json({ me: 'a@gmail.example', mine: ['a@gmail.example', 'b@example.net'], threads: [], next: null, total: 0, totals: {} })
+      return new Response('{}', { status: 404 })
+    }))
+    vi.resetModules()
+    const { loadFromService } = await import('./source')
+    const app = await import('./app')
+    render(<app.App />)
+    await act(async () => void (await loadFromService()))
+    const all = await waitFor(() => {
+      const found = within(sidebar()).getAllByRole('button', { name: /^Junk/ })
+      expect(found).toHaveLength(3)
+      return found
+    })
+    const said = all.map(b => {
+      fireEvent.click(b)
+      return document.querySelector('.list-head .quiet-banner')?.textContent?.split(' may ')[0]!.split(' deletes ')[0]
+    })
+    expect(said).toEqual(['Gmail', 'Gmail', 'Your mail provider'])
   })
 })

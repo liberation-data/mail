@@ -44,10 +44,10 @@ export interface Found {
   readonly at: string
 }
 
-/** Every file in these threads, with who sent it and when, newest first. */
+/** Every file in these threads, with who sent it and when, newest first: none in the Trash or Junk, unless it is one of [only], found by a search made there. */
 export const filesIn = (threads: readonly Thread[], only?: ReadonlySet<string>): Found[] =>
   threads
-    .filter(t => !binned(t))
+    .filter(t => only || !binned(t))
     .flatMap(t => t.messages.flatMap(m => (m.attachments ?? []).map(file => ({ file, thread: t, from: m.from, at: m.at }))))
     .filter(f => !only || only.has(f.file.id))
     .sort((a, b) => b.at.localeCompare(a.at))

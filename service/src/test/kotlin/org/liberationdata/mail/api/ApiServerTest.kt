@@ -197,7 +197,7 @@ class ApiServerTest {
         assertEquals(null, (light["content"] as Map<String, Any?>)["stored"])
         assertEquals(listOf("me@example.com"), (light["accounts"] as List<Map<String, Any?>>).map { it["account"] })
         assertEquals(null, (light["accounts"] as List<Map<String, Any?>>).single()["stored"])
-        assertEquals(400, get("/api/threads?place=spam").first)
+        assertEquals(400, get("/api/threads?place=nowhere").first)
         assertEquals(404, get("/api/threads/nope").first)
         assertEquals(404, get("/api/nothing").first)
         // A page on another site that resolves its name to this machine is not answered.

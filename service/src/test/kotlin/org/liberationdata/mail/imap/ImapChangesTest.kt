@@ -609,12 +609,15 @@ class ImapChangesTest {
     }
 
     @Test
-    fun `no Archive folder is said in words, and nothing is changed`() {
+    fun `no Archive or Junk folder is said in words, and nothing is changed`() {
         append("INBOX", message("Keep"))
         sync()
         val t = thread("Keep")
         val e = assertFailsWith<ChangeFailedException> { changes().apply(t.id, ThreadChange(mailbox = "archive", unread = false)) }
         assertEquals("Zoho Mail has no Archive folder, so Mail can't archive this. Make a folder named Archive in Zoho Mail (Mail finds it at its next sync), or move this to the Trash.", e.message)
+        // Nor a Junk one (#850).
+        val junk = assertFailsWith<ChangeFailedException> { changes().apply(t.id, ThreadChange(mailbox = "spam")) }
+        assertEquals("Zoho Mail has no Junk folder Mail can find, so Mail can't mark this as junk. Make a folder named Junk in Zoho Mail (Mail finds it at its next sync).", junk.message)
         assertEquals(setOf("Keep"), subjects("INBOX"))
         assertFalse(folder("INBOX").messages.single().isSet(Flags.Flag.SEEN), "the read was not made either")
         assertEquals("inbox", store.thread(t.id)!!.mailbox)

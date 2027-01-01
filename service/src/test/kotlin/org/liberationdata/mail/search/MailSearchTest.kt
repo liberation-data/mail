@@ -656,6 +656,7 @@ class MailSearchTest {
         )
         assertEquals(listOf("june", "2026 06"), Narrow.of(mapOf("since" to "2026-06-01T00:00:00Z", "until" to "2026-07-01T00:00:00Z", "names" to "june, 2026 06,?!,")).names)
         assertEquals(Narrow.NOTHING, Narrow.of(mapOf("q" to "kiwi", "from" to "")))
+        assertEquals(Narrow(junk = true), Narrow.of(mapOf("q" to "kiwi", "junk" to "1")))
         assertEquals(Narrow.MOST_SENDERS, Narrow.of(mapOf("from" to (1..130).joinToString(",") { "p$it@example.org" })).from.size)
         for ((name, value) in listOf("since" to "June", "until" to "", "unread" to "0", "flagged" to "true", "kind" to "document", "from" to "Ada", "names" to "june")) {
             assertFailsWith<IllegalArgumentException>("$name=$value") { Narrow.of(mapOf(name to value)) }

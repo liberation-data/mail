@@ -282,8 +282,10 @@ export function MailWindow({
   const fromPhotos = new Set(filters?.from?.ids.map(contactPhoto))
   const fromPhoto = fromPhotos.size === 1 ? [...fromPhotos][0] : undefined
   // Memoised: a new object each render would re-run the search, and the effect below, on every render.
-  // In Junk, a search is of Junk alone, and no other finds what is there (#850).
-  const ofJunk = view === 'spam'
+  // In Junk, a search is of Junk alone, and no other finds what is there (#850). Not in a smart mailbox or the Outbox,
+  // opened over it: `view` is still what is behind them.
+  const [inOutbox, setInOutbox] = useState(false)
+  const ofJunk = view === 'spam' && !smartOpen && !inOutbox
   const typedFilters: Filters | null = useMemo(
     () => typed && { ...typed, ...(scope === 'media' ? { has: typed.has ?? 'attachment' } : {}), ...(ofJunk ? { junk: true } : {}) },
     [typed, scope, ofJunk],
@@ -404,7 +406,6 @@ export function MailWindow({
   // Media shows files, newest first, with no Top hits.
   const topHits: readonly Thread[] = useMemo(() => (found && scope !== 'media' ? found.top.map(h => h.thread) : []), [found, scope])
 
-  const [inOutbox, setInOutbox] = useState(false)
   // Going to the Outbox or a smart mailbox leaves it too, though `view` stays.
   const unreadList = unreadOnly && !inOutbox && !smartOpen ? placeId(view, account) : null
   const [stays, shownInPlace] = useUnreadStays(unreadList)
