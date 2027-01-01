@@ -921,6 +921,17 @@ textarea {
   gap: var(--desk-space-2);
 }
 
+/* A link's whole address, in the question before it opens from Junk: broken anywhere, and scrolled where it is very long. */
+.junk-link {
+  display: block;
+  max-block-size: 8em;
+  margin-block-start: var(--desk-space-2);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-family: var(--desk-font-mono);
+  color: var(--desk-ink);
+}
+
 .reader-head,
 .summary,
 .messages,

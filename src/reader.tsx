@@ -7,6 +7,7 @@ import { calledIn, person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Drawn } from './drawn'
 import { Icon } from './icons'
+import { askFirst, LinkAlert } from './junk'
 import { MessageInvite } from './inviteBanner'
 import { showWords } from './citedWords'
 import { edgeOf, heedGestures, keepPlace, settlePlace } from './readingPlace'
@@ -17,8 +18,8 @@ import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
 import { modelDoes } from './models'
-import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, picturesOf, placeOf, SPLIT_LABEL, threadsShowing } from './store'
-import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, When } from './ui'
+import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, picturesOf, placeOf, SPLIT_LABEL, threadById, threadsShowing } from './store'
+import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, useLatest, When } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
 import type { CardActions } from './senderCard'
@@ -33,12 +34,14 @@ import { useCommand } from '@liberation-data/desk/react'
 
 /**
  * A message's HTML, in a frame that runs nothing and loads nothing from the web (see mailHtml.ts). Pictures from the
- * web wait for Load images, as Apple Mail's privacy default does. The frame grows to fit what it shows.
+ * web wait for Load images, as Apple Mail's privacy default does; in Junk they never load ([onLink], what its links are
+ * given to, is there for those alone: junk.tsx). The frame grows to fit what it shows.
  */
-function MailHtml({ html, remote, leaving }: { readonly html: string; readonly remote: boolean; readonly leaving: boolean }) {
+function MailHtml({ html, remote, leaving, onLink }: { readonly html: string; readonly remote: boolean; readonly leaving: boolean; readonly onLink?: ((href: string) => void) | undefined }) {
   const always = useLoadImages()
   const [asked, setImages] = useState(false)
-  const images = always || asked
+  const images = !onLink && (always || asked)
+  const link = useLatest(onLink)
   const [height, setHeight] = useState(80)
   const frame = useRef<HTMLIFrameElement>(null)
   const doc = useMemo(() => srcdoc(html, { origin: location.origin, images }), [html, images])
@@ -105,6 +108,10 @@ function MailHtml({ html, remote, leaving }: { readonly html: string; readonly r
     attached.current = d
     if (frame.current) passKeys(d, frame.current)
     heedGestures(d, () => scrollerOf(frame.current))
+    // Asked as each is pressed: the message may have gone to Junk, or come out, since its page was made.
+    const press = (e: globalThis.MouseEvent) => link.current && askFirst(link.current)(e)
+    d.addEventListener('click', press, true)
+    d.addEventListener('auxclick', press, true)
     // A frame keeps its drops to itself too.
     letFilesFall(d)
     // Pictures arrive after the frame loads; each one may make it taller.
@@ -122,7 +129,7 @@ function MailHtml({ html, remote, leaving }: { readonly html: string; readonly r
   useEffect(() => (frame.current ? whenParsed(frame.current, loaded) : undefined), [doc, scale])
   return (
     <>
-      {remote && !images && (
+      {remote && !images && !onLink && (
         <div className="remote-bar" role="note">
           <Icon name="photo" size={14} />
           <span>Pictures from the web are not loaded, so the sender can’t tell when you read this.</span>
@@ -156,8 +163,8 @@ function scrollerOf(el: HTMLElement | null): HTMLElement | null {
   return null
 }
 
-function Body({ m, leaving }: { readonly m: Message; readonly leaving: boolean }) {
-  if (m.html) return <MailHtml html={m.html} remote={Boolean(m.remoteImages)} leaving={leaving} />
+function Body({ m, leaving, onLink }: { readonly m: Message; readonly leaving: boolean; readonly onLink?: ((href: string) => void) | undefined }) {
+  if (m.html) return <MailHtml html={m.html} remote={Boolean(m.remoteImages)} leaving={leaving} onLink={onLink} />
   return (
     <div className={m.loaded === false ? 'message-text loading' : 'message-text'} aria-busy={m.loaded === false || undefined}>
       <PlainBody text={m.body} />
@@ -289,6 +296,23 @@ export const ReaderEmpty = ({ waiting }: { waiting: boolean }) => (
   </div>
 )
 
+/** [then], with the keyboard in the list, as after Archive: the bar pressed goes, or stays for the next conversation, which Return would move too. */
+const toList = (then: () => void) => (e: MouseEvent<HTMLElement>) => {
+  e.currentTarget.closest('[data-desk-window]')?.querySelector<HTMLElement>('.list-pane [role="listbox"]')?.focus()
+  then()
+}
+
+/** At the top of a conversation in Junk (#850): what Mail holds back there, and the way out. */
+const JunkBar = ({ onInbox }: { readonly onInbox: () => void }) => (
+  <div className="quiet-bar" role="group" aria-label="Junk">
+    <Icon name="junk" />
+    <p>In Junk: pictures from the web aren’t loaded, and links ask before they open.</p>
+    <div className="quiet-bar-actions">
+      <Button size="small" onClick={toList(onInbox)}>Not junk</Button>
+    </div>
+  </div>
+)
+
 /**
  * Why a conversation is in Quiet, in words, and the way out (#427): at the top of the reader, where it is opened on
  * purpose, rather than on every row of the list. Its buttons sit together at the end: Move to Inbox for this one, and
@@ -296,11 +320,6 @@ export const ReaderEmpty = ({ waiting }: { waiting: boolean }) => (
  */
 export function QuietBar({ quiet, onInbox, onAlways }: { readonly quiet: NonNullable<Thread['quiet']>; readonly onInbox: () => void; readonly onAlways?: () => void }) {
   const kind = quiet === 'newsletter' ? 'a newsletter' : 'a notification'
-  /** [then], with the keyboard in the list, as after Archive: this bar goes, or stays for the next conversation, which Return would move too. */
-  const toList = (then: () => void) => (e: MouseEvent<HTMLElement>) => {
-    e.currentTarget.closest('[data-desk-window]')?.querySelector<HTMLElement>('.list-pane [role="listbox"]')?.focus()
-    then()
-  }
   return (
     <div className="quiet-bar" role="group" aria-label="Quiet">
       <Icon name="quiet" />
@@ -320,7 +339,7 @@ export function Reader({
   draft,
   onSplit,
   onMoveBack,
-  onQuietToInbox,
+  onToInbox,
   onAlwaysInbox,
   actions,
   back,
@@ -342,8 +361,8 @@ export function Reader({
   readonly onSplit?: (id: string) => void
   /** Move back to the original conversation, for a message in a conversation split off another. */
   readonly onMoveBack?: (id: string) => void
-  /** Move to Inbox, for a conversation in Quiet: none, and the reader shows no Quiet bar. */
-  readonly onQuietToInbox?: (t: Thread) => void
+  /** Move to Inbox, for a conversation in Quiet or Junk: none, and the reader shows no bar for it. */
+  readonly onToInbox?: (t: Thread) => void
   /** Always keep in Inbox (#428): a rule for its sender; none where there is no one to make it about, or it is made. */
   readonly onAlwaysInbox?: (t: Thread) => void
   /** What a sender card's New message and Show mail from this sender do. */
@@ -457,6 +476,8 @@ export function Reader({
   // are shown, it is folded, or another conversation is. Each press is a new one, though its words are the same.
   const [cited, setCited] = useState<{ readonly thread: string; readonly message: string; readonly words: string } | null>(null)
   const [citedNote, setCitedNote] = useState('')
+  /** A link pressed in a message in Junk, asked about before it opens. */
+  const [pressed, setPressed] = useState<string | null>(null)
   const citedIn = cited && thread?.id === cited.thread && open.has(cited.message) ? cited : null
   useEffect(() => {
     if (!citedIn) return
@@ -483,6 +504,8 @@ export function Reader({
 
   if (!thread) return <ReaderEmpty waiting={waiting} />
 
+  // By message: a conversation may have some in Junk, in another account, and some not.
+  const junk = new Set(threadsShowing(thread).flatMap(id => { const t = threadById(id); return t?.mailbox === 'spam' ? t.messages.map(m => m.id) : [] }))
   const people = [...new Set(thread.messages.flatMap(m => [m.from, ...m.to]))].filter(id => id !== ME)
   const toggle = (id: string) =>
     setOpen(prev => {
@@ -511,7 +534,8 @@ export function Reader({
         <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => onReply('replyAll', thread)}>Reply all</Button>
         <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => onReply('forward', thread)}>Forward</Button>
       </div>
-      {onQuietToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar quiet={thread.quiet} onInbox={() => onQuietToInbox(thread)} onAlways={onAlwaysInbox && (() => onAlwaysInbox(thread))} />}
+      {onToInbox && placeOf(thread) === 'spam' && <JunkBar onInbox={() => onToInbox(thread)} />}
+      {onToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar quiet={thread.quiet} onInbox={() => onToInbox(thread)} onAlways={onAlwaysInbox && (() => onAlwaysInbox(thread))} />}
       <header className="reader-head">
         <h1>{thread.subject}</h1>
         <p className="reader-people">
@@ -526,6 +550,7 @@ export function Reader({
       </header>
       <Drawn failed="Mail can’t show this conversation’s summary." of={thread.messages}><ConversationSummary thread={thread} account={account} leaving={leaving} onCite={showCite} /></Drawn>
       <span className="visually-hidden" role="status">{citedNote}</span>
+      <LinkAlert href={pressed} onDone={() => setPressed(null)} />
       <ol className="messages" ref={list}>
         {inReadingOrder(thread.messages, newest).map(m => {
           const isOpen = open.has(m.id)
@@ -547,9 +572,9 @@ export function Reader({
                 {...(onSplit && messageMenu(thread, m.id, onSplit, onMoveBack).length ? { menu: () => messageMenu(thread, m.id, onSplit, onMoveBack) } : {})}
               />
               {isOpen && (
-                <div className="message-body">
+                <div className="message-body" {...(junk.has(m.id) && { onClickCapture: askFirst(setPressed), onAuxClickCapture: askFirst(setPressed) })}>
                   <Drawn failed="Mail can’t show the invitation in this message." of={[m]}><MessageInvite m={m} /></Drawn>
-                  <Drawn failed="Mail can’t show this message." of={[m]}><Body m={m} leaving={leaving} /></Drawn>
+                  <Drawn failed="Mail can’t show this message." of={[m]}><Body m={m} leaving={leaving} onLink={junk.has(m.id) ? setPressed : undefined} /></Drawn>
                   {m.attachments && m.attachments.length > 0 && (
                     <Drawn failed="Mail can’t show the files in this message." of={[m]}>
                       <div className="files">

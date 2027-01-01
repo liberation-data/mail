@@ -5,7 +5,8 @@
  */
 import type { Invite } from './invites'
 
-export type MailboxId = 'inbox' | 'drafts' | 'sent' | 'archive' | 'trash'
+/** `spam` is Junk, by the service's name for it. */
+export type MailboxId = 'inbox' | 'drafts' | 'sent' | 'archive' | 'trash' | 'spam'
 
 export type Scene =
   | 'falls'
@@ -932,6 +933,14 @@ const MADE_UP: readonly Thread[] = [
     unread: false,
     flagged: false,
     messages: [{ id: 'm-old-1', from: 'gear', to: [ME], at: ago(400), body: 'Your free trial of Summit+ ends tomorrow.' }],
+  },
+  {
+    id: 't-junk',
+    subject: 'Your card is on hold',
+    mailbox: 'spam',
+    unread: true,
+    flagged: false,
+    messages: [{ id: 'm-junk-1', from: 'lookalike', to: [ME], at: ago(30), body: 'Dear customer,\n\nYour card is on hold. Confirm your details within 24 hours:\nhttps://harbourbank-alerts.example/confirm?card=hold\n\nHarbour Bank' }],
   },
 ]
 

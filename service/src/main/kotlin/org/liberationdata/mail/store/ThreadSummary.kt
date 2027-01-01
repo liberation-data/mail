@@ -28,7 +28,7 @@ object Gmail {
 }
 
 enum class Place(val id: String) {
-    INBOX("inbox"), QUIET("quiet"), FLAGGED("flagged"), SENT("sent"), DRAFTS("drafts"), ARCHIVE("archive"), TRASH("trash"), MEDIA("media");
+    INBOX("inbox"), QUIET("quiet"), FLAGGED("flagged"), SENT("sent"), DRAFTS("drafts"), ARCHIVE("archive"), TRASH("trash"), JUNK("spam"), MEDIA("media");
 
     companion object {
         fun of(id: String): Place? = entries.firstOrNull { it.id == id }

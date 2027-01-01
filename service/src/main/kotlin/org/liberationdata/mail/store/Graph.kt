@@ -226,7 +226,7 @@ data class ThreadNode(
     /** The provider's thread: a part split off one ([Splits]) has the same, so its changes reach its messages one by one. */
     @RangeIndex val providerId: String,
     val subject: String? = null,
-    /** inbox, sent, drafts, archive or trash; spam for a thread only in Spam, which no list shows. */
+    /** inbox, sent, drafts, archive or trash; spam for a thread only in Spam, which Junk lists. */
     val mailbox: String? = null,
     /** Listed in Sent and Drafts as well when any live message is: a sent thread with a reply is in both. */
     val inSent: Boolean? = null,

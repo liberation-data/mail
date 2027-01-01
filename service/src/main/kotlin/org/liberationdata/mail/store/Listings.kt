@@ -15,7 +15,7 @@ object Listings {
     const val SPAN_MS = 30L * 24 * 3_600_000
 
     /** The rules the kept listings follow: a change to [of] (or to [listedIn]) takes a new name, and they are made again ([MailStore.keepListings]). */
-    const val KEPT = "listings-1"
+    const val KEPT = "listings-2"
 
     fun spanOf(at: Long): Long = Math.floorDiv(at, SPAN_MS)
 

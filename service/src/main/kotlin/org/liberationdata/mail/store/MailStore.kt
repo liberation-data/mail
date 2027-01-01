@@ -2981,9 +2981,9 @@ class MailStore(
         return n
     }
 
-    /** The ids of [accounts]' threads that are [unread], [flagged] or both, outside Spam and the Trash (unless [trash]), newest first. */
-    fun markedThreadIds(accounts: Collection<String>, unread: Boolean, flagged: Boolean, trash: Boolean = false): List<String> = pm.query(
-        QuerySpecification.withStatement(markedThreadsCypher(unread, flagged, trash)).bind(mapOf("accounts" to accounts.toList())).transform(String::class.java),
+    /** The ids of [accounts]' threads that are [unread], [flagged] or both, outside Spam and the Trash (unless [trash]), or with [junk] in Spam alone, newest first. */
+    fun markedThreadIds(accounts: Collection<String>, unread: Boolean, flagged: Boolean, trash: Boolean = false, junk: Boolean = false): List<String> = pm.query(
+        QuerySpecification.withStatement(markedThreadsCypher(unread, flagged, trash, junk)).bind(mapOf("accounts" to accounts.toList())).transform(String::class.java),
     )
 
     /** The ids of the messages now in these threads, whichever they came in (a split moves some). */
@@ -3582,8 +3582,8 @@ class MailStore(
             "UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN {id: m.id, a: m.account, t: m.threadId, at: m.at, e: m.fromEmail, l: m.labelIds}"
 
         /** [markedThreadIds], by the index on account and the mark (for both, the flag: fewer have it). */
-        internal fun markedThreadsCypher(unread: Boolean, flagged: Boolean, trash: Boolean = false) =
-            "UNWIND \$accounts AS account MATCH (t:Thread {account: account, ${if (flagged) "flagged" else "unread"}: true}) WHERE t.mailbox <> 'spam'${if (trash) "" else " AND t.mailbox <> 'trash'"}" +
+        internal fun markedThreadsCypher(unread: Boolean, flagged: Boolean, trash: Boolean = false, junk: Boolean = false) =
+            "UNWIND \$accounts AS account MATCH (t:Thread {account: account, ${if (flagged) "flagged" else "unread"}: true}) WHERE ${if (junk) "t.mailbox = 'spam'" else "t.mailbox <> 'spam'${if (trash) "" else " AND t.mailbox <> 'trash'"}"}" +
                 "${if (unread && flagged) " AND t.unread = true" else ""} RETURN t.id ORDER BY t.lastAt DESC, t.id DESC"
 
         /** An account's threads that rules over Quiet may move, by the index on account and mailbox ([applyQuietRules]). */

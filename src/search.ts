@@ -31,6 +31,8 @@ export interface Filters {
   readonly newest?: boolean
   /** Conversations in the Trash too, which no search typed asks for: a smart mailbox may (#7). */
   readonly trash?: boolean
+  /** Conversations in Junk alone, where that is the mailbox open (#850): no other search finds any. */
+  readonly junk?: boolean
   /** Words matched by meaning against subjects, bodies and picture captions. */
   readonly topic: readonly string[]
 }
@@ -540,6 +542,10 @@ export const isFrom = (m: Message, from: NonNullable<Filters['from']>): boolean 
 export const matching = (thread: Thread, filters: Filters): readonly Message[] =>
   thread.messages.filter(m => (!filters.from || isFrom(m, filters.from)) && (!filters.since || inSpan(new Date(m.at), filters.since)))
 
+/** Whether [filters] look where [thread] is: Junk alone when searching there, else all but Junk and, unless asked, the Trash. */
+export const searchedIn = (thread: Thread, filters: Filters): boolean =>
+  filters.junk ? thread.mailbox === 'spam' : thread.mailbox !== 'spam' && (thread.mailbox !== 'trash' || Boolean(filters.trash))
+
 /**
  * The threads that match, best first. `keep` names threads that stay in an unread search though they have
  * since been read (unreadStays.ts), so reading a result doesn't make it vanish.
@@ -547,7 +553,7 @@ export const matching = (thread: Thread, filters: Filters): readonly Message[] =
 export function search(threads: readonly Thread[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
   const hits: Hit[] = []
   for (const thread of threads) {
-    if (thread.mailbox === 'trash' && !filters.trash) continue
+    if (!searchedIn(thread, filters)) continue
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const names = filters.since?.names

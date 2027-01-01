@@ -7,7 +7,7 @@ import { PEOPLE, person } from './data'
 import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
 import { contactPhoto, useSavedPeople } from './savedPeople'
-import { accountHolding, conversationById, latest, messageHolding, newestFirst, pictureOf, threadById, useThreads } from './store'
+import { accountHolding, binned, conversationById, latest, messageHolding, newestFirst, pictureOf, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
 import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, quotedRoute, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText, withOriginal } from './compose'
 import { draftAsOpened, draftBcc, draftSentElsewhere, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
@@ -47,7 +47,7 @@ export interface Found {
 /** Every file in these threads, with who sent it and when, newest first. */
 export const filesIn = (threads: readonly Thread[], only?: ReadonlySet<string>): Found[] =>
   threads
-    .filter(t => t.mailbox !== 'trash')
+    .filter(t => !binned(t))
     .flatMap(t => t.messages.flatMap(m => (m.attachments ?? []).map(file => ({ file, thread: t, from: m.from, at: m.at }))))
     .filter(f => !only || only.has(f.file.id))
     .sort((a, b) => b.at.localeCompare(a.at))
@@ -86,7 +86,7 @@ export const threadsOf = (items: readonly Found[]): Thread[] => [...new Set(item
 
 /**
  * The files of [ids] in these threads, in that order: real mail's Media narrowed to a kind or words, as the service
- * found them (`useNarrowedMedia`, src/mediaQuery.ts). A file whose thread has gone to the Trash since is left out, as `filesIn` leaves it.
+ * found them (`useNarrowedMedia`, src/mediaQuery.ts). A file whose thread has gone to the Trash or Junk since is left out, as `filesIn` leaves it.
  */
 export function foundIn(threads: readonly Thread[], ids: readonly string[]): Found[] {
   const byId = new Map(filesIn(threads).map(f => [f.file.id, f]))
@@ -212,7 +212,7 @@ export function PersonPage() {
   const p = person(route || 'tess')
   useSavedPeople(true)
   const theirs = threads
-    .filter(t => t.mailbox !== 'trash' && t.messages.some(m => m.from === p.id || m.to.includes(p.id)))
+    .filter(t => !binned(t) && t.messages.some(m => m.from === p.id || m.to.includes(p.id)))
     .sort(newestFirst)
   const files = filesIn(theirs).filter(f => f.from === p.id)
   const colleagues = p.org ? PEOPLE.filter(q => q.org === p.org && q.id !== p.id) : []

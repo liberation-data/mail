@@ -47,25 +47,29 @@ data class Narrow(
     val names: List<String> = emptyList(),
     /** Conversations in the Trash too: a smart mailbox may ask for them (#7). Not a trashed message of one that isn't, which it is shown without. */
     val trash: Boolean = false,
+    /** Junk alone, as a search made there is (#850); no other finds any. */
+    val junk: Boolean = false,
 ) {
-    /** Whether anything is asked for: [trash] alone is more to look in, not less to find. */
-    val narrows: Boolean get() = copy(trash = false) != NOTHING
+    /** Whether anything is asked for: [trash] and [junk] alone say where to look, not what for. */
+    val narrows: Boolean get() = copy(trash = false, junk = false) != NOTHING
 
     /** The first and last times a message found may have: the index has looked at what it names. */
     val earliest: Long? get() = if (names.isEmpty()) since else since?.minus(EARLIER)
     val latest: Long? get() = if (names.isEmpty()) until else until?.plus(LATER)
 
-    /** Whether a message has the sender and the date, outside the Trash (unless asked for) and Spam. */
+    /** Whether a message has the sender and the date, outside the Trash (unless asked for) and Spam, or in Spam where that is searched. */
     fun takes(m: MessageNode): Boolean {
         val at = m.at ?: return false
-        return (m.facts().live() || inTrash(m)) && (from.isEmpty() || m.fromEmail in from) && earliest.let { it == null || at >= it } && latest.let { it == null || at < it }
+        return (if (junk) inSpam(m) else m.facts().live() || inTrash(m)) && (from.isEmpty() || m.fromEmail in from) && earliest.let { it == null || at >= it } && latest.let { it == null || at < it }
     }
 
     /** Spam moved to the Trash may have both labels: it is in the Trash, as its thread is. */
     private fun inTrash(m: MessageNode): Boolean = trash && Gmail.TRASH in m.labelIds.orEmpty()
 
+    private fun inSpam(m: MessageNode): Boolean = m.labelIds.orEmpty().let { Gmail.SPAM in it && Gmail.TRASH !in it }
+
     fun takes(t: ThreadNode): Boolean =
-        t.mailbox != null && (trash || t.mailbox != "trash") && t.mailbox != "spam" && (!unread || t.unread == true) && (!flagged || t.flagged == true)
+        t.mailbox != null && (if (junk) t.mailbox == "spam" else (trash || t.mailbox != "trash") && t.mailbox != "spam") && (!unread || t.unread == true) && (!flagged || t.flagged == true)
 
     /** Whether [m] is one its thread [t] is shown with: a trashed one only in a thread that is in the Trash. */
     fun shows(t: ThreadNode, m: MessageNode): Boolean = t.mailbox == "trash" || !inTrash(m)
@@ -94,6 +98,7 @@ data class Narrow(
                 unread = on(q, "unread"),
                 flagged = on(q, "flagged"),
                 trash = on(q, "trash"),
+                junk = on(q, "junk"),
                 kind = q["kind"]?.let { requireNotNull(HasFile.of(it)) { "unknown kind" } },
                 names = q["names"].orEmpty().split(',').map { it.trim() }.filter { queryWords(it).isNotEmpty() }.take(MOST_NAMES),
             ).also { require(it.names.isEmpty() || (it.since != null && it.until != null)) { "names needs since and until" } }
@@ -271,7 +276,7 @@ class MailSearch(
 
     /** The ids of the unread or flagged threads, as asked, so no other thread is read; null where neither is. */
     private fun markedOnly(accounts: Set<String>, narrow: Narrow): Set<String>? =
-        if (narrow.unread || narrow.flagged) store.markedThreadIds(accounts, narrow.unread, narrow.flagged, narrow.trash).toHashSet() else null
+        if (narrow.unread || narrow.flagged) store.markedThreadIds(accounts, narrow.unread, narrow.flagged, narrow.trash, narrow.junk).toHashSet() else null
 
     /** The ids of the messages from the sender and in the unread or flagged threads asked for; null where neither is. */
     private fun only(accounts: Set<String>, narrow: Narrow): Set<String>? {
@@ -312,7 +317,8 @@ class MailSearch(
      * [newest]: newest first, of the newest [candidates] of each that are [asked] for.
      */
     private fun files(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, newest: Boolean = false): List<Found> {
-        val most = if (!narrow.narrows && !newest) limit * 3 else candidates
+        // Junk's few among everyone's: as many looked at as when anything narrows.
+        val most = if (!narrow.narrows && !narrow.junk && !newest) limit * 3 else candidates
         val theirs = if (newest) null else sentBy(accounts, narrow)
         val asked = asked(accounts, narrow)
         fun <T> Sequence<List<T>>.newest(id: (T) -> String): List<T> =
@@ -356,7 +362,7 @@ class MailSearch(
 
     /** The unread or flagged threads, each by its latest message. */
     private fun marked(accounts: Set<String>, narrow: Narrow): Reading {
-        val ids by lazy { store.markedThreadIds(accounts, narrow.unread, narrow.flagged, narrow.trash).iterator() }
+        val ids by lazy { store.markedThreadIds(accounts, narrow.unread, narrow.flagged, narrow.trash, narrow.junk).iterator() }
         return Reading(narrow, joined = false) { n ->
             ids.next(n)?.let { some ->
                 // One changed since its id was read may be neither.

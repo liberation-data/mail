@@ -89,7 +89,7 @@ describe('the Mail service as a source', () => {
   })
 
   it('takes each thread once across places, and leaves out what no list shows', () => {
-    const page = { me: 'me@example.com', threads: [thread({}), thread({ id: 'spam', mailbox: 'spam' })], next: null }
+    const page = { me: 'me@example.com', threads: [thread({}), thread({ id: 'other', mailbox: 'snoozed' })], next: null }
     const { threads } = toThreads([page, { ...page, threads: [thread({ flagged: true })] }])
     expect(threads.map(t => t.id)).toEqual(['gmail:me@example.com:t:1'])
   })

@@ -207,12 +207,13 @@ describe('threadsIn', () => {
   const views: Record<ViewId, (t: Thread) => boolean> = {
     inbox: t => t.mailbox === 'inbox' && !t.quiet,
     quiet: t => t.mailbox === 'inbox' && Boolean(t.quiet),
-    flagged: t => t.flagged && t.mailbox !== 'trash',
-    media: t => t.mailbox !== 'trash' && t.messages.some(m => m.attachments?.length),
+    flagged: t => t.flagged && t.mailbox !== 'trash' && t.mailbox !== 'spam',
+    media: t => t.mailbox !== 'trash' && t.mailbox !== 'spam' && t.messages.some(m => m.attachments?.length),
     drafts: t => t.mailbox === 'drafts',
     sent: t => t.mailbox === 'sent',
     archive: t => t.mailbox === 'archive',
     trash: t => t.mailbox === 'trash',
+    spam: t => t.mailbox === 'spam',
   }
   for (const [view, holds] of Object.entries(views) as [ViewId, (t: Thread) => boolean][]) {
     it(`shows ${view}, newest first`, () => {

@@ -104,7 +104,8 @@ class ImapSyncTest {
         assertEquals(1, inbox(Place.SENT).size)
         assertEquals(1, inbox(Place.TRASH).size)
         assertEquals(1, inbox(Place.FLAGGED).size)
-        // Junk is kept, as Gmail's Spam is, and listed nowhere.
+        // Junk is kept, as Gmail's Spam is, and listed in Junk alone (#850).
+        assertEquals(listOf("Buy now"), inbox(Place.JUNK).map { it.subject })
         assertEquals(1, store.held(acct).count { it.providerId.startsWith("junk.") })
         assertTrue(threads.none { it.subject == "Buy now" })
         // The reply in Sent and the message it answers are one conversation.

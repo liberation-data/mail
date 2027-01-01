@@ -41,6 +41,7 @@ import { useCanUndo } from './store'
 import { QuietRulesSettings } from './quietRules'
 import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, TO_INBOX_KEY } from './ui'
 import { bccFieldShown, useBccFields } from './bccField'
+import { junkChosen, useJunkChosen } from './junk'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf } from './drafts'
 import { letFilesFall, sendFiles } from './sendFiles'
@@ -356,6 +357,8 @@ function MailMenuBar() {
   useMenusFollowFocus()
   // View › Show Bcc field's tick, as the window in front's field shows or hides.
   useBccFields()
+  // Message › Move to Inbox is Not junk for a conversation in Junk, as it is in its row's menu (#850).
+  useJunkChosen()
   // A file dropped beside a message being written, which takes it.
   useEffect(() => letFilesFall(window), [])
   const state = useDeskState()
@@ -481,7 +484,8 @@ function MailMenuBar() {
         menuCommand('Flag', Commands.flag, { shortcut: 'mod+shift+l' }),
         menuCommand('Mark as read or unread', Commands.toggleRead, { shortcut: 'mod+shift+m' }),
         menuCommand('Archive', Commands.archive, { shortcut: archiveKey() }),
-        menuCommand('Move to Inbox', Commands.toInbox, { shortcut: TO_INBOX_KEY }),
+        menuCommand(junkChosen(front) ? 'Not junk' : 'Move to Inbox', Commands.toInbox, { shortcut: TO_INBOX_KEY }),
+        menuCommand('Move to Junk', Commands.junk),
         menuCommand('Move to Trash', Commands.trash, { shortcut: 'mod+backspace' }),
         menuSeparator(),
         menuCommand('Move to a new conversation', Commands.splitOff),

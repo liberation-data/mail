@@ -8,7 +8,7 @@ import type { Change, Failed, StepOf, ViewId } from './store'
 import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
-import { aroundMonth, matching } from './search'
+import { aroundMonth, matching, searchedIn } from './search'
 import { plainPreview } from './plainPreview'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
@@ -29,7 +29,7 @@ import { playSound } from './sounds'
 export const SOURCE: 'fake' | 'service' = import.meta.env?.VITE_MAIL_SOURCE === 'service' ? 'service' : 'fake'
 
 /** The places loaded at start, and how many threads each page holds. */
-const PLACES = ['inbox', 'quiet', 'flagged', 'sent', 'drafts', 'archive', 'trash', 'media'] as const
+const PLACES = ['inbox', 'quiet', 'flagged', 'sent', 'drafts', 'archive', 'trash', 'spam', 'media'] as const
 export const PAGE = 100
 
 interface PersonJson {
@@ -138,7 +138,7 @@ export interface HitJson {
 }
 
 const UNKNOWN = 'unknown'
-const MAILBOXES: readonly MailboxId[] = ['inbox', 'drafts', 'sent', 'archive', 'trash']
+const MAILBOXES: readonly MailboxId[] = ['inbox', 'drafts', 'sent', 'archive', 'trash', 'spam']
 
 /** The account's own address, from the first page that named it. */
 let me: string | null = null
@@ -867,13 +867,14 @@ const narrowing = (filters: Filters): string => {
     flagged: filters.flagged && '1',
     kind: filters.has,
     trash: filters.trash && '1',
+    junk: filters.junk && '1',
   })
     .map(([name, value]) => (value ? `&${name}=${encodeURIComponent(value)}` : ''))
     .join('')
 }
 
-/** Whether there is anything to ask the service for: words, or what narrows a search (the Trash too is only more to look in). */
-export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing({ ...filters, trash: false }) !== ''
+/** Whether there is anything to ask the service for: words, or what narrows a search (the Trash too, or Junk, only says where). */
+export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing({ ...filters, trash: false, junk: false }) !== ''
 
 /** A page of the service's search: its hits, and where the next page starts (null: no more). */
 export interface SearchPage {
@@ -947,7 +948,7 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
   for (const h of hits) {
     // As the store has it, which took the hits: not there, it is in no list, or gone since it was searched for.
     const thread = threadById(h.thread.id)
-    if (!thread || (thread.mailbox === 'trash' && !filters.trash)) continue
+    if (!thread || !searchedIn(thread, filters)) continue
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const from = h.from ? ((h.from.email.toLowerCase() === me || mine.has(h.from.email.toLowerCase())) ? ME : h.from.email.toLowerCase()) : UNKNOWN
@@ -1011,9 +1012,9 @@ export async function mediaPage(fetcher: typeof fetch, url: string, signal?: Abo
 
 // ---- senders ------------------------------------------------------------------------------------------------------
 
-/** Mail from these people before a time, in these threads: what `earlierMail` counts in the made-up mailbox. */
+/** Mail from these people before a time, in these threads: what `earlierMail` counts in the made-up mailbox. Not Junk's, as the service: a sender there is no acquaintance. */
 export const earlierIn = (threads: readonly Thread[], ids: ReadonlySet<string>, before: string): number =>
-  threads.reduce((n, t) => n + t.messages.filter(m => ids.has(m.from) && m.at < before).length, 0)
+  threads.reduce((n, t) => (t.mailbox === 'spam' ? n : n + t.messages.filter(m => ids.has(m.from) && m.at < before).length), 0)
 
 /** The answers kept, newest last: a few hundred, so a long session's reading doesn't grow it without end. */
 const earlier = new Map<string, Promise<number | null>>()

@@ -301,6 +301,28 @@ class MailSearchTest {
     }
 
     @Test
+    fun `a search in Junk finds what is there alone, by words, with none, and each match of them (#850)`() {
+        mail("in", "in", 1_000, ada, "heron", "a.pdf" to "application/pdf", labels = listOf("INBOX", "UNREAD"))
+        mail("binned", "binned", 2_000, ada, "heron", "b.pdf" to "application/pdf", labels = listOf("TRASH", "UNREAD"))
+        mail("both", "both", 2_500, ada, "heron", "b.pdf" to "application/pdf", labels = listOf("TRASH", "SPAM", "UNREAD"))
+        mail("part1", "part", 2_600, ada, "heron", labels = listOf("SPAM", "UNREAD"))
+        mail("part2", "part", 500, ada, "other", labels = listOf("INBOX"))
+        for (i in 1..3) mail("spam$i", "spam$i", 3_000L + i, ada, "heron", "c$i.pdf" to "application/pdf", labels = listOf("SPAM", "UNREAD"))
+        val spam = listOf("spam3", "spam2", "spam1")
+        val junk = Narrow(junk = true)
+        fun of(words: String, narrow: Narrow, files: Boolean = false) = search.find(setOf(acct), words, narrow, 50, files, newest = true).map { it.thread.id.substringAfterLast(':') }.filter { it in setOf("in", "binned", "both", "part") + spam }
+        for (files in listOf(false, true)) for (narrow in listOf(junk, junk.copy(unread = true), junk.copy(from = setOf(ada)))) {
+            assertEquals(spam, of("heron", narrow, files), "$narrow $files")
+            assertEquals(3, search.count(setOf(acct), "heron", narrow, 50, files), "$narrow $files")
+        }
+        for (narrow in listOf(junk.copy(unread = true), junk.copy(since = 900), junk.copy(kind = HasFile.PDF))) assertEquals(spam, of("", narrow), "$narrow")
+        assertEquals(emptyList<String>(), of("", junk))
+        // The files of everyone else's mail, better matches or not, don't use up what is looked at.
+        for (i in 1..6) mail("more$i", "more$i", 9_000L + i, ada, "heron", "heron$i.pdf" to "application/pdf", labels = listOf("INBOX"))
+        assertEquals(spam.toSet(), search.find(setOf(acct), "heron", junk, 3, files = true).map { it.thread.id.substringAfterLast(':') }.toSet())
+    }
+
+    @Test
     fun `with the Trash too, every match of the words is still found, not only the newest or best few (#7)`() {
         for (i in 1..6) mail("t$i", "heron$i", i * 1000L, ada, "heron", "heron$i.pdf" to "application/pdf", labels = listOf(if (i == 1) "TRASH" else "INBOX"))
         val few = MailSearch(store, index, candidates = 2)
@@ -654,6 +676,7 @@ class MailSearchTest {
             MailStore.MESSAGE_IDS_IN to "MessagethreadId",
             MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccountunread",
             MailStore.markedThreadsCypher(unread = true, flagged = false, trash = true) to "Threadaccountunread",
+            MailStore.markedThreadsCypher(unread = true, flagged = false, junk = true) to "Threadaccountunread",
             MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccountflagged",
             MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccountflagged",
         )
