@@ -18,8 +18,8 @@ const WORDS = new Set(('accounts again answered attachments bcc bodies calendar 
 /** `threads/…/summary` for /api/threads/<id>/summary. */
 const route = pathname => pathname.replace(/^\/api\/?/, '').split('/').map(part => (WORDS.has(part) ? part : '…')).join('/');
 
-/** Those that take as long as they take: the stream of events, a file or a message going, a picture made, a sync, a summary written, a password typed for the keyring. */
-const LONG = /^\/api\/(events|outgoing(\/[^/]+\/.*)?|send|sync|models\/check|keyring\/unlock|attachments\/.*|threads\/[^/]+\/summary|accounts\/.*)$/;
+/** Those that take as long as they take: the stream of events, a file or a message going, a picture made, a sync, a summary written, a password typed for the keyring, or its question answered. */
+const LONG = /^\/api\/(events|outgoing(\/[^/]+\/.*)?|send|sync|models\/check|keyring\/(unlock|remove)|attachments\/.*|threads\/[^/]+\/summary|accounts\/.*)$/;
 
 const ms = n => (typeof n === 'number' && Number.isFinite(n) && n >= 0 && n < 86_400_000 ? Math.round(n) : null);
 

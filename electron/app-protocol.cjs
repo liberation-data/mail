@@ -80,7 +80,7 @@ function assetPath(root, pathname, exists = fs.existsSync) {
  * the app itself, main.cjs, which opens Google's page in the browser.)
  */
 function pageWrite(method, pathname) {
-  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/conversations/split' || pathname === '/api/conversations/rejoin' || pathname === '/api/accounts/imap' || pathname === '/api/accounts/gnome' || pathname === '/api/sync' || pathname === '/api/models/check' || pathname === '/api/models/install' || pathname === '/api/models/restart' || pathname === '/api/keyring/unlock' || pathname === '/api/outgoing' || /^\/api\/accounts\/[^/]+\/(drafts|copies)$/.test(pathname) || /^\/api\/threads\/[^/]+\/summary$/.test(pathname))) return true;
+  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/conversations/split' || pathname === '/api/conversations/rejoin' || pathname === '/api/accounts/imap' || pathname === '/api/accounts/gnome' || pathname === '/api/sync' || pathname === '/api/models/check' || pathname === '/api/models/install' || pathname === '/api/models/restart' || pathname === '/api/keyring/unlock' || pathname === '/api/keyring/remove' || pathname === '/api/outgoing' || /^\/api\/accounts\/[^/]+\/(drafts|copies)$/.test(pathname) || /^\/api\/threads\/[^/]+\/summary$/.test(pathname))) return true;
   if (method === 'POST' && (pathname === '/api/summaries/again' || pathname === '/api/quiet-rules/change')) return true;
   if ((method === 'POST' || method === 'DELETE') && /^\/api\/models\/download\/[a-z]+$/.test(pathname)) return true;
   if (method === 'PUT' && (pathname === '/api/preferences' || pathname === '/api/smart-mailboxes' || pathname === '/api/quiet-rules' || pathname === '/api/contacts/computer')) return true;
@@ -98,6 +98,8 @@ function patience(method, pathname, body) {
   if (pathname === '/api/outgoing') return long;
   // Signing out deletes all of an account's mail, a little at a time (#678).
   if (method === 'DELETE' && pathname.startsWith('/api/accounts/')) return long;
+  // The keyring may ask the person first (#843).
+  if (pathname === '/api/keyring/remove') return long;
   // A tile's picture may wait for the files of those before it to be downloaded (#658).
   if (/^\/api\/attachments\/[^/]+\/thumb$/.test(pathname)) return long;
   if (pathname !== '/api/send') return 60000;

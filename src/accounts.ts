@@ -105,6 +105,8 @@ export type KeyringState = 'open' | 'opening' | 'locked' | 'missing'
 export interface AccountsJson {
   readonly accounts: readonly AccountJson[]
   readonly keyring?: KeyringState
+  /** The entries of accounts signed out of that the keyring, open, didn't let go of (#843); a service from before gives none. */
+  readonly left?: readonly string[]
   readonly canSignIn: boolean
   /** Whether Microsoft accounts can be added: Mail has its Microsoft client. A service from before gives none: no. */
   readonly canSignInMicrosoft?: boolean
@@ -241,6 +243,37 @@ export const KEYRING_LOCKED = 'Your keyring is locked. Unlock it to get new mail
 /** Has the system ask the person to unlock the keyring. What comes of it is told by the service (an `accounts` event). */
 export async function unlockKeyring(fetcher: typeof fetch = fetch): Promise<void> {
   await write(fetcher, 'POST', '/api/keyring/unlock')
+}
+
+/** The sign-ins in [entries], in words: the address each is for. */
+export function leftWords(entries: readonly string[]): string {
+  const emails = [...new Set(entries.map(e => entryName(e).replace(/^(imap|microsoft):/, '')))]
+  const one = entries.length === 1
+  return `You signed out of ${list(emails)}, but the old sign-in${one ? '' : 's'} ${one ? 'is' : 'are'} still in ${keyringName()}.`
+}
+/** Said once [entries] are removed. */
+export const leftGone = (entries: readonly string[]): string => `The old sign-in${entries.length === 1 ? ' was' : 's were'} removed from ${keyringName()}.`
+const list = (of: readonly string[]) => (of.length < 2 ? (of[0] ?? '') : `${of.slice(0, -1).join(', ')} and ${of[of.length - 1]}`)
+const entryName = (entry: string) => entry.slice(entry.indexOf('|') + 1)
+const keyringName = () => ({ win32: 'Credential Manager', darwin: 'your Keychain' })[String(native()?.platform)] ?? 'your keyring'
+
+/** What to do about [entries] that Mail couldn't remove, in the system's own app. */
+function removeYourself(entries: readonly string[]): string {
+  const platform = native()?.platform
+  const it = entries.length === 1 ? 'it' : 'them'
+  const named = list(entries.map(e => `“${platform === 'darwin' ? entryName(e) : e}”`))
+  if (platform === 'win32') return `To remove ${it} yourself, open Credential Manager, choose Windows Credentials, and remove ${named}, and any with “#” after that name.`
+  if (platform === 'darwin') return `To remove ${it} yourself, open Keychain Access, search for “Liberation Data Mail”, and delete the ${entries.length === 1 ? 'one with the account' : 'ones with the accounts'} ${named}.`
+  return `To remove ${it} yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete ${named}.`
+}
+
+/** Removes what accounts signed out of left in the keyring, which may ask the person. Gives an error in words, or null: all gone. */
+export async function removeLeft(fetcher: typeof fetch = fetch): Promise<string | null> {
+  const res = await write(fetcher, 'POST', '/api/keyring/remove')
+  await refreshAccounts(fetcher)
+  if (typeof res === 'string') return res
+  const { left = [] } = (await res.json().catch(() => ({}))) as { left?: readonly string[] }
+  return left.length ? `Mail couldn’t remove ${left.length === 1 ? 'it' : 'them'} from ${keyringName()}. ${removeYourself(left)}` : null
 }
 
 /** The requests made, and the one `known` is from: an answer to an earlier one never replaces it, however late (#84). */
@@ -581,7 +614,8 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   // The last account: whichever signs in next starts at its Inbox.
   if (known && !known.accounts.some(hasSignIn)) forgetWhereLeft()
   const notRevoked = id.startsWith('microsoft:') ? NOT_REVOKED_MICROSOFT : NOT_REVOKED
-  const notices = [done?.left ? leftInKeyring(done.left) : null, done?.revoked === false ? notRevoked : null].filter(n => n !== null)
+  // Settings › Accounts says so itself, with a way to remove it, while the keyring is open.
+  const notices = [done?.left && !known?.left?.includes(done.left) ? leftInKeyring(done.left) : null, done?.revoked === false ? notRevoked : null].filter(n => n !== null)
   return { error: null, notice: notices.length ? notices.join(' ') : null }
 }
 
@@ -590,13 +624,11 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
  * On Windows a long one is in several entries: that name, and others with # and more after it (#237).
  */
 export const leftInKeyring = (entry: string): string => {
-  const name = entry.slice(entry.indexOf('|') + 1)
+  const name = entryName(entry)
   const email = name.replace(/^(imap|microsoft):/, '')
-  const what = `Signed out, but the ${name.startsWith('microsoft:') ? 'sign-in' : 'password'} for ${email} is still in`
-  if (native()?.platform === 'win32') {
-    return `${what} Credential Manager. Mail will remove it the next time it starts. To remove it yourself, open Credential Manager, choose Windows Credentials, and remove “${entry}”, and any with “#” after that name.`
-  }
-  return `${what} your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “${entry}”.`
+  // Not by itself on a Mac, where that may ask the person (#843).
+  const later = { win32: ' Mail will remove it the next time it starts.', darwin: '' }[String(native()?.platform)] ?? ' Mail will remove it the next time your keyring is unlocked.'
+  return `Signed out, but the ${name.startsWith('microsoft:') ? 'sign-in' : 'password'} for ${email} is still in ${keyringName()}.${later} ${removeYourself([entry])}`
 }
 
 /** Said when signing out couldn't withdraw Mail's access at Google (offline, Google refused, or no sign-in to revoke). */

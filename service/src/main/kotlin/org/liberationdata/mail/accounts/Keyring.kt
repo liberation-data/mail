@@ -85,6 +85,8 @@ class Keyring(
     /** Whether [later] does anything. */
     internal val rereads get() = chosen?.asksToRead == false
 
+    override val asksToRemove get() = chosen?.asksToRemove == true
+
     override fun state(): KeyringState = state
 
     /** Opens it on this thread, where that asks nobody and takes no time: the Keychain, Credential Manager, a file. */

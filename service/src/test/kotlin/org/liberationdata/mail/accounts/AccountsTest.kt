@@ -403,7 +403,7 @@ class AccountsTest {
 
     /** A Mac's Keychain asks the person before it lets a newer Mail read or delete an entry; their no looks like no entry (#839). */
     @Test
-    fun `one whose sign-in the keyring still gives after its delete said nothing isn't listed, and is at the next start once it goes`() {
+    fun `one whose sign-in the keyring still gives after its delete said nothing isn't listed, nor asked about at each start, and is once the person has it removed (#843)`() {
         val cy = "microsoft:cy@example.com"
         store.saveAccount(AccountNode(cy, Ids.providerOf(cy), Ids.emailOf(cy)))
         AccountList(dir.resolve("accounts.json")).save(emptyList())
@@ -425,9 +425,97 @@ class AccountsTest {
             it.startAll()
         }
         start().let { assertEquals(emptyList(), it.runs().map { r -> r.id }, "started by itself"); assertEquals(emptyList(), it.ids()) }
+        val next = start()
+        assertEquals(0, asked, "the keyring may ask the person: once was enough")
+        assertEquals(listOf("Liberation Data Mail|$cy"), next.leftSignIns())
+        assertEquals(listOf("Liberation Data Mail|$cy"), next.removeLeftNow())
+        assertEquals(emptyList(), next.ids())
         refuses = false
-        assertEquals(listOf("signed-out"), start().all().map { it.state })
+        assertEquals(emptyList(), next.removeLeftNow())
+        assertEquals(listOf("signed-out"), next.all().map { it.state })
+        assertEquals(emptyList(), next.runs().map { it.id })
         assertTrue(kept.isEmpty())
+    }
+
+    /** Nothing tells of the keyring opening off Linux, where it is open from the start: what was left was never tried again (#843). */
+    @Test
+    fun `a sign-in signing out left is removed at the next start where that asks nobody, and only as the person asks where it may`() {
+        for (windows in listOf(true, false)) {
+            val kept = HashMap<String, String>()
+            var refuses = false
+            var deletes = 0
+            val entries = object : Entries {
+                override fun get(name: String) = kept[name]
+                override fun set(name: String, value: String) { kept[name] = value }
+                override fun delete(name: String): Boolean {
+                    deletes++
+                    if (refuses) throw com.github.javakeyring.PasswordAccessException("refused")
+                    return kept.remove(name) != null
+                }
+            }
+            fun start() = Accounts(
+                store, keyringOf(KeyringSecrets("Mail (test)", if (windows) KeyringSecrets.WINDOWS_MAX_BYTES else null, other = { entries }) { null }), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+            ).also { it.migrate(dir.resolve("no-token.json")); it.startAll() }
+            val first = start()
+            first.add(SignedIn("ada@example.org", token("ada@example.org")))
+            assertEquals(emptyList(), first.leftSignIns())
+            refuses = true
+            val left = "Liberation Data Mail|ada@example.org"
+            assertEquals(left, first.signOut(Ids.account("ada@example.org"))?.left)
+            assertEquals(listOf(left), first.leftSignIns())
+            refuses = false
+            deletes = 0
+            val next = start()
+            if (windows) assertTrue(kept.isEmpty(), "$kept") else {
+                assertEquals(0, deletes, "the Keychain may ask at every start")
+                assertEquals(listOf(left), next.leftSignIns())
+                // Signed in to again, it isn't an old one, and isn't removed.
+                next.add(SignedIn("ada@example.org", token("ada@example.org")))
+                assertEquals(emptyList(), next.leftSignIns())
+                assertEquals(emptyList(), next.removeLeftNow())
+                assertTrue("ada@example.org" in kept)
+                refuses = true
+                assertEquals(left, next.signOut(Ids.account("ada@example.org"))?.left)
+                refuses = false
+                assertEquals(emptyList(), next.removeLeftNow())
+                // Signed in to again and out of, its sign-in gone this time: none is left from the time before.
+                next.add(SignedIn("ada@example.org", token("ada@example.org")))
+                refuses = true
+                assertEquals(left, next.signOut(Ids.account("ada@example.org"))?.left)
+                refuses = false
+                next.add(SignedIn("ada@example.org", token("ada@example.org")))
+                assertNull(next.signOut(Ids.account("ada@example.org"))?.left)
+            }
+            assertTrue(kept.isEmpty(), "$kept")
+            assertEquals(emptyList(), next.leftSignIns())
+            assertFalse(Files.exists(dir.resolve(Accounts.LEFT_IN_KEYRING)))
+        }
+    }
+
+    @Test
+    fun `of several sign-ins left, those the keyring lets go of are removed, and the others stay left (#843)`() {
+        val (ada, cy) = listOf("ada@example.org", "cy@example.com")
+        val kept = HashMap<String, String>()
+        var refused = setOf(ada, cy)
+        val entries = object : Entries {
+            override fun get(name: String) = kept[name]
+            override fun set(name: String, value: String) { kept[name] = value }
+            override fun delete(name: String): Boolean = if (name in refused) throw com.github.javakeyring.PasswordAccessException("refused") else kept.remove(name) != null
+        }
+        val accounts = Accounts(
+            store, keyringOf(KeyringSecrets("Mail (test)", null, other = { entries }) { null }), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        for (email in listOf(ada, cy)) {
+            accounts.add(SignedIn(email, token(email)))
+            accounts.signOut(Ids.account(email))
+        }
+        assertEquals(listOf("Liberation Data Mail|$ada", "Liberation Data Mail|$cy"), accounts.leftSignIns())
+        refused = setOf(cy)
+        assertEquals(listOf("Liberation Data Mail|$cy"), accounts.removeLeftNow())
+        assertEquals(setOf(cy), kept.keys.toSet())
+        assertEquals(listOf("Liberation Data Mail|$cy"), accounts.leftSignIns())
     }
 
     @Test

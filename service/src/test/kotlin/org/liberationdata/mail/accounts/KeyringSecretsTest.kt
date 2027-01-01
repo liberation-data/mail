@@ -1,7 +1,9 @@
 package org.liberationdata.mail.accounts
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.github.javakeyring.Keyring
 import com.github.javakeyring.PasswordAccessException
+import com.github.javakeyring.internal.KeyringBackend
 import com.github.javakeyring.internal.freedesktop.SimpleCollection
 import org.liberationdata.mail.imap.ImapRequest
 import org.liberationdata.mail.imap.ImapSettingsException
@@ -44,6 +46,8 @@ class KeyringSecretsTest {
             secrets.delete(name)
         }
         assertNull(secrets.get(name))
+        // None there is no refusal: on a Mac that goes by the library's words ([LibraryEntries]).
+        secrets.delete(name)
         // Looked for by release.yml on Windows: this test passes without trying anything where it isn't asked to.
         println("The system keyring was tried")
     }
@@ -227,6 +231,28 @@ class KeyringSecretsTest {
         secrets.put(ada, "a".repeat(3000))
         entries.kept.remove("$ada#a2")
         assertNull(secrets.get(ada))
+    }
+
+    /** java-keyring over [backend], in place of this computer's. */
+    private fun library(backend: KeyringBackend) =
+        Keyring::class.java.getDeclaredConstructor(KeyringBackend::class.java).apply { isAccessible = true }.newInstance(backend)
+
+    @Test
+    fun `a delete the Keychain refuses is told from none there, by the library's words (#843)`() {
+        // What java-keyring 1.0.4 says on a Mac, of an entry not there and of one it couldn't read or delete.
+        val none = "No password to delete. No stored credentials match Mail account: $ada"
+        for (why in listOf(none, "No password to delete. Failed to get credential. User canceled the operation.", "Failed to get credential. The user name or passphrase you entered is not correct.", null)) {
+            val backend = object : KeyringBackend {
+                override fun getPassword(service: String, account: String): String = throw PasswordAccessException("not asked for: it may ask the person")
+                override fun setPassword(service: String, account: String, password: String) = error("not asked for")
+                override fun deletePassword(service: String, account: String) = throw PasswordAccessException(why)
+                override fun close() {}
+            }
+            fun secrets(mac: Boolean) = KeyringSecrets("Mail (test)", null, other = { LibraryEntries(library(backend), "Mail (test)", mac) }) { null }
+            if (why == none) secrets(mac = true).delete(ada) else assertFailsWith<SecretNotRemovedException>("$why") { secrets(mac = true).delete(ada) }
+            // KWallet and Credential Manager don't say which.
+            secrets(mac = false).delete(ada)
+        }
     }
 
     @Test

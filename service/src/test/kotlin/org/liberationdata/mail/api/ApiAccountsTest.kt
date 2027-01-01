@@ -461,6 +461,19 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `a sign-in the keyring kept of an account signed out of is given, and removed as the app asks (#843)`() {
+        assertEquals(emptyList<String>(), call("GET", "/api/accounts").second["left"])
+        secrets.put("imap:bo@example.net", "a password")
+        Files.writeString(dir.resolve(Accounts.LEFT_IN_KEYRING), "imap:bo@example.net")
+        assertEquals(listOf("Liberation Data Mail|imap:bo@example.net"), call("GET", "/api/accounts").second["left"])
+        assertEquals(403, call("POST", "/api/keyring/remove", withSecret = false).first)
+        assertEquals("a password", secrets.get("imap:bo@example.net"))
+        assertEquals(200 to mapOf("left" to emptyList<String>()), call("POST", "/api/keyring/remove"))
+        assertNull(secrets.get("imap:bo@example.net"))
+        assertEquals(emptyList<String>(), call("GET", "/api/accounts").second["left"])
+    }
+
+    @Test
     fun `the light status says each account's sign-in, as the list does, for the app to read rather than an error's words`() {
         @Suppress("UNCHECKED_CAST")
         val each = call("GET", "/api/sync/status?light=1").second["accounts"] as List<Map<String, Any?>>

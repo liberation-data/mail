@@ -192,6 +192,10 @@ class KeyringTest {
             assertEquals(emptyList(), list.all())
             assertEquals("signed-in", signIn("bo@example.org").state)
             assertNotNull(FileSecrets(file).get("bo@example.org"))
+            // What is left is in the keyring that isn't here: not offered to be removed, and not forgotten either (#843).
+            assertEquals(emptyList(), accounts.leftSignIns())
+            assertEquals(emptyList(), accounts.removeLeftNow())
+            assertEquals(listOf(ada), Files.readAllLines(dir.resolve(Accounts.LEFT_IN_KEYRING)))
         } finally {
             accounts.runs().forEach { it.stop() }
             store.close()
@@ -358,6 +362,49 @@ class KeyringTest {
             accounts.startAll()
             until("not started: $log") { accounts.runs().size == 1 }
             assertTrue(log.any { "Removing what signing out left in the keyring stopped" in it }, "$log")
+            assertEquals(emptyList(), accounts.leftSignIns(), "the list of accounts is given all the same")
+        }
+    }
+
+    @Test
+    fun `what signing out left is asked to be unlocked for as the person removes it, and isn't said to be gone while it is locked (#843)`() {
+        withAccounts(ada) { accounts ->
+            accounts.startAll()
+            until("not started") { accounts.runs().size == 1 }
+            fake.silent = setOf("Delete")
+            val left = listOf("${KeyringSecrets.SERVICE}|$ada")
+            assertEquals(left.single(), accounts.signOut(Ids.account(ada))?.left)
+            assertEquals(left, accounts.leftSignIns())
+            fake.silent = emptySet()
+            fake.locked = true
+            fake.answer = false
+            val before = fake.asked.get()
+            assertEquals(left, accounts.removeLeftNow())
+            assertEquals(before + 1, fake.asked.get())
+            assertEquals(emptyList(), accounts.leftSignIns(), "not offered while it is locked: tried again as it opens")
+            fake.answer = true
+            told.clear()
+            assertEquals(emptyList(), accounts.removeLeftNow())
+            assertTrue(told.isNotEmpty(), "another window still shows it: told with no account left too")
+            assertEquals(before + 2, fake.asked.get())
+            assertTrue(fake.entries.isEmpty())
+        }
+    }
+
+    @Test
+    fun `what signing out left goes as the open keyring is tried again for another account, and the window is told (#843)`() {
+        // Given by neither: both are tried again and again.
+        fake.silent = setOf("GetSecret", "Delete")
+        withAccounts(ada, "bo@example.org") { accounts ->
+            accounts.startAll()
+            until("not open") { accounts.keyringState == KeyringState.OPEN }
+            accounts.signOut(Ids.account(ada))
+            assertEquals(listOf("${KeyringSecrets.SERVICE}|$ada"), accounts.leftSignIns())
+            told.clear()
+            fake.silent = setOf("GetSecret")
+            until("not removed") { accounts.leftSignIns().isEmpty() }
+            until("the window isn't told") { told.isNotEmpty() }
+            assertEquals(emptyList(), accounts.runs().map { it.email })
         }
     }
 

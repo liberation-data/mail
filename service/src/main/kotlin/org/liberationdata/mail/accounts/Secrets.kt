@@ -27,6 +27,9 @@ interface Secrets {
     /** Whether a [get] may put a question to the person by itself: not read again and again, then. */
     val asksToRead: Boolean get() = false
 
+    /** Whether a [delete] may ask the person even so: not tried by itself after one that failed (#843). */
+    val asksToRemove: Boolean get() = false
+
     /** Asks the person to unlock it, if it is locked, and waits for them. Nothing else here asks for that. */
     fun unlock() {}
 
@@ -90,6 +93,9 @@ class KeyringSecrets internal constructor(
 
     /** The Keychain may, of an app it doesn't know, and KWallet by its own name. Credential Manager doesn't, but what it fails to give is taken for no entry ([get]): nothing to read again. */
     override val asksToRead get() = entries == null
+
+    /** The same two. Credential Manager never does. */
+    override val asksToRemove get() = entries == null && maxBytes == null
 
     override fun unlock() {
         entries?.unlock()
