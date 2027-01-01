@@ -53,10 +53,18 @@ const accountIn = (accountOf: AccountOf, kind: CopyKind, value: string): string 
 }
 
 /**
+ * Noted in the page's storage once it has been written anew (#870): a Mail before this removed values from it (copies
+ * sent or signed out of, where Mail was left) and left their bytes in Chromium's files. Until noted, each start writes
+ * it anew, whether or not it finds copies to move.
+ */
+export const WRITTEN_ANEW_KEY = 'mail.pageStorageWrittenAnew'
+
+/**
  * The copies of [kinds] as a Storage: the app's files where the app lends them, else undefined (localStorage is used).
  * The first one asked for a kind moves what localStorage kept of it before into the app's files, once each is in one
- * (a crash between leaves both, and the copy kept already wins), then has the page's storage written anew. When the
- * app can't keep them, localStorage is used this time, as before.
+ * (a crash between leaves both, and the copy kept already wins), then has the page's storage written anew; so too when
+ * it finds none, until that has been done once in this profile (WRITTEN_ANEW_KEY). When the app can't keep them,
+ * localStorage is used this time, as before.
  */
 export function copyStorage(kinds: readonly CopyKind[], accountOf: AccountOf, storage: () => Storage | undefined = () => globalThis.localStorage): Storage | undefined {
   const copies = native()?.pageCopies
@@ -108,9 +116,11 @@ function adoptFromStorage(copies: PageCopiesNative, kinds: readonly CopyKind[], 
   if (!todo.length) return true
   let s: Storage | undefined
   let found: { key: string; kind: CopyKind; id: string; value: string }[]
+  let neverWrittenAnew: boolean
   try {
     s = storage()
     if (!s) return true
+    neverWrittenAnew = s.getItem(WRITTEN_ANEW_KEY) === null
     found = []
     for (let i = 0; i < s.length; i++) {
       const key = s.key(i)
@@ -129,14 +139,15 @@ function adoptFromStorage(copies: PageCopiesNative, kinds: readonly CopyKind[], 
     } catch {
       // Removed at the next start, which finds them kept already.
     }
-    // Both modules ask as Mail starts: one rewrite for them, once both have moved theirs.
-    if (!rewriteQueued) {
-      rewriteQueued = true
-      void Promise.resolve().then(() => {
-        rewriteQueued = false
-        rewritePageStorage(storage)
-      })
-    }
+  }
+  // Both modules ask as Mail starts: one rewrite for them, once both have moved theirs. With no copies found too, in a
+  // profile whose storage was never written anew: a Mail before left what it removed in the files (#870).
+  if ((found.length || neverWrittenAnew) && !rewriteQueued) {
+    rewriteQueued = true
+    void Promise.resolve().then(() => {
+      rewriteQueued = false
+      rewritePageStorage(storage)
+    })
   }
   for (const k of todo) adopted.add(k)
   return true
@@ -148,16 +159,17 @@ function adoptFromStorage(copies: PageCopiesNative, kinds: readonly CopyKind[], 
  * files next compact. The page waits for the app while it clears it, so nothing of the page reads the storage cleared
  * or writes to it before it is written again: done by the time this returns. A crash before it is written again loses
  * only preferences: never while it holds a copy of a kind not moved to the app's files (the app couldn't keep them), as
- * that draft or message is kept nowhere else. Nothing happens without the app.
+ * that draft or message is kept nowhere else. Nothing happens without the app. Once written again, it is noted as
+ * written anew (WRITTEN_ANEW_KEY), which no start then does again unasked. True once the app has cleared it.
  */
-export function rewritePageStorage(storage: () => Storage | undefined = () => globalThis.localStorage, drop: (key: string) => boolean = () => false): void {
+export function rewritePageStorage(storage: () => Storage | undefined = () => globalThis.localStorage, drop: (key: string) => boolean = () => false): boolean {
   const clear = native()?.clearPageStorage
-  if (!clear) return
+  if (!clear) return false
   let s: Storage | undefined
   let kept: [string, string][]
   try {
     s = storage()
-    if (!s) return
+    if (!s) return false
     kept = []
     for (let i = 0; i < s.length; i++) {
       const key = s.key(i)
@@ -165,7 +177,7 @@ export function rewritePageStorage(storage: () => Storage | undefined = () => gl
       if (key === null || value === null || drop(key)) continue
       if (copyOf(key, KINDS)) {
         // A copy kept only here: not cleared at all, rather than lost should Mail stop before it is written back.
-        if (!copyOf(key, [...adopted])) return
+        if (!copyOf(key, [...adopted])) return false
         // One of a kind moved to the app's files is never written back: the files have it, or it is of an account
         // signed out of.
         continue
@@ -173,15 +185,15 @@ export function rewritePageStorage(storage: () => Storage | undefined = () => gl
       kept.push([key, value])
     }
   } catch {
-    return
+    return false
   }
   let cleared: boolean
   try {
     cleared = clear() === true
   } catch {
-    return
+    return false
   }
-  if (!cleared) return
+  if (!cleared) return false
   try {
     // Removed first: Chromium tells this page's cache of the storage that it was cleared only after the page goes on,
     // and a cache still holding a value may not send the same one again; changed now, it is sent, and kept then.
@@ -189,9 +201,13 @@ export function rewritePageStorage(storage: () => Storage | undefined = () => gl
       s.removeItem(key)
       s.setItem(key, value)
     }
+    // Noted last: should Mail stop before, the next start writes it anew again.
+    s.removeItem(WRITTEN_ANEW_KEY)
+    s.setItem(WRITTEN_ANEW_KEY, '1')
   } catch {
-    // Storage refused: those preferences start as new.
+    // Storage refused: those preferences start as new, and the next start writes it anew again.
   }
+  return true
 }
 
 /** For tests: as a page that starts again. */

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { copyStorage, resetPageStorageForTests, rewritePageStorage } from './pageStorage'
+import { copyStorage, resetPageStorageForTests, rewritePageStorage, WRITTEN_ANEW_KEY } from './pageStorage'
 
 /* The page's storage written anew (#814), against a made-up desktop app. */
 describe('the page’s storage written anew', () => {
@@ -28,9 +28,10 @@ describe('the page’s storage written anew', () => {
   it('writes back what it kept but what is dropped', () => {
     localStorage.setItem('mail.newestFirst', '0')
     localStorage.setItem('desk.mail.sidebar.mail.account.ada@example.org', 'folded')
-    rewritePageStorage(undefined, key => key.includes('ada@example.org'))
+    expect(rewritePageStorage(undefined, key => key.includes('ada@example.org'))).toBe(true)
     expect(clears).toBe(1)
-    expect(Object.keys(localStorage).sort()).toEqual(['mail.newestFirst'])
+    // Noted as written anew, so no start does it again unasked (#870).
+    expect(Object.keys(localStorage).sort()).toEqual(['mail.newestFirst', WRITTEN_ANEW_KEY])
   })
 
   it('is done by the time it returns, so nothing of the page reads the storage cleared, as the first look would be shown again', () => {
@@ -57,13 +58,13 @@ describe('the page’s storage written anew', () => {
     // The app clears Chromium's storage, which this page's cache hears of only later: its values are still there.
     ;(globalThis as { mailNative?: unknown }).mailNative = { clearPageStorage: () => true }
     rewritePageStorage(() => page)
-    expect(done).toEqual(['remove mail.newestFirst', 'set mail.newestFirst'])
+    expect(done).toEqual(['remove mail.newestFirst', 'set mail.newestFirst', `remove ${WRITTEN_ANEW_KEY}`, `set ${WRITTEN_ANEW_KEY}`])
   })
 
   it('doesn’t clear it while it holds a copy of a kind not moved to the app’s files, as a crash before it is written back would lose that draft', () => {
     localStorage.setItem('mail.newestFirst', '0')
     localStorage.setItem('mail.draftCopy:d-1', '{"id":"d-1"}')
-    rewritePageStorage(undefined, () => false)
+    expect(rewritePageStorage(undefined, () => false)).toBe(false)
     expect(clears).toBe(0)
     expect(Object.keys(localStorage).sort()).toEqual(['mail.draftCopy:d-1', 'mail.newestFirst'])
   })
@@ -72,7 +73,8 @@ describe('the page’s storage written anew', () => {
     answer = false
     localStorage.setItem('mail.newestFirst', '0')
     localStorage.setItem('mail.account.x', '1')
-    rewritePageStorage(undefined, () => true)
+    expect(rewritePageStorage(undefined, () => true)).toBe(false)
+    // Not noted as written anew: the next start tries again.
     expect(Object.keys(localStorage).sort()).toEqual(['mail.account.x', 'mail.newestFirst'])
   })
 
@@ -82,5 +84,82 @@ describe('the page’s storage written anew', () => {
     rewritePageStorage()
     expect(localStorage.getItem('mail.newestFirst')).toBe('0')
     expect(copyStorage(['draft'], () => null)).toBeUndefined()
+  })
+})
+
+/* The first start with #870: the page's storage written anew once in each profile, whether or not copies are found. */
+describe('the page’s storage written anew once, with no copies to move', () => {
+  let answer: boolean
+  let clears: number
+  const files = { list: () => [], put: () => {}, remove: () => {}, adopt: () => true }
+  const nextTick = () => new Promise(resolve => setTimeout(resolve, 0))
+  beforeEach(() => {
+    localStorage.clear()
+    resetPageStorageForTests()
+    answer = true
+    clears = 0
+    ;(globalThis as { mailNative?: unknown }).mailNative = {
+      pageCopies: files,
+      clearPageStorage: () => {
+        clears++
+        if (answer) localStorage.clear()
+        return answer
+      },
+    }
+  })
+  afterEach(() => {
+    delete (globalThis as { mailNative?: unknown }).mailNative
+    localStorage.clear()
+  })
+
+  it('writes it anew at the first start, though it finds no copy, keeping what is live, then notes it', async () => {
+    localStorage.setItem('mail.newestFirst', '0')
+    localStorage.setItem('mail.firstLook', 'seen 2')
+    copyStorage(['draft', 'removal'], () => null)
+    copyStorage(['outbox'], () => null)
+    await nextTick()
+    // Once for both kinds' modules.
+    expect(clears).toBe(1)
+    expect(Object.keys(localStorage).sort()).toEqual(['mail.firstLook', 'mail.newestFirst', WRITTEN_ANEW_KEY])
+    expect(localStorage.getItem('mail.newestFirst')).toBe('0')
+  })
+
+  it('doesn’t at a later start, once noted', async () => {
+    localStorage.setItem('mail.newestFirst', '0')
+    copyStorage(['draft', 'removal'], () => null)
+    copyStorage(['outbox'], () => null)
+    await nextTick()
+    expect(clears).toBe(1)
+    resetPageStorageForTests()
+    copyStorage(['draft', 'removal'], () => null)
+    copyStorage(['outbox'], () => null)
+    await nextTick()
+    expect(clears).toBe(1)
+  })
+
+  it('isn’t noted when the app didn’t clear it, so the next start tries again', async () => {
+    answer = false
+    localStorage.setItem('mail.newestFirst', '0')
+    copyStorage(['draft', 'removal'], () => null)
+    copyStorage(['outbox'], () => null)
+    await nextTick()
+    expect(clears).toBe(1)
+    expect(localStorage.getItem(WRITTEN_ANEW_KEY)).toBeNull()
+    answer = true
+    resetPageStorageForTests()
+    copyStorage(['draft', 'removal'], () => null)
+    copyStorage(['outbox'], () => null)
+    await nextTick()
+    expect(clears).toBe(2)
+    expect(localStorage.getItem(WRITTEN_ANEW_KEY)).toBe('1')
+  })
+
+  it('isn’t noted while a copy of a kind not yet moved keeps it from being cleared', async () => {
+    localStorage.setItem('mail.outbox:send-1', '{}')
+    // Only the drafts' module has asked: the Outbox's copy is kept only here, so the storage isn't cleared.
+    copyStorage(['draft', 'removal'], () => null)
+    await nextTick()
+    expect(clears).toBe(0)
+    expect(localStorage.getItem(WRITTEN_ANEW_KEY)).toBeNull()
   })
 })

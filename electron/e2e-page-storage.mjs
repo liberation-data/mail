@@ -7,11 +7,14 @@
 //      and its bytes are gone from the LevelDB files;
 //   2. a value removed from localStorage stays in those files, as Chromium leaves it until they compact (the issue);
 //   3. signing out of an account deletes its copies' folder, and has the page's storage written anew: the removed value,
-//      and the account's address, are gone from the files; a preference kept there stays, also after a reload.
+//      and the account's address, are gone from the files; a preference kept there stays, also after a reload;
+//   4. a profile whose files hold only values removed by a Mail before the fix (#870), with no copy left to move: the
+//      first start writes the page's storage anew all the same, so no file of it holds them, the preference stays, and
+//      a second start doesn't write it anew again.
 //
 //   node electron/e2e-page-storage.mjs     (Linux only; needs npm run build:electron; npm run electron:test runs it too)
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -28,6 +31,24 @@ const BOB = 'bob@example.org'
 const COPY_MARK = 'e2e-copy-marker-7f3a'
 const REMOVED_MARK = 'e2e-removed-marker-91c2'
 const DRAFT_ID = 'd-00000000e2e00001'
+// Made up, for #870: values a Mail before removed from the page's storage, left in its files.
+const OLD_OUTBOX_MARK = 'MARKER-870-outbox-5d1e'
+const OLD_WHERE_MARK = 'MARKER-870-where-b07a'
+const AGAIN_MARK = 'MARKER-870-again-c3f9'
+// Where the page notes that its storage was written anew once (src/pageStorage.ts).
+const WRITTEN_ANEW = 'mail.pageStorageWrittenAnew'
+
+/** Whether [text] is in any file under the profile's Local Storage, as Latin-1 or as UTF-16. */
+function inLocalStorage(profile, text) {
+  const files = dir => (existsSync(dir) ? readdirSync(dir).flatMap(name => {
+    const path = join(dir, name)
+    return statSync(path).isDirectory() ? files(path) : [path]
+  }) : [])
+  return files(join(profile, 'Local Storage')).some(path => {
+    const bytes = readFileSync(path)
+    return bytes.includes(Buffer.from(text, 'latin1')) || bytes.includes(Buffer.from(text, 'utf16le'))
+  })
+}
 
 /** Whether [text] is in Chromium's localStorage files of the profile, as Latin-1 or as UTF-16 (as it keeps values). */
 function inLevelDb(profile, text) {
@@ -97,7 +118,41 @@ export async function pageStorage() {
     await mail.main(`win.webContents.reload()`)
     await mail.lists()
     assert.equal(await mail.page(`localStorage.getItem('mail.newestFirst')`), '0', 'and stays after a reload')
-    console.log('Page storage: copies moved to the app’s files, and signing out leaves nothing of the account in localStorage’s files')
+
+    // 4. As a Mail before the fix left it (#870): values it removed (an Outbox copy, where Mail was left) in the files,
+    // no copy left to move, and the page's storage never written anew at a start.
+    await mail.page(`localStorage.setItem('mail.outbox:s-870', '${OLD_OUTBOX_MARK}'); localStorage.setItem('mail.whereLeft', JSON.stringify({ place: '${OLD_WHERE_MARK}', threads: [] })); true`)
+    await written(OLD_OUTBOX_MARK, 'the Outbox copy in the files')
+    await written(OLD_WHERE_MARK, 'where Mail was left in the files')
+    await mail.page(`localStorage.removeItem('mail.outbox:s-870'); localStorage.removeItem('mail.whereLeft'); localStorage.removeItem('${WRITTEN_ANEW}'); true`)
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    await flush()
+    await mail.main(`require('electron').app.quit()`)
+    await mail.quits()
+    for (const mark of [OLD_OUTBOX_MARK, OLD_WHERE_MARK]) assert.ok(inLevelDb(profile, mark), `${mark}, removed, is still in the files`)
+    mail = await launch(dir)
+    await mail.lists()
+    for (const mark of [OLD_OUTBOX_MARK, OLD_WHERE_MARK]) await until(async () => (await flush(), !inLocalStorage(profile, mark)), `${mark}’s bytes gone from every file of the page’s storage`)
+    assert.equal(await mail.page(`localStorage.getItem('mail.newestFirst')`), '0', 'the preference stays')
+    assert.equal(await mail.page(`localStorage.getItem('mail.firstLook') !== null`), true, 'and the first look is still seen')
+    assert.notEqual(await mail.page(`localStorage.getItem('${WRITTEN_ANEW}')`), null, 'noted as written anew')
+
+    // A second start doesn't write it anew again: a value removed now stays in the files, as Chromium leaves it.
+    await mail.page(`localStorage.setItem('mail.e2eAgain', '${AGAIN_MARK}'); true`)
+    await written(AGAIN_MARK, 'the value in the files')
+    await mail.page(`localStorage.removeItem('mail.e2eAgain'); true`)
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    await flush()
+    await mail.main(`require('electron').app.quit()`)
+    await mail.quits()
+    assert.ok(inLevelDb(profile, AGAIN_MARK), 'removed, it is still in the files')
+    mail = await launch(dir)
+    await mail.lists()
+    await new Promise(resolve => setTimeout(resolve, 2000))
+    await flush()
+    assert.ok(inLevelDb(profile, AGAIN_MARK), 'the second start didn’t write the page’s storage anew')
+    assert.equal(await mail.page(`localStorage.getItem('mail.newestFirst')`), '0', 'the preference stays')
+    console.log('Page storage: copies moved to the app’s files, signing out leaves nothing of the account in localStorage’s files, and the first start with the fix writes it anew once')
   } catch (error) {
     throw new Error(`${error.message}\n${mail?.output ?? ''}`, { cause: error })
   } finally {

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Draft } from './drafts'
 import type { Queued } from './outbox'
+import { WRITTEN_ANEW_KEY } from './pageStorage'
 
 /*
  * Signing out erases the account's data from disk, not only from Mail's view: the page's own storage too. The copies it
@@ -186,7 +187,7 @@ describe('signing out drops what the page keeps of the account', () => {
       // them. None of the copies moved is written back, the rest is.
       await waitFor(() => expect(cleared).toHaveLength(1))
       expect(cleared[0]).toEqual([FOLD(ADA), FOLD(BOB), 'mail.newestFirst', 'mail.whereLeft'])
-      await waitFor(() => expect(Object.keys(localStorage).sort()).toEqual([FOLD(ADA), FOLD(BOB), 'mail.newestFirst', 'mail.whereLeft']))
+      await waitFor(() => expect(Object.keys(localStorage).sort()).toEqual([FOLD(ADA), FOLD(BOB), 'mail.newestFirst', WRITTEN_ANEW_KEY, 'mail.whereLeft']))
     })
 
     it('leaves them in localStorage, and uses them there, when the app can’t keep them', async () => {
@@ -209,8 +210,8 @@ describe('signing out drops what the page keeps of the account', () => {
       expect(fileKeys()).toEqual(['draft:d-00000000000000b1', 'outbox:send-0000000000b1'])
       await waitFor(() => expect(cleared).toHaveLength(2))
       // What it held as it was cleared: the account's fold and where Mail was left removed already, so not written back.
-      expect(cleared[1]).toEqual([FOLD(BOB), 'mail.newestFirst'])
-      expect(Object.keys(localStorage).sort()).toEqual([FOLD(BOB), 'mail.newestFirst'])
+      expect(cleared[1]).toEqual([FOLD(BOB), 'mail.newestFirst', WRITTEN_ANEW_KEY])
+      expect(Object.keys(localStorage).sort()).toEqual([FOLD(BOB), 'mail.newestFirst', WRITTEN_ANEW_KEY])
       expect(localStorage.getItem('mail.newestFirst')).toBe('0')
     })
 
@@ -340,7 +341,7 @@ describe('signing out drops what the page keeps of the account', () => {
       localStorage.setItem(FOLD('ada@example.org.au'), 'folded')
       await signOutOfAda()
       await waitFor(() => expect(cleared).toHaveLength(2))
-      expect(Object.keys(localStorage).sort()).toEqual([FOLD('ada@example.org.au'), FOLD(BOB), FOLD('nada@example.org'), 'mail.newestFirst'])
+      expect(Object.keys(localStorage).sort()).toEqual([FOLD('ada@example.org.au'), FOLD(BOB), FOLD('nada@example.org'), 'mail.newestFirst', WRITTEN_ANEW_KEY])
     })
 
     it('signing out of one of two accounts of one address keeps the other’s draft and Outbox message', async () => {
