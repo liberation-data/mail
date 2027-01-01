@@ -53,6 +53,8 @@
 //                   account has that)
 //   signedIn(accounts)  a sign-in completed: [the account's id, its address]. The app keeps copies under them again, the
 //                   only thing that does after signedOut (src/accounts.ts signedInTo)
+//   packaged        true in a packaged app, false run from source: whether Mail says its version or its commit
+//                   (src/version.ts)
 //   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
 //                   app's log (src/swipe.tsx), as console lines the app picks out
 const { contextBridge, ipcRenderer } = require('electron');
@@ -241,6 +243,7 @@ contextBridge.exposeInMainWorld('mailNative', {
         )
         .then(({ unsaved, saved }) => ipcRenderer.send('mail:drafts-flushed', id, unsaved, saved));
     }),
+  packaged: process.argv.includes('--mail-packaged'),
   swipeLog: process.argv.includes('--mail-swipe-log'),
   window: {
     minimize: () => ipcRenderer.send('mail:window', 'minimize'),

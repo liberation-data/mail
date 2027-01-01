@@ -86,6 +86,12 @@ textarea {
   transform: translateX(-50%);
 }
 
+/* A Mail run from source: its commit where Desk's About has the version, set as that is (#845). */
+.about-build {
+  display: block;
+  margin-bottom: var(--desk-space-1);
+}
+
 .about-icon {
   /* The app's own icon, which draws its rounded square and margin. */
   inline-size: 96px;

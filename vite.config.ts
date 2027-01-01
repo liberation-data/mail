@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import { loadEnv } from 'vite'
@@ -7,12 +8,22 @@ import { colorSchemeScript } from '@liberation-data/desk'
 // The changes the page may ask of the service, the same as in the desktop app.
 import protocol from './electron/app-protocol.cjs'
 
+/** The commit this is built from and its day, for a Mail run from source to say (src/version.ts); null without git. */
+function commit(): { hash: string; date: string } | null {
+  try {
+    const [hash, date] = execFileSync('git', ['log', '-1', '--format=%h %cs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(' ')
+    return hash && date ? { hash, date } : null
+  } catch {
+    return null // no git, or not a checkout (the source as a zip)
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', 'MAIL_')
-  // The version About shows: package.json's, which a release build sets from its tag (.github/workflows/release.yml).
+  // The version a packaged Mail shows: package.json's, which a release build sets from its tag (.github/workflows/release.yml).
   const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
   return {
-    define: { __MAIL_VERSION__: JSON.stringify(version) },
+    define: { __MAIL_VERSION__: JSON.stringify(version), __MAIL_COMMIT__: JSON.stringify(commit()) },
     plugins: [
       react(),
       {

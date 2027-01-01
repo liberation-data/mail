@@ -31,6 +31,11 @@ function load({ argv = [], answers = {}, invokes = {} } = {}) {
   return { native: exposed.mailNative, menus: () => sent.filter(([c]) => c === 'mail:menus'), focus, sent, invoked, heard }
 }
 
+it('preload: tells the page whether the app is packaged (#845)', () => {
+  expect(load().native.packaged).toBe(false)
+  expect(load({ argv: ['electron', '--mail-packaged'] }).native.packaged).toBe(true)
+})
+
 it('preload: tells the page to record its swipes only when the app says so (MAIL_SWIPE_LOG)', () => {
   expect(load().native.swipeLog).toBe(false)
   expect(load({ argv: ['electron', '--mail-swipe-log'] }).native.swipeLog).toBe(true)
