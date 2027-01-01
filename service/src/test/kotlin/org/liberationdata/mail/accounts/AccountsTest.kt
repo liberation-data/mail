@@ -432,6 +432,26 @@ class AccountsTest {
     }
 
     @Test
+    fun `three at one address, of which the list has one, wrongly or not, are all listed under names of their own, the same at each start (#840)`() {
+        val file = AccountList(dir.resolve("accounts.json"))
+        for (id in listOf("microsoft:bo@example.net", "imap:bo@example.net")) store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+        for (first in listOf("gmail", "microsoft", "imap")) {
+            // The first is the one put right: the store has no Gmail account then.
+            if (first == "microsoft") store.saveAccount(AccountNode("gmail:bo@example.net", "gmail", "bo@example.net"))
+            file.save(listOf(AccountEntry("bo@example.net", name = "Bo", provider = first)))
+            val seen = (1..2).map { _ ->
+                accounts().run { migrate(dir.resolve("no-token.json")); startAll() }
+                file.all()
+            }
+            assertEquals(seen[0], seen[1])
+            val its = seen[0]
+            assertEquals(store.accounts().map { it.id }.toSet(), its.map { it.id }.toSet())
+            assertEquals("bo@example.net" to "Bo", its[0].let { it.named to it.name })
+            assertEquals(its.drop(1).map { "bo@example.net/${it.provider}" }, its.drop(1).map { it.named })
+        }
+    }
+
+    @Test
     fun `an account's name is its address but where another has it, stays as others come and go, and is never given twice (#840)`() {
         val a = emptyList<AccountEntry>().with(AccountEntry("bo@example.net", provider = "imap"))
         assertEquals(listOf("bo@example.net"), a.map { it.named })

@@ -210,7 +210,7 @@ export function createOutbox({
   /** The accounts, as the log names the one a message goes from by its place among them. */
   accountsNow = () => knownAccounts()?.accounts,
   /**
-   * The addresses Mail is signed in to (null: not known), so a message kept for one signed out since (Mail stopped before
+   * What the accounts Mail is signed in to are called (null: not known), so a message kept for one signed out since (Mail stopped before
    * the page dropped it) is dropped at start rather than offered again, as drafts' copies are.
    */
   accounts = undefined as (() => Promise<readonly string[] | null>) | undefined,
@@ -443,8 +443,8 @@ export function createOutbox({
       }
     },
     /**
-     * The account [out] signed out of: what is kept of its messages goes now, not at the next start. One naming only its
-     * address stays while another account has that, as whose it is can't be told.
+     * The account [out] signed out of: what is kept of its messages goes now, not at the next start. One that says only
+     * what its account is called stays while another is called that, as whose it is can't be told.
      */
     forgetAccount(out: SignedOut) {
       for (const { message } of kept?.list() ?? []) {

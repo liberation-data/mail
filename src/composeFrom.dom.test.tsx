@@ -96,6 +96,22 @@ describe('From, with aliases', () => {
     expect(outbox.items[0]!.message.fromAddress).toBeUndefined()
   })
 
+  it('one written to go from an account signed out of since asks for another in From, though only one is left, and goes from that (#840)', async () => {
+    accounts = [{ id: `microsoft:${ADA}`, email: ADA, handle: `${ADA}/microsoft`, name: 'Ada', state: 'signed-in', provider: 'microsoft' }]
+    kept = [{ id: 'd-gone', rev: 1, account: ADA, fromAddress: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.com', cc: '', bcc: '', subject: 'Order', html: '<p>Yes</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 }]
+    const { drafts, draftRoute } = await import('./drafts')
+    await drafts.load()
+    const { outbox, from } = await compose(draftRoute('d-gone'))
+    await waitFor(() => expect(from().textContent).not.toContain(ADA))
+    fireEvent.click(from())
+    fireEvent.click(document.querySelector('.desk-popup-list [role=option]')!)
+    // It stays, with the keyboard in it, once one is chosen.
+    await waitFor(() => expect(from().textContent).toContain(`Ada <${ADA}>`))
+    await send()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ account: `${ADA}/microsoft`, to: 'tess@example.com' })
+  })
+
   it('a new reply isn’t sent before the accounts are known, as it would go from another address than its message was sent to', async () => {
     let answer = () => {}
     const asked = globalThis.fetch

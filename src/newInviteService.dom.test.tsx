@@ -82,4 +82,25 @@ describe('New invitation, with the service', () => {
     fireEvent.click(within(form()).getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(outbox.items).toHaveLength(1))
   })
+
+  it('one taken back, written to go from an account signed out of since, asks for another in From, though only one is left (#840)', async () => {
+    vi.resetModules()
+    const app = await import('./app')
+    const { outbox, takenBack } = await import('./outbox')
+    const event = { summary: 'Planning', date: '2099-12-22', start: '08:00', end: '09:00' }
+    takenBack.set('send-000000000001', { message: { to: 'bo@example.net', subject: 'Planning', text: '', html: '', sendId: 'send-000000000001', account: `${ADA}/imap`, event }, route: 'invite', toShown: 'Bo', tries: 1, state: { k: 'failed', error: 'No.', uncertain: false } })
+    render(<app.App />)
+    await act(async () => answer())
+    act(() => {
+      const id = app.desk.openInstance('invite', { route: 'outbox:send-000000000001' })
+      app.desk.setRoute(id, 'outbox:send-000000000001')
+    })
+    await waitFor(() => expect(document.querySelector('form.new-invite')).toBeTruthy())
+    const form = within(document.querySelector<HTMLElement>('form.new-invite')!)
+    fireEvent.click(await form.findByRole('button', { name: /^From/ }))
+    fireEvent.click(document.querySelector('.desk-popup-list [role=option]')!)
+    await waitFor(() => expect(form.getByRole('button', { name: /^From/ }).textContent).toContain(ADA))
+    fireEvent.click(form.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(outbox.items.map(q => q.message.account)).toEqual([ADA]))
+  })
 })

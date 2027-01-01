@@ -241,6 +241,9 @@ export function NewInvitation() {
   const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
   const [from, setFrom] = useState<string | null>(() => restored?.message.account ?? change?.account ?? null)
   const fromNow = from ?? (senders[0] ? accountName(senders[0]) : null)
+  // As in Compose: with its account signed out of, another is the person's to choose, though only one is left (#840).
+  const chooses = useRef(false)
+  if (fromNow && senders.length && !accountNamed(fromNow, accounts?.accounts)) chooses.current = true
   // Until the accounts are known, neither is whose addresses aren't guests: Send waits for them (#275).
   const waiting = SOURCE === 'service' && !accounts
   // Who isn't a guest (#262): the From account's own address and its aliases, as the service leaves out; with no account to go from
@@ -397,7 +400,7 @@ export function NewInvitation() {
       <div className="compose-fields invite-fields">
         {day && <p className="invite-one-date">{oneDateWords(day)}</p>}
         {change?.version.after && <p className="invite-one-date">{(fromFixed ? fromDateAgainWords : fromDateWords)(change.version.date!)}</p>}
-        {!change && !fromFixed && senders.length > 1 && fromNow && (
+        {!change && !fromFixed && (senders.length > 1 || chooses.current) && fromNow && (
           <PopUpButton label="From" value={fromNow} onChange={setFrom} options={senders.map(a => ({ value: accountName(a), label: fromLabel(a) }))} />
         )}
         <TextField ref={what} label="What" value={form.summary} onChange={e => set('summary', e.target.value)} placeholder="Planning" error={shown.summary} />

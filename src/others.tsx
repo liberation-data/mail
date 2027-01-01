@@ -697,6 +697,9 @@ export function Compose() {
   const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo ?? elsewhere?.inReplyTo, answers) : null
   const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(accountName) })
   const fromMenu = fromChoices(senders, replying ? from : null, accounts?.accounts)
+  // The account it was to go from is signed out of: another is the person's to choose, though only one is left (#840). Shown from then on.
+  const chooses = useRef(false)
+  if (!replying && from && senders.length && !accountNamed(from, accounts?.accounts)) chooses.current = true
   /*
    * The address it goes from: the one chosen, or kept with it as it was written, while the account still has it; a new
    * reply starts from the one its message was sent to, though its account can't send now (it goes once it can); else the
@@ -1316,8 +1319,8 @@ export function Compose() {
       }}
     >
       <div className="compose-fields">
-        {from && (fromMenu.length > 1 || senders.length > 1) && (
-          fromMenu.length < 2 ? (
+        {from && (fromMenu.length > 1 || senders.length > 1 || chooses.current) && (
+          fromMenu.length < 2 && !chooses.current ? (
             // Fixed, so shown as text rather than a field that looks as if it could be typed in.
             <div className="desk-field" role="group" aria-label="From">
               <span className="desk-label" aria-hidden="true">From</span>

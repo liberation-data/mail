@@ -160,7 +160,7 @@ interface Native {
   /** The ids, as the service has them, of the accounts asked to be signed out of in this run of the app that no page said were ([signedOut]). */
   readonly signingOut?: () => readonly string[]
   /**
-   * A sign-in completed ([signedInTo]): the account's id and address, lowercased. The app keeps copies under them again.
+   * A sign-in completed ([signedInTo]): the account's id and what it is called, lowercased. The app keeps copies under them again.
    * With [at], an account the service lists as signed in to then: it lifts what [signedOut] refuses only when that is later
    * than the sign-out, as the list may have been asked for before it ([heardOf]).
    */
