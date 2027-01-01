@@ -2016,7 +2016,7 @@ class Accounts(
      *
      * All of 1 to 3 under this object's lock, which a sign-in takes too: it starts on an empty account, with a run of its
      * own that the old one's [AccountRun.stopped] says nothing about. Locks are always taken in that order: this, an
-     * IMAP connection's or the pictures', the store's.
+     * IMAP connection's or the pictures', the search index's against an erase ([SearchIndex.erasing]), the store's.
      */
     @Synchronized
     private fun forgetAccount(id: String): Forgotten? {

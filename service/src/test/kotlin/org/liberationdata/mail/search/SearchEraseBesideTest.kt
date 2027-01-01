@@ -9,17 +9,20 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.ForgetContent
 import org.liberationdata.mail.sync.NamesSource
+import org.liberationdata.mail.sync.SyncStoppedException
 import org.liberationdata.mail.sync.deleteShortly
 import org.liberationdata.mail.sync.saveInPlace
 import java.nio.file.Files
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
@@ -105,5 +108,22 @@ class SearchEraseBesideTest {
         windowGoesOnBeside { ImapAddressesAgain(store, account, right, LinkedBlockingQueue(), log = { error(it) }, searched = index::index, index = index).run({ false }) {} }
         assertEquals("Zoë", store.messages(listOf(id)).single().fromName)
         assertEquals(1, index.search("Zoë", 10).size)
+    }
+
+    @Test
+    fun `work stopped while it waits for an erase writes nothing after it (#815)`() {
+        val account = "imap:a@example.com"
+        store.saveFetched(account, listOf(stored(account, 1, "${String("Zoë".toByteArray(), Charsets.ISO_8859_1)} <zoe@example.org>", at = System.currentTimeMillis())))
+        val before = store.messages(listOf(store.held(account).single().id)).single()
+        val stopped = AtomicBoolean()
+        val right = object : NamesSource {
+            override fun headers(messages: List<MailStore.Unnamed>) = messages.associate { it.providerId to mapOf("from" to "Zoë <zoe@example.org>", "subject" to "About 1", "to" to "a@example.com") }
+                // Said once it waits.
+                .also { CompletableFuture.delayedExecutor(100, TimeUnit.MILLISECONDS).execute { stopped.set(true) } }
+        }
+        windowGoesOnBeside {
+            assertFailsWith<SyncStoppedException> { ImapAddressesAgain(store, account, right, LinkedBlockingQueue(), log = { error(it) }, searched = index::index, index = index).run(stopped::get) {} }
+        }
+        assertEquals(before, store.messages(listOf(before.id)).single())
     }
 }

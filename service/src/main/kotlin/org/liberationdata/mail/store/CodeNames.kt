@@ -7,7 +7,7 @@ internal object CodeNames {
     private val TIMING = setOf("ReadTimes", "WriteTimes", "TimedSaves", "CodeNames").map { "$STORE.$it" }.toSet()
     private val UNNAMED = setOf("access", "invoke", "invokeSuspend", "hasNext", "next", "accept", "apply")
     /** What every write goes through, and so says nothing of which it is. */
-    private val EVERY_WRITES = setOf("transaction", "alone", "exec", "write", "writing", "beside")
+    private val EVERY_WRITES = setOf("transaction", "alone", "exec", "write", "writing", "storing", "beside")
 
     /** Those of [MailStore] that run any statement given: the line that matters is where they are asked. */
     private val HELPERS = setOf("ids", "pairs", "rows", "passIds", "count", "groups", "setOnMessages")

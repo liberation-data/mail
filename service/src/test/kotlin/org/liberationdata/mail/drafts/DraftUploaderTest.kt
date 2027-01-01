@@ -11,6 +11,7 @@ import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.store.WriteTimes
 import java.io.IOException
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -813,6 +814,23 @@ class DraftUploaderTest {
         now += 10 * 60_000
         uploader.round()
         assertNull(store.draft(id))
+    }
+
+    @Test
+    fun `the log says what a draft finished elsewhere kept the store for, not the helper it went through (#815)`() {
+        val lines = mutableListOf<String>()
+        MailStore(dir.resolve("timed.db"), writeTimes = WriteTimes({ lines += it }, slowNanos = 0)).use { timed ->
+            timed.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+            timed.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", subject = "Plans", html = "<p>v1</p>", open = false, modifiedAt = now))
+            val up = DraftUploader(acct, timed, server, log = { logged += it }, clock = { now })
+            up.round()
+            copies.clear()
+            goneAs = CopyState.SENT
+            now += 10 * 60_000
+            up.round()
+            assertNull(timed.draft(id))
+        }
+        assertTrue(lines.any { Regex("""> DraftUploader\.finishedElsewhere:\d+ held the store""").containsMatchIn(it) }, "$lines")
     }
 
     @Test
