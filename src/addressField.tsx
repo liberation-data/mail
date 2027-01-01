@@ -6,7 +6,7 @@ import { addressText, shownAs, suggestPeople } from './people'
 import type { Suggested } from './people'
 import { enteredOf, entriesOf, entryParts, fieldOf, notAddress, open, whyNot } from './addresses'
 import { personAt } from './data'
-import { Avatar, personTint } from './ui'
+import { Avatar, personTint, usePeopleKnown } from './ui'
 
 /*
  * A field of addresses (To, Cc, Bcc, an invitation's Guests) as tokens (#671), on Desk's TokenField: each address
@@ -64,6 +64,8 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
   readonly moveTo?: readonly MoveTo[]
 }) {
   const wrap = useRef<HTMLDivElement>(null)
+  // A token's colour is its person's as they are known now (#704), mail read while the field is open included.
+  usePeopleKnown()
   /** The text typed and not yet a token, as the field last said it. */
   const typed = useRef('')
   /** What this field last gave as its value, and the entries it gave it from: the value come back is those entries again. */

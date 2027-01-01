@@ -194,8 +194,8 @@ function fromPerson({ name, email }: Suggested, saved: readonly SavedPerson[]): 
     return { part: 'from', phrases: PARTS.some(p => p !== 'from' && asksFor(asks, p)) ? [] : [phrase], is: f => Boolean(f.from) }
   }
   const address = email.toLowerCase()
-  // Them and no one else: another may have the name too. All their addresses, where the address books know them.
-  const theirs = new Set(ownAddresses().has(address) ? [ME] : [address, ...(holdersOf(saved).get(address)?.addresses ?? [])].map(personAt))
+  // Them and no one else: another may have the name too. All their addresses, where the address books know them, but for one of yours.
+  const theirs = new Set(ownAddresses().has(address) ? [ME] : [address, ...(holdersOf(saved).get(address)?.addresses ?? [])].filter(a => !ownAddresses().has(a)).map(personAt))
   return {
     part: 'from',
     phrases: [...(name ? [`from ${name}`] : []), `from:${email}`],

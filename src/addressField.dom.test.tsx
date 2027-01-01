@@ -8,9 +8,9 @@ import { tokenNamed, tokensOf } from './addressTesting'
 import { readField } from './addresses'
 import { App, desk } from './app'
 import { drafts } from './drafts'
-import { ME, setOwnAddresses } from './data'
+import { addPeople, ME, setOwnAddresses } from './data'
 import type { Suggested } from './people'
-import { Avatar } from './ui'
+import { Avatar, personTint } from './ui'
 
 /** To as tokens (#671), driven as a person does: typed in, by key and by click. The safe rule is desk#461's. */
 
@@ -396,6 +396,22 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     act(() => void fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Cc' })))
     expect(value()).toBe('')
   })
+})
+
+it('a token turns your colour as an address of it is known to be yours, with nothing typed (#704)', () => {
+  render(<Form start="ines@example.com" />)
+  const tint = () => document.querySelector<HTMLElement>('.desk-token[data-token-id]')!.style.getPropertyValue('--desk-tint')
+  expect(tint()).toBe(personTint('ines@example.com'))
+  try {
+    act(() => {
+      setOwnAddresses(['ines@example.com'])
+      addPeople([{ id: 'zed@example.org', name: 'Zed', email: 'zed@example.org', hue: 1 }])
+    })
+    expect(tint()).toBe(personTint(ME))
+  } finally {
+    setOwnAddresses([])
+    cleanup()
+  }
 })
 
 it('in Compose, someone taken is in the draft kept', async () => {
