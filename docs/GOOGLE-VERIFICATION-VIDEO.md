@@ -77,6 +77,9 @@ check every use of the data, so the video shows it.
 | 17 | In Gmail on the web as test account B: the invitation with Gmail's own buttons; Accept. Back in Mail as A, the answer arrives and the invitation counts it | "Mail reads the calendar part of the reply to count who is coming." |
 | 18 | Add test account B to Mail (sign-in as in steps 1–3, quickly); reply from B into a conversation A is in, copying a plus address of B (someone else must be on the reply); it arrives read in A. Settings › Accounts › **Mark my own replies from my other accounts as read** | "The one change Mail makes without a click: your own reply arrives read in your other account. Here is the switch to turn it off." |
 
+Note, 2027-01-01: the submitted video's narration differs from this script. On deleting, it says: 'Drafts are the only
+thing Mail ever deletes for good.'
+
 ### Part 3: contacts (contacts.readonly)
 
 | # | Show | Say |

@@ -116,15 +116,18 @@ Paste into the verification form's "What does your app do?":
 > email address, DuckDuckGo the sender's domain. Signing out deletes that account's mail from the computer and revokes the
 > app's access at Google.
 >
-> The user signs in with Google from the app. Liberation Mail then reads their mail to show and search it, keeps Gmail in
-> step with what they do in the app (read and unread, flags, Inbox, Archive, Trash, the Promotions and Updates tabs),
-> keeps the draft they are writing in their Gmail Drafts so it shows on their other devices, and sends the mail and
-> meeting invitations they write. If the user turns it on for an account, it also reads that account's Google contacts
-> (names, organisations, email addresses and photos, read only) to suggest people as they address a message and to show
-> who wrote to them. If the user turns it on (in Settings › On-device AI, or by continuing with it on at first run), a language model on their own
-> computer summarises long conversations: those from the last 90 days ahead of time, while Fornax4j is running, and older
-> ones when the user opens them; nothing is sent to a cloud model. It never deletes mail permanently
-> (only its own copies of the user's drafts, when they send or discard them) and never changes Gmail settings.
+> The user signs in with Google from the app. Liberation Mail then reads their mail to show and search it, keeps Gmail
+> in step with what they do in the app (read and unread, flags, Inbox, Archive, Trash, the Promotions and Updates
+> tabs), keeps the draft they are writing in their Gmail Drafts so it shows on their other devices, and sends the mail
+> and meeting invitations they write. If the user turns it on for an account, it also reads that account's Google
+> contacts (names, organisations, email addresses and photos, read only) to suggest people as they address a message
+> and to show who wrote to them. If the user turns it on (in Settings › On-device AI, or by continuing with it on at
+> first run), a language model on their own computer summarises long conversations: those from the last 90 days ahead
+> of time, while Fornax4j is running, and older ones when the user opens them; nothing is sent to a cloud model. Mail
+> permanently deletes only the user's drafts: when they send, delete or empty them in Mail, or when a draft can't stay
+> in that Gmail account because they chose another account to send it from or added files larger than Gmail takes (the
+> draft is then still in Mail). (One begun in Gmail too, once the user has changed it or sent it in Mail.) Other mail
+> goes to the Trash at most. It never changes Gmail settings.
 >
 > Source code: https://github.com/liberation-data/mail (Apache 2.0).
 
@@ -136,7 +139,8 @@ The full reasoning for `gmail.modify` (the box takes the console text at the end
 > they make in the app is made in Gmail too, so Gmail on the web and on their phone shows the same thing. That needs
 > reading messages and attachments, sending, keeping drafts in Gmail's Drafts, and changing labels and Trash on messages
 > and threads. gmail.modify is the narrowest Gmail scope that gives all of these. Liberation Mail deliberately does not
-> ask for https://mail.google.com/: it never deletes mail permanently and never changes settings.
+> ask for https://mail.google.com/: it permanently deletes no mail but the user's drafts (Drafts, below), and never
+> changes settings.
 >
 > **What each feature calls** (all on `users/me`; a message over 5 MB goes by Gmail's upload address, the same calls):
 >
@@ -161,21 +165,30 @@ The full reasoning for `gmail.modify` (the box takes the console text at the end
 >   (`.ics` files of a few KB) of mail that comes after the user sent an invitation are fetched with
 >   `users.messages.attachments.get`. Mail calls no Calendar API: Gmail puts invitations in Google Calendar itself.
 > - **Drafts**: as the user writes, the draft is kept in their Gmail Drafts so it shows on their other devices:
->   `users.drafts.create`, then `users.drafts.update` as they type; `users.drafts.send` to send it (Gmail removes the
->   draft); `users.drafts.delete` when they discard or delete it. Mail only ever updates or deletes a draft it keeps for
->   the user (one it made, or one made elsewhere that the user opened and changed in Mail), and only while that draft still
->   holds Mail's last version; one changed elsewhere since is left alone. To find its drafts again it reads
->   `users.drafts.get` (`format=minimal`) and `users.drafts.list` (by Message-ID, else page by page), and reads the Bcc of a
->   draft it opens with `users.messages.get` (`format=metadata`); to tell whether a draft it keeps was
->   sent from another app, it searches Sent for its Message-ID (`users.messages.list` with `q=rfc822msgid:` and
->   `labelIds=SENT`). Drafts made on other devices arrive with the sync, as messages labelled `DRAFT`.
+>   `users.drafts.create`, then `users.drafts.update` as they type; `users.drafts.send` to send it (Gmail removes
+>   the draft); `users.drafts.delete` when they discard or delete it, or close its window with nothing written in it
+>   (or a forward left as it opened); after a send that had to go with `users.messages.send` instead, as Mail was
+>   busy with the draft or couldn't check it; and when its copy can't stay in this Gmail account: the user chooses
+>   another account to send it from, or adds files larger than Gmail takes (the draft itself is then still in Mail).
+>   Mail only ever updates, sends or deletes a draft it keeps for the user: one it made, or one made elsewhere that
+>   the user has changed, or pressed Send on, in Mail. It does so only while that draft still holds Mail's last
+>   version; one changed elsewhere since is left alone. Where taking one over would lose something (pictures or text
+>   Mail can't show, text not wholly read, a recipient since removed, another From address), or Gmail can't be
+>   reached before sending, Mail leaves the original in Gmail and keeps the user's version as a separate draft.
+>   Sent, that version goes with `users.messages.send` where it has no copy in Gmail. One only opened, then closed
+>   or discarded unchanged, stays in Gmail as it was. To find its drafts again it reads `users.drafts.get`
+>   (`format=minimal`) and `users.drafts.list` (by Message-ID, else page by page), and reads the Bcc of a draft it
+>   opens with `users.messages.get` (`format=metadata`); to tell whether a draft it keeps was sent from another app,
+>   it searches Sent for its Message-ID (`users.messages.list` with `q=rfc822msgid:` and `labelIds=SENT`). Drafts
+>   made on other devices arrive with the sync, as messages labelled `DRAFT`.
 > - **Mark as read / Mark as unread**: `users.threads.modify` removing `UNREAD`; Mark as unread adds `UNREAD` to the
 >   latest message with `users.messages.modify`, as Gmail's own button does.
 > - **Flag / Unflag** (Gmail's star): `users.messages.modify` adding `STARRED` to the latest message;
 >   `users.threads.modify` removing it.
 > - **Archive and Move to Inbox**: `users.threads.modify` removing or adding `INBOX`.
 > - **Move to Trash, and taking it back out** (Undo, Move to Inbox from Trash): `users.threads.trash` and
->   `users.threads.untrash`. Gmail empties its Trash after 30 days as usual; Mail never deletes a message.
+>   `users.threads.untrash`. Gmail empties its Trash after 30 days as usual; Mail permanently deletes no
+>   message but the user's drafts (above).
 > - **Quiet** (newsletters and notifications kept out of the Inbox, by Gmail's own tabs): moving a conversation out of
 >   Quiet puts it in Gmail's Primary tab (`users.threads.modify` adding `CATEGORY_PERSONAL` and removing the Promotions,
 >   Social, Updates and Forums categories), as Move to Inbox from the Archive or the Trash does too; its Undo puts it
@@ -219,6 +232,12 @@ The full reasoning for `gmail.modify` (the box takes the console text at the end
 
 974 characters. Paste this into the console's box. The long text above is the full reasoning, for the reviewer's follow-up
 questions.
+
+**Note, 2027-01-01.** The console text above is as it was submitted. Its last sentence, corrected: "Mail permanently
+deletes only the user's drafts: when they send, delete or empty them in Mail, or when a draft can't stay in that Gmail
+account because they chose another account to send it from or added files larger than Gmail takes (the draft is then
+still in Mail)." That includes a draft begun in Gmail that the user has changed or sent in Mail, which isn't a copy of
+Mail's own (Drafts, above).
 
 ## 3. Scope justification: contacts.readonly
 
