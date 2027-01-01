@@ -108,7 +108,7 @@ class DraftUploaderTest {
 
     /** The draft's copy in [account], as the store knows it. */
     private fun copy(account: String = acct) = store.draftCopy(id, account)
-    private val uploader = DraftUploader(acct, store, server, log = { logged += it }, clock = { now })
+    private val uploader = DraftUploader(acct, store, server, forget = org.liberationdata.mail.sync.ForgetsBeside(store), log = { logged += it }, clock = { now })
 
     init {
         store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))

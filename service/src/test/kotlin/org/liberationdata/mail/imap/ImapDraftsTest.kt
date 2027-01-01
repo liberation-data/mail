@@ -78,7 +78,7 @@ class ImapDraftsTest {
 
     private fun folder(name: String) = if (name == "INBOX") hosts.getInbox(user) else (hosts.getFolder(user, name) ?: hosts.createMailbox(user, name))
 
-    private fun sync() = ImapSync(connection, store, email, log = {}).run()
+    private fun sync() = ImapSync(connection, store, email, log = {}, forget = org.liberationdata.mail.sync.ForgetsBeside(store)).run()
 
     /** Another app removes [uid] from Drafts. */
     private fun expunge(uid: Long) {

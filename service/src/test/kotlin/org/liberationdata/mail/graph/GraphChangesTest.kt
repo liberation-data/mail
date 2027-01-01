@@ -57,7 +57,7 @@ class GraphChangesTest {
         dir.deleteRecursively()
     }
 
-    private fun sync() = GraphSync(graph, store, email, log = { logged += it }).run()
+    private fun sync() = GraphSync(graph, store, email, log = { logged += it }, forget = org.liberationdata.mail.sync.ForgetsBeside(store)).run()
 
     private fun msg(id: String, folder: String = "F-INBOX", minute: Long = id.filter(Char::isDigit).toLong(), read: Boolean = false, conversation: String = "c-1", from: String = "tess@example.com") =
         FakeMicrosoft.Msg(id, folder, "Subject $id", Instant.parse("2026-12-01T00:00:00Z").plusSeconds(minute * 60), isRead = read, conversation = conversation, from = from)

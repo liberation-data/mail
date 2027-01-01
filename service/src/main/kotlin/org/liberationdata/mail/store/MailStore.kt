@@ -2145,10 +2145,11 @@ class MailStore(
     /**
      * Asks a server something with [ask] (never inside [alone]), then gives its answer to [write] inside [alone], with
      * the messages whose labels another write (a sync's, or a change made here) set while it was asked: what the server said then isn't to be
-     * written over those, which may be newer. Gives [ask]'s answer; nothing is written when it throws.
+     * written over those, which may be newer. Gives [ask]'s answer; nothing is written when it throws. [beside]: what the
+     * writing waits for before it takes the store's lock.
      */
-    fun <T> askThenWrite(ask: () -> T, write: (answer: T, changedMeanwhile: Set<String>) -> Unit): T =
-        watchingLabels { changed -> ask().also { answer -> alone { write(answer, changed) } } }
+    fun <T> askThenWrite(ask: () -> T, beside: (() -> Unit) -> Unit = { it() }, write: (answer: T, changedMeanwhile: Set<String>) -> Unit): T =
+        watchingLabels { changed -> ask().also { answer -> beside { alone { write(answer, changed) } } } }
 
     /**
      * Messages moved on their server (IMAP: to another folder, with a new UID there): each one's provider id and labels

@@ -34,6 +34,9 @@ abstract class HeadersAgain<T : Any>(
     /** Stores what was [read], by node id: inside [MailStore.alone]. */
     protected abstract fun store(read: Map<String, T?>)
 
+    /** [block], which takes the store's lock: once anything [store] would wait for with that lock held is over. */
+    protected open fun beside(block: () -> Unit) = block()
+
     /** Recent mail, newest first. [stop] and [rest] as [NamesAgain.run]'s; one that fails twice is passed over until the next start. */
     fun run(stop: () -> Boolean, rest: () -> Unit) {
         val since = clock() - RECENT_MILLIS
@@ -110,9 +113,11 @@ abstract class HeadersAgain<T : Any>(
         ids.toList()
     }
 
-    private fun save(read: Map<String, T?>, stop: () -> Boolean) = store.alone {
-        if (stop()) throw SyncStoppedException()
-        if (read.isNotEmpty()) store(read)
+    private fun save(read: Map<String, T?>, stop: () -> Boolean) = beside {
+        store.alone {
+            if (stop()) throw SyncStoppedException()
+            if (read.isNotEmpty()) store(read)
+        }
     }
 
     private fun failed(e: Exception, then: String) = log("Couldn't $what (${(e.cause ?: e).javaClass.simpleName}): $then")

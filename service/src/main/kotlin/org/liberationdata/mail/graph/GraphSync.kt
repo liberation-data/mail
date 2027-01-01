@@ -55,7 +55,7 @@ class GraphSync(
     private val log: (String) -> Unit = ::println,
     private val stop: () -> Boolean = { false },
     private val clock: () -> Long = System::currentTimeMillis,
-    private val forget: ForgetMessages = { _, _ -> },
+    private val forget: ForgetMessages = ForgetMessages { _, _ -> },
     /** Told of the messages each round brings, once they are stored: see [org.liberationdata.mail.sync.NewMail]. */
     private val arrived: (List<ParsedMessage>) -> Unit = {},
     /** How many of the Inbox's newest messages a look during a first listing asks for. */
@@ -188,7 +188,7 @@ class GraphSync(
             // are newer than what is read of them, so they are asked for again instead (#369).
             var fresh = emptyList<ParsedMessage>()
             var again = emptyList<String>()
-            val read = store.askThenWrite({ read(f, present, items.keys) }) { read, changedHere ->
+            val read = store.askThenWrite({ read(f, present, items.keys) }, forget::beside) { read, changedHere ->
                 fun newer(id: String) = read.stored[id]?.id in changedHere
                 fresh = read.fresh.filterNot { newer(it.node.providerId) }
                 val relabel = read.relabel.filterKeys { !newer(it) }.mapKeys { read.stored.getValue(it.key).id }
@@ -298,7 +298,7 @@ class GraphSync(
                 check()
                 h to graph.message(h.providerId)
             }
-        }) { asked, changedHere ->
+        }, forget::beside) { asked, changedHere ->
             val (newer, rest) = asked.partition { (h, _) -> h.id in changedHere }
             again = newer.map { (h, _) -> h.providerId }
             val gone = ArrayList<String>()
