@@ -817,6 +817,7 @@ export function Compose() {
     lookForUnnamed()
     changed.current = true
     drafts.change(draftId.current, now)
+    keeping.changed()
   }
   /**
    * A file has come: named in the draft at once, as the service lets go of one nothing names for a day. Not the

@@ -1,6 +1,7 @@
 /*
  * Whether what is written in a Compose window is kept, and keeping it again once it can be (#445, #864). The one place
- * that says so: Compose's words below the text, the question as its window closes, and what is said after go by it.
+ * that says so: Compose's words below the text, the question as its window closes or Mail quits, and what is said after
+ * go by it.
  *
  * Two things stop a draft being kept. Too large (drafts.ts says): what was kept before stays, and a change that fits is
  * saved as any other. Its account signed out of: the service erases all it had of the draft at once, its words and its
@@ -21,6 +22,8 @@ export interface Keeping {
   readonly tooLarge: boolean
   /** What closing its window now would lose, if anything: measured as closing saves it, so one not yet tried counts. */
   lost(): Unkept | null
+  /** The person changed something: typing in the body doesn't draw the window again. */
+  changed(): void
 }
 
 /**
@@ -59,8 +62,13 @@ export function useKeeping({ drafts, id, from, noAccount, accounts, wanted, now,
     if (wanted()) files.lookAgain(keep())
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noAccount, from, accounts])
+  // What quitting Mail would lose with it (#866): told as it is drawn, and as it changes.
+  const tell = () => drafts.setNoAccount(id, signedOut.current && wanted() && !isBlank(now()))
+  useEffect(tell)
+  useEffect(() => () => drafts.setNoAccount(id, false), [drafts, id])
   return {
     tooLarge,
+    changed: tell,
     lost() {
       const last = now()
       if (signedOut.current && !isBlank(last)) return 'account'

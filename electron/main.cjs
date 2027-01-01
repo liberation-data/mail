@@ -776,7 +776,7 @@ const logFlush = (when, { answered, unsaved }) => {
 let updates = null;
 const tellUpdates = state => mainWindow && !mainWindow.webContents.isCrashed() && mainWindow.webContents.send('mail:updates', state);
 
-// Messages still in the page's Outbox, or drafts too large to save: closing the window or quitting asks first
+// Messages still in the page's Outbox, or drafts that can't be saved: closing the window or quitting asks first
 // (outbox-guard.cjs).
 const unsaid = keptUnsaid(path.join(app.getPath('userData'), 'kept-messages'), { logError });
 // Not showMessageBoxSync: nothing else in Mail runs while that is open, so a SIGTERM would wait for as long as nobody answers (#541).
@@ -790,9 +790,9 @@ const outboxGuard = createOutboxGuard(askOutbox, { before: unsaid.get() });
 // The Outbox's life in the log (#664): the page's lines, and its count whenever that changes.
 const outboxLog = outboxLines({ log });
 ipcMain.on('mail:outbox-log', (event, line) => fromPage(event) && outboxLog.told(line));
-ipcMain.on('mail:outbox', (event, count, drafts, unkept, noDraft) => {
+ipcMain.on('mail:outbox', (event, count, drafts, unkept, noDraft, noAccount) => {
   if (!fromPage(event)) return;
-  outboxGuard.report(count, drafts, unkept, noDraft);
+  outboxGuard.report(count, drafts, unkept, noDraft, noAccount);
   outboxLog.counted(count);
   quit.recheck();
   // Said as the page starts, once it hears what it is told: one that died is back (page-life.cjs).

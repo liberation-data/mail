@@ -427,6 +427,8 @@ export function createDrafts({
   const removeRevs = new Map<string, number>()
   /** Drafts whose newest version is too large to keep (#445): shown as written, not saved, until a change fits. */
   const big = new Set<string>()
+  /** Drafts open in Compose, with something written, whose account is signed out of (#866): kept nowhere but there. */
+  const accountless = new Set<string>()
   /** Marked too large to keep, or not: its listeners told of the change. */
   const sized = (id: string, tooLarge: boolean) => {
     if (big.has(id) === tooLarge) return
@@ -765,6 +767,17 @@ export function createDrafts({
     tooLarge: (id: string): boolean => big.has(id),
     /** Whether this, saved now as the draft's next revision, would be too large to keep: measured as its save is. */
     tooLargeToSave: (id: string, d: DraftInput): boolean => overLimit(JSON.stringify({ ...d, rev: (revs.get(id) ?? 0) + 1 })),
+    /** Compose says whether what is written in the draft is lost with it, its account signed out of (src/keeping.ts). */
+    setNoAccount(id: string, is: boolean) {
+      if (accountless.has(id) === is) return
+      if (is) accountless.add(id)
+      else accountless.delete(id)
+      listeners.forEach(l => l())
+    },
+    /** The drafts Compose says so of, by id. */
+    get noAccountIds(): readonly string[] {
+      return [...accountless]
+    },
     /** The drafts too large to keep, by id. */
     get tooLargeIds(): readonly string[] {
       return [...big]

@@ -439,6 +439,31 @@ describe('From, with aliases', () => {
       expect(fetched).toBe(1)
     })
 
+    it('is counted for the desktop app, which asks before Mail quits, only while something written in it would be lost (#866)', async () => {
+      const told: number[][] = []
+      vi.stubGlobal('mailNative', { outbox: (...counts: number[]) => void told.push(counts) })
+      const { from } = await compose('new')
+      await fromKit(from)
+      await now([gmail(ADA)])
+      const none = [0, 0, 0, 0, 0]
+      const one = [0, 0, 0, 0, 1]
+      expect(told.at(-1)).toEqual(none)
+      // In the body, which doesn't draw the window again, and emptied; then in a field.
+      await write('Here it is.')
+      expect(told.at(-1)).toEqual(one)
+      await write('')
+      expect(told.at(-1)).toEqual(none)
+      const subject = within(document.querySelector<HTMLElement>('form.compose')!).getByLabelText('Subject')
+      fireEvent.change(subject, { target: { value: 'Plans' } })
+      expect(told.at(-1)).toEqual(one)
+      await now([gmail(ADA), gmail(KIT)])
+      expect(told.at(-1)).toEqual(none)
+      await now([gmail(ADA)])
+      expect(told.at(-1)).toEqual(one)
+      fireEvent.click(within((await close())!).getByRole('button', { name: 'Close anyway' }))
+      await waitFor(() => expect(told.at(-1)).toEqual(none))
+    })
+
     it('one with nothing written closes without asking', async () => {
       const { from } = await compose('new')
       await fromKit(from)
