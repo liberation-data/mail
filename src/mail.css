@@ -2761,6 +2761,13 @@ button.attached-open:focus-visible {
   margin: 0;
 }
 
+/* The old sign-ins the keyring still has, and what came of removing them. */
+.keyring-left {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+}
+
 /* A meeting invitation over its message (inviteBanner.tsx): what, when, where, who, and the answers. */
 .invite {
   display: flex;

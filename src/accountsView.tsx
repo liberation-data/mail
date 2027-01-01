@@ -13,7 +13,7 @@ import type { Draft } from './drafts'
 import { FirstRunPicture } from './firstRunPicture'
 import { useKeptField } from './keptField'
 import { sendFiles } from './sendFiles'
-import { KeyringNotice } from './keyringView'
+import { KeyringNotice, LeftInKeyring } from './keyringView'
 import {
   addGnomeAccount,
   addImapAccount,
@@ -640,6 +640,7 @@ export function ServiceAccountsSettings() {
     <div className="accounts-list">
       {said && <p className={said.refused ? 'signin-status bad' : 'signin-status'} role={said.refused ? 'alert' : 'status'}>{said.text}</p>}
       <KeyringNotice className="keyring-settings" />
+      <LeftInKeyring />
       {accounts.accounts.length > 0 && <OneNameSetting preferences={preferences} />}
       {accounts.accounts.map(a => (
         <AccountRow key={a.id} account={a} oneName={oneName} onNotice={setNotice} />

@@ -110,6 +110,14 @@ describe('appHandler', () => {
     expect(fetcher.mock.calls.map(([, init]) => init.signal instanceof AbortSignal)).toEqual([false, true])
   })
 
+  it('lets the page remove what the keyring kept of an account signed out of (#843)', async () => {
+    const fetcher = vi.fn(async () => new Response('{"left":[]}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
+    expect((await handle(new Request(`${ORIGIN}/api/keyring/remove`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[0][0]).toBe('http://127.0.0.1:6123/api/keyring/remove')
+    expect(fetcher.mock.calls[0][1].headers['x-mail-secret']).toBe('the-secret')
+  })
+
   it('sends with this run’s secret, which the page never gives or sees, and makes no other change', async () => {
     const fetcher = vi.fn(async () => new Response('{"id":"sent1"}', { status: 200, headers: { 'content-type': 'application/json' } }))
     const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
