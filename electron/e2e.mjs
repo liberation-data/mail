@@ -239,6 +239,7 @@ async function owned() {
   assert.equal(r.windowTitle, r.title.replace(/ — Liberation Mail$/, ''), 'the window names only the thing shown (HIG)')
   if (process.platform !== 'darwin') assert.ok(r.menubar, 'off a Mac the page draws Desk’s menu bar')
   assert.equal(r.packaged, !!packaged, packaged ? 'the packaged app runs as packaged' : 'the app runs from source')
+  assert.equal(r.saysPackaged, !!packaged, 'and its page is told so, to say its version or its commit (#845)')
   if (process.env.MAIL_E2E_VERSION) assert.equal(r.version, process.env.MAIL_E2E_VERSION, 'the app says the version it was built as')
   checkSpellcheck(r.spellcheck)
   // The splash first, while the service starts: seconds of a JVM, against a small window's first paint (#51, #57). Mail's

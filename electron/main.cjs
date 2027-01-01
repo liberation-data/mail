@@ -129,6 +129,9 @@ let stoppedUnseen = null;
  */
 const timings = { splashShown: null, serviceAnswered: null, windowShown: null };
 
+// The preload's mailNative.packaged, for the windows: which version they say (src/version.ts, #845).
+const PACKAGED_ARG = app.isPackaged ? ['--mail-packaged'] : [];
+
 /** Where the service's files are: the app's resources when packaged, else this checkout (staged, then installDist). */
 const roots = () => (app.isPackaged ? [process.resourcesPath] : [__dirname, ROOT]);
 
@@ -439,7 +442,7 @@ function createSplash(url = splashUrl(null, { edge: splashEdge(process.platform)
     ...options,
     ...splashPosition(process.platform, options, screen.getPrimaryDisplay().workArea),
     icon: ICON,
-    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
+    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs'), additionalArguments: PACKAGED_ARG },
   });
   const watched = watchSplash(win, { quit: () => app.quit(), fade: fadeSplash, logError });
   splash = watched;
@@ -524,7 +527,7 @@ function createWindow(url) {
       sandbox: true,
       preload: path.join(__dirname, 'preload.cjs'),
       // The preload's mailNative.swipeLog: the page records its swipes (MAIL_SWIPE_LOG, below).
-      additionalArguments: SWIPE_LOG ? ['--mail-swipe-log'] : [],
+      additionalArguments: [...PACKAGED_ARG, ...(SWIPE_LOG ? ['--mail-swipe-log'] : [])],
       // The sounds for new and sent mail (src/sounds.ts) play with no click in the window first.
       autoplayPolicy: 'no-user-gesture-required',
     },
@@ -993,7 +996,7 @@ async function runE2E(win) {
     const fromPageResult = await win.webContents.executeJavaScript(`(async () => {
       // The light status, as the app asks for it: the counts aren't shown anywhere.
       const res = await fetch('/api/sync/status?light=1');
-      return { status: res.status, body: await res.json(), title: document.title, native: typeof window.mailNative,
+      return { status: res.status, body: await res.json(), title: document.title, native: typeof window.mailNative, saysPackaged: window.mailNative?.packaged,
         signIn: await window.mailNative?.signIn(), service: await window.mailNative?.service(),
         menubar: !!document.querySelector('[role="menubar"]') };
     })()`);
