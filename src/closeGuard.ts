@@ -1,6 +1,7 @@
 /*
  * Windows that ask before they close (#445): a Compose window whose draft is too large to save would lose what it
- * holds, so its close button, Close window and its key ask first, as closing Mail with messages in the Outbox does.
+ * holds, as would one whose account is signed out of (#864), so its close button, Close window and its key ask first, as
+ * closing Mail with messages in the Outbox does.
  * Each window's `mayClose` says whether it may go now; false, it has asked, and closes itself once the person says so.
  */
 

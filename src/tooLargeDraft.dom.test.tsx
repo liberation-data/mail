@@ -5,6 +5,7 @@ import { App, desk } from './app'
 import { drafts, MOST_DRAFT_BYTES } from './drafts'
 import { CLOSE_TOO_LARGE, TOO_LARGE, TOO_LARGE_TO_SEND } from './others'
 import { outbox } from './outbox'
+import { fileBackend } from './sendFiles'
 import { addressInput, replaceAddresses } from './addressTesting'
 import { reachesNothingBehind } from './sheetTesting'
 
@@ -112,6 +113,27 @@ describe('Compose with a draft too large to keep (#445)', () => {
     act(() => desk.close(id))
     fireEvent.click(within(question()!).getByRole('button', { name: 'Close anyway' }))
     await waitFor(() => expect(drafts.items.map(d => [d.html.includes('The first part.'), d.open])).toEqual([[true, false]]))
+  })
+
+  it('closed anyway while Send waits for a file, it isn’t said to be in Drafts', async () => {
+    const keep = vi.spyOn(fileBackend, 'keep').mockReturnValue(new Promise(() => {}))
+    try {
+      const { id, form } = open()
+      replaceAddresses(addressInput(form(), 'To'), 'tess@example.org')
+      fireEvent.change(within(form()).getByLabelText('Subject'), { target: { value: 'The long one' } })
+      await write(form(), TOO_MUCH)
+      fireEvent.change(form().querySelector('input[type=file]')!, { target: { files: [new File(['abc'], 'plan.pdf')] } })
+      const send = within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' })
+      fireEvent.click(send)
+      await waitFor(() => expect(send.disabled).toBe(true))
+      act(() => desk.close(id))
+      fireEvent.click(within(question()!).getByRole('button', { name: 'Close anyway' }))
+      await settle()
+      expect(isOpen(id)).toBe(false)
+      expect(screen.queryByText('Not sent. The message is in Drafts.')).toBeNull()
+    } finally {
+      keep.mockRestore()
+    }
   })
 
   it('asks too when its window closes before the draft was tried, just after the words were written', async () => {

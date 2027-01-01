@@ -14,8 +14,10 @@ import { draftAsOpened, draftBcc, draftSentElsewhere, loadBodies, loadDraft, loa
 import type { NoText, SentElsewhere } from './source'
 import { openComposer, originalRoute, outbox, takenBack } from './outbox'
 import { composeWait } from './outboxLog'
-import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, overLimit, serverDraftOf, serverDraftRoute, triesBefore, useTooLarge } from './drafts'
+import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, overLimit, serverDraftOf, serverDraftRoute, triesBefore } from './drafts'
 import { guardClose } from './closeGuard'
+import { useKeeping } from './keeping'
+import type { Unkept } from './keeping'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { accountName, accountNamed, accountShown, addressOf, canSendFrom, refreshAccounts, useAccounts } from './accounts'
@@ -351,6 +353,13 @@ export const TOO_LARGE = 'This draft is too large to save: it has over 10 MB of 
 export const TOO_LARGE_TO_SEND = 'Not sent. This message has too much text to send. Shorten it, or attach the long part as a file.'
 /** Asked as its window closes then. */
 export const CLOSE_TOO_LARGE = 'Mail can’t keep a draft with over 10 MB of text. If you close this window, what wasn’t saved will be lost.'
+/**
+ * Said below what is written while the account it goes from is signed out of (#864): nothing of it is kept, here or by the
+ * service. [chooses]: whether From offers another account.
+ */
+export const noAccountWords = (chooses: boolean) => `This draft isn’t being saved: Mail is signed out of its account. ${chooses ? 'Choose another account in From to keep it.' : 'To keep it, sign in to that account again in Settings.'}`
+/** Asked as its window closes then. */
+export const CLOSE_NO_ACCOUNT = 'Mail is signed out of its account. If you close this window, what you wrote will be lost.'
 
 export function Compose() {
   const [route] = useWindowRoute()
@@ -699,7 +708,8 @@ export function Compose() {
   const fromMenu = fromChoices(senders, replying ? from : null, accounts?.accounts)
   // The account it was to go from is signed out of: another is the person's to choose, though only one is left (#840). Shown from then on.
   const chooses = useRef(false)
-  if (!replying && from && senders.length && !accountNamed(from, accounts?.accounts)) chooses.current = true
+  const noAccount = Boolean(from && accounts && !accountNamed(from, accounts.accounts))
+  if (!replying && senders.length && noAccount) chooses.current = true
   /*
    * The address it goes from: the one chosen, or kept with it as it was written, while the account still has it; a new
    * reply starts from the one its message was sent to, though its account can't send now (it goes once it can); else the
@@ -814,7 +824,7 @@ export function Compose() {
    */
   const nameFiles = () => {
     drafts.change(draftId.current, now)
-    void drafts.flush(draftId.current)
+    return drafts.flush(draftId.current)
   }
   // Opened from Drafts: in a window again, so it is opened again at the next start.
   useEffect(() => {
@@ -835,7 +845,8 @@ export function Compose() {
           if (drafts.get(draftId.current)) void drafts.remove(draftId.current)
           return sendFiles.drop(draftId.current)
         }
-        if (waits.current || asksVersion.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
+        // Not one that isn't kept (#445, #864), as the person was told before closing it.
+        if ((waits.current || asksVersion.current) && !keeping.lost()) toast.show({ message: 'Not sent. The message is in Drafts.' })
         const last = now()
         if (isBlank(last)) void drafts.remove(last.id)
         else {
@@ -893,7 +904,7 @@ export function Compose() {
       if (what === 'looked') return
       if (row?.state === 'kept') {
         // One made elsewhere and left as it opened is no draft of this computer's: kept, it would be taken over, and closed, deleted there.
-        if (!elsewhere || changed.current) nameFiles()
+        if (!elsewhere || changed.current) void nameFiles()
         came.current.push(row.name)
       } else if (changed.current) save()
       if (files.coming || !came.current.length) return
@@ -901,17 +912,32 @@ export function Compose() {
       came.current = []
     })
   /*
-   * Too large to keep (#445): said below what is written, until a change fits. Closing the window then would lose what
-   * isn't saved, so it asks first, Cancel the default, as closing Mail with messages in the Outbox does.
+   * Too large to keep (#445), or its account signed out of (#864): said below what is written, until it is kept. Closing
+   * the window then would lose what isn't, so it asks first, Cancel the default, as closing Mail with messages in the
+   * Outbox does.
    */
-  const tooLarge = useTooLarge(drafts, draftId.current)
+  const keeping = useKeeping({
+    drafts,
+    id: draftId.current,
+    from,
+    noAccount,
+    accounts,
+    wanted: () => !finished.current && (changed.current || (!elsewhere && files.rows.length > 0)),
+    now,
+    keep: nameFiles,
+    files,
+  })
+  const { tooLarge } = keeping
   const [closeAsked, setCloseAsked] = useState(false)
   const closeAnyway = useRef(false)
+  /** Why closing the window asks: what it was as it did, as the account may come back meanwhile. */
+  const [closeWhy, setCloseWhy] = useState<Unkept>('large')
   useEffect(() => {
     if (!id) return
-    // Measured as closing saves it, so one written just now, not yet tried, asks too.
     return guardClose(id, () => {
-      if (finished.current || closeAnyway.current || !changed.current || !drafts.tooLargeToSave(draftId.current, { ...now(), open: false })) return true
+      const why = finished.current || closeAnyway.current || !changed.current ? null : keeping.lost()
+      if (!why) return true
+      setCloseWhy(why)
       setCloseAsked(true)
       return false
     })
@@ -1430,7 +1456,7 @@ export function Compose() {
         autoFocus={Boolean(thread || restored || kept || elsewhere)}
         className="compose-body"
       />
-      {editorBox && (!textIn || leftOut || tooLarge) && createPortal(
+      {editorBox && (!textIn || leftOut || tooLarge || noAccount) && createPortal(
         <div className="compose-note" data-missing={!textIn || undefined}>
           {!textIn && (
             <ForwardedText
@@ -1447,6 +1473,7 @@ export function Compose() {
           )}
           {leftOut && <span role="status">{leftOut}</span>}
           {tooLarge && <span role="status">{TOO_LARGE}</span>}
+          {noAccount && <span role="status">{noAccountWords(!replying && senders.length > 0)}</span>}
           {pictures.length > 0 && !apart && (
             <Button
               size="small"
@@ -1581,8 +1608,8 @@ export function Compose() {
       <Sheet
         open={closeAsked}
         onDismiss={() => setCloseAsked(false)}
-        title="This draft is too large to save"
-        description={CLOSE_TOO_LARGE}
+        title={closeWhy === 'large' ? 'This draft is too large to save' : 'This draft isn’t saved'}
+        description={closeWhy === 'large' ? CLOSE_TOO_LARGE : CLOSE_NO_ACCOUNT}
         actions={
           <>
             {/* First, so focus starts on it, and the default: Return never loses what is written. */}

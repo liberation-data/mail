@@ -126,6 +126,328 @@ describe('From, with aliases', () => {
     expect(outbox.items[0]!.message).toMatchObject({ account: `${ADA}/microsoft`, to: 'tess@example.com' })
   })
 
+  describe('one whose account is signed out of with it open (#864)', () => {
+    const KIT = 'kit@example.net'
+    const gmail = (email: string) => ({ id: `gmail:${email}`, email, name: null, state: 'signed-in', provider: 'gmail' })
+    beforeEach(() => {
+      accounts = [gmail(ADA), gmail(KIT)]
+      const others = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method !== 'PUT' || !input.startsWith('/api/drafts/')) return others(input, init)
+        const { account } = JSON.parse(init.body as string)
+        return account === null || (accounts as { email: string }[]).some(a => a.email === account) ? others(input, init) : Response.json({ error: 'Not signed in.' }, { status: 422 })
+      }))
+    })
+    const write = (text: string) => act(async () => {
+      document.querySelector('form.compose .ProseMirror p')!.textContent = text
+      await new Promise(r => setTimeout(r, 50))
+    })
+    const now = async (list: object[]) => {
+      accounts = list
+      const { refreshAccounts } = await import('./accounts')
+      await act(async () => void (await refreshAccounts()))
+    }
+    const note = () => [...document.querySelectorAll('.compose-note [role=status]')].map(s => s.textContent)
+    const close = async () => {
+      const { desk } = await import('./app')
+      act(() => desk.close(desk.getState().windows.find(w => w.id.startsWith('compose'))!.id))
+      return within(document.body).queryByRole('dialog', { name: 'This draft isn’t saved' })
+    }
+    const windows = () => document.querySelectorAll('form.compose').length
+
+    /** Kit's account chosen in From: a message no one chose it for goes from an account there is. */
+    const fromKit = async (from: () => HTMLElement) => {
+      fireEvent.click(from())
+      fireEvent.click([...document.querySelectorAll('.desk-popup-list [role=option]')].find(o => o.textContent!.includes(KIT))!)
+      await waitFor(() => expect(from().textContent).toContain(KIT))
+    }
+
+    it('says it isn’t being saved, asks before its window closes, and keeps it once another From is chosen', async () => {
+      const { noAccountWords, CLOSE_NO_ACCOUNT } = await import('./others')
+      const { from } = await compose('new')
+      await fromKit(from)
+      await write('The long answer.')
+      expect(note()).toEqual([])
+      await now([gmail(ADA)])
+      expect(note()).toEqual([noAccountWords(true)])
+      const asked = await close()
+      expect(asked?.textContent).toContain(CLOSE_NO_ACCOUNT)
+      const cancel = within(asked!).getByRole('button', { name: 'Cancel' })
+      expect(document.activeElement).toBe(cancel)
+      fireEvent.click(cancel)
+      expect(windows()).toBe(1)
+      fireEvent.click(from())
+      fireEvent.click(document.querySelector('.desk-popup-list [role=option]')!)
+      await waitFor(() => expect(note()).toEqual([]))
+      const { drafts } = await import('./drafts')
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.html.includes('The long answer.')])).toEqual([[ADA, true]]), { timeout: 3000 })
+      await close()
+      await waitFor(() => expect(windows()).toBe(0))
+      expect(drafts.items.map(d => d.open)).toEqual([false])
+    })
+
+    it('signed in to again, is saved as it is then, with no more written', async () => {
+      const { from } = await compose('new')
+      const { drafts } = await import('./drafts')
+      await fromKit(from)
+      await now([gmail(ADA)])
+      await write('While signed out.')
+      await waitFor(() => expect(drafts.items).toEqual([]), { timeout: 3000 })
+      await now([gmail(ADA), gmail(KIT)])
+      expect(note()).toEqual([])
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.html.includes('While signed out.')])).toEqual([[KIT, true]]), { timeout: 3000 })
+    })
+
+    it('a reply says to sign in again, as From can’t be another; Close anyway closes it, and nothing is kept', async () => {
+      const { noAccountWords } = await import('./others')
+      await compose(`reply:${THREAD}`)
+      const { drafts } = await import('./drafts')
+      await write('My answer.')
+      await now([gmail(KIT)])
+      expect(note()).toEqual([noAccountWords(false)])
+      const asked = await close()
+      const anyway = within(asked!).getByRole('button', { name: 'Close anyway' })
+      expect(anyway.dataset.intent).toBe('destructive')
+      fireEvent.click(anyway)
+      await waitFor(() => expect(windows()).toBe(0))
+      await waitFor(() => expect(drafts.items).toEqual([]), { timeout: 3000 })
+    })
+
+    const saved = () => vi.mocked(globalThis.fetch).mock.calls.filter(([url, init]) => init?.method === 'PUT' && String(url).startsWith('/api/drafts/')).map(([, init]) => JSON.parse(init!.body as string).account)
+
+    it('one no account was chosen for goes from another, and is saved again as that one’s, with no more written', async () => {
+      await compose('new')
+      const { drafts } = await import('./drafts')
+      await write('From whichever.')
+      await waitFor(() => expect(saved()).toEqual([ADA]), { timeout: 3000 })
+      await now([gmail(KIT)])
+      expect(note()).toEqual([])
+      await waitFor(() => expect(saved()).toEqual([ADA, KIT]), { timeout: 3000 })
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.html.includes('From whichever.')])).toEqual([[KIT, true]]))
+    })
+
+    it('so is one that moved while its account was refused, as that is signed out of after', async () => {
+      await compose('new')
+      await write('From whichever.')
+      await waitFor(() => expect(saved()).toEqual([ADA]), { timeout: 3000 })
+      await now([{ ...gmail(ADA), state: 'refused' }, gmail(KIT)])
+      await now([gmail(KIT)])
+      await waitFor(() => expect(saved()).toEqual([ADA, KIT]), { timeout: 3000 })
+      // Once: the accounts read again change nothing.
+      await now([gmail(KIT)])
+      await act(() => new Promise(r => setTimeout(r, 1300)))
+      expect(saved()).toEqual([ADA, KIT])
+    })
+
+    it('one opened again with its account gone is saved once that is signed in to again', async () => {
+      accounts = [gmail(KIT)]
+      kept = [{ id: 'd-gone', rev: 1, account: ADA, fromAddress: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.com', cc: '', bcc: '', subject: 'Order', html: '<p>Yes</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 }]
+      const { drafts, draftRoute } = await import('./drafts')
+      await drafts.load()
+      await now(accounts)
+      await compose(draftRoute('d-gone'))
+      await waitFor(() => expect(saved()).toEqual([ADA]), { timeout: 3000 })
+      await waitFor(() => expect(drafts.items).toEqual([]))
+      await now([gmail(ADA), gmail(KIT)])
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.subject])).toEqual([[ADA, 'Order']]), { timeout: 3000 })
+    })
+
+    it('a reply left as it opened isn’t saved as its account comes back, and closes without asking', async () => {
+      await compose(`reply:${THREAD}`)
+      await now([gmail(KIT)])
+      await now([gmail(ADA), gmail(KIT)])
+      await act(() => new Promise(r => setTimeout(r, 1300)))
+      expect(saved()).toEqual([])
+      await now([gmail(KIT)])
+      expect(await close()).toBeNull()
+      await waitFor(() => expect(windows()).toBe(0))
+    })
+
+    it('one whose account is still listed, signed out or refused, is saved, and nothing is said', async () => {
+      await compose(`reply:${THREAD}`)
+      for (const state of ['signed-out', 'refused']) {
+        await now([{ ...gmail(ADA), state }, gmail(KIT)])
+        expect(note()).toEqual([])
+      }
+      await write('My answer.')
+      await waitFor(() => expect(saved()).toEqual([ADA]), { timeout: 3000 })
+      expect(await close()).toBeNull()
+    })
+
+    it('closed anyway while Send waits for a file, it isn’t said to be in Drafts', async () => {
+      const others = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => (input.startsWith('/api/outgoing?name=') ? new Promise(() => {}) : others(input, init))))
+      await compose(`reply:${THREAD}`)
+      await write('My answer.')
+      fireEvent.change(document.querySelector('form.compose input[type=file]')!, { target: { files: [new File(['abc'], 'plan.pdf')] } })
+      const send = within(document.querySelector<HTMLElement>('form.compose')!).getByRole<HTMLButtonElement>('button', { name: 'Send' })
+      fireEvent.click(send)
+      await waitFor(() => expect(send.disabled).toBe(true))
+      await now([gmail(KIT)])
+      fireEvent.click(within((await close())!).getByRole('button', { name: 'Close anyway' }))
+      await waitFor(() => expect(windows()).toBe(0))
+      await act(() => new Promise(r => setTimeout(r, 50)))
+      expect(document.body.textContent).not.toContain('The message is in Drafts')
+    })
+
+    it('its files, which went with its account, are kept again as it is saved from another; one that can’t be is said to be gone', async () => {
+      const others = globalThis.fetch
+      // As the service has it: signing out removes the files only that account's drafts name.
+      const held = new Map<string, string>()
+      const json = (id: string) => ({ id, name: held.get(id), type: 'application/pdf', size: 3, kind: 'pdf' })
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = new URL(input, 'http://mail')
+        if (url.pathname !== '/api/outgoing') return others(input, init)
+        if (init?.method === 'POST') {
+          const id = `f${++made}`
+          held.set(id, url.searchParams.get('name')!)
+          return Response.json(json(id))
+        }
+        const ids = url.searchParams.get('ids')!.split(',')
+        return Response.json({ files: ids.filter(i => held.has(i)).map(json), missing: ids.filter(i => !held.has(i)) })
+      }))
+      let made = 0
+      held.set('f0', 'old.pdf')
+      kept = [{ id: 'd-files', rev: 1, account: ADA, fromAddress: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.com', cc: '', bcc: '', subject: 'Order', html: '<p>Yes</p>', attachments: ['f0'], sendId: null, open: true, modifiedAt: 1 }]
+      const { drafts, draftRoute } = await import('./drafts')
+      await drafts.load()
+      const { from } = await compose(draftRoute('d-files'))
+      const form = document.querySelector<HTMLElement>('form.compose')!
+      await waitFor(() => expect(form.textContent).toContain('old.pdf'))
+      fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['abc'], 'plan.pdf')] } })
+      await waitFor(() => expect(drafts.get('d-files')?.attachments).toEqual(['f0', 'f1']), { timeout: 3000 })
+      held.clear()
+      await now([gmail(KIT)])
+      fireEvent.click(from())
+      fireEvent.click(document.querySelector('.desk-popup-list [role=option]')!)
+      await waitFor(() => expect(drafts.get('d-files')).toMatchObject({ account: KIT, attachments: ['f0', 'f2'] }), { timeout: 3000 })
+      expect([...held]).toEqual([['f2', 'plan.pdf']])
+      expect(form.textContent).toContain('This file isn’t on this computer any more')
+    })
+
+    it('with no account left and none chosen, is kept for none at once, its files too', async () => {
+      const held = new Map<string, string>()
+      let made = 0
+      const others = globalThis.fetch
+      const json = (id: string) => ({ id, name: held.get(id), type: 'application/pdf', size: 3, kind: 'pdf' })
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = new URL(input, 'http://mail')
+        if (url.pathname !== '/api/outgoing') return others(input, init)
+        if (init?.method === 'POST') {
+          const id = `f${++made}`
+          held.set(id, url.searchParams.get('name')!)
+          return Response.json(json(id))
+        }
+        const ids = url.searchParams.get('ids')!.split(',')
+        return Response.json({ files: ids.filter(i => held.has(i)).map(json), missing: ids.filter(i => !held.has(i)) })
+      }))
+      await compose('new')
+      const { drafts } = await import('./drafts')
+      await write('Here it is.')
+      fireEvent.change(document.querySelector('form.compose input[type=file]')!, { target: { files: [new File(['abc'], 'plan.pdf')] } })
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.attachments])).toEqual([[ADA, ['f1']]]), { timeout: 3000 })
+      held.clear()
+      await now([])
+      expect(note()).toEqual([])
+      await close()
+      await waitFor(() => expect(windows()).toBe(0))
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.attachments, d.open])).toEqual([[null, ['f2'], false]]), { timeout: 3000 })
+      expect([...held]).toEqual([['f2', 'plan.pdf']])
+    })
+
+    describe('while it is saved from another, its files gone with its account', () => {
+      let held: Map<string, string>
+      let answer: () => void
+      /** A message with plan.pdf on it, moved to Kit's account as Ada's goes, that save not answered until [answer]. */
+      const moved = async () => {
+        const others = globalThis.fetch
+        held = new Map()
+        let made = 0
+        const waits = new Promise<void>(ok => (answer = ok))
+        const json = (id: string) => ({ id, name: held.get(id), type: 'application/pdf', size: 3, kind: 'pdf' })
+        vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+          const url = new URL(input, 'http://mail')
+          if (init?.method === 'PUT' && url.pathname.startsWith('/api/drafts/') && JSON.parse(init.body as string).account === KIT) await waits
+          if (url.pathname !== '/api/outgoing') return others(input, init)
+          if (init?.method === 'POST') {
+            const id = `f${++made}`
+            held.set(id, url.searchParams.get('name')!)
+            return Response.json(json(id))
+          }
+          const ids = url.searchParams.get('ids')!.split(',')
+          return Response.json({ files: ids.filter(i => held.has(i)).map(json), missing: ids.filter(i => !held.has(i)) })
+        }))
+        await compose('new=tess%40example.com')
+        const { drafts } = await import('./drafts')
+        const form = document.querySelector<HTMLElement>('form.compose')!
+        fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: 'Plans' } })
+        await write('Here it is.')
+        fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['abc'], 'plan.pdf')] } })
+        await waitFor(() => expect(drafts.items[0]?.attachments).toEqual(['f1']), { timeout: 3000 })
+        held.clear()
+        await now([gmail(KIT)])
+        return { drafts, form }
+      }
+
+      it('Send waits for them, and it goes with them as they are kept again', async () => {
+        const { form } = await moved()
+        const { outbox } = await import('./outbox')
+        fireEvent.click(within(form).getByRole('button', { name: 'Send' }))
+        expect(outbox.items).toEqual([])
+        await act(async () => answer())
+        await waitFor(() => expect(outbox.items.map(i => [i.message.account, i.message.attachments])).toEqual([[KIT, ['f2']]]), { timeout: 3000 })
+      })
+
+      it('its window closed then, they are kept again in its draft', async () => {
+        const { drafts } = await moved()
+        expect(await close()).toBeNull()
+        await waitFor(() => expect(windows()).toBe(0))
+        await act(() => new Promise(r => setTimeout(r, 50)))
+        await act(async () => answer())
+        await waitFor(() => expect(drafts.items).toMatchObject([{ account: KIT, open: false, attachments: ['f2'] }]), { timeout: 3000 })
+      })
+    })
+
+    it('a forward left as it opened is no draft still, closed as its file is looked for once its account is back', async () => {
+      const others = globalThis.fetch
+      let found = () => {}
+      let fetched = 0
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = decodeURIComponent(input)
+        if (url.startsWith('/api/outgoing?attachment=')) return Response.json({ id: `f${++fetched}`, name: 'lease.pdf', type: 'application/pdf', size: 3, kind: 'pdf' })
+        if (url.startsWith('/api/outgoing?ids=')) return new Promise<Response>(ok => (found = () => ok(Response.json({ files: [], missing: ['f1'] }))))
+        const res = await others(input, init)
+        if (!url.startsWith('/api/threads') || url.endsWith('/bodies')) return res
+        const page = await res.json()
+        for (const t of page.threads) for (const m of t.messages) m.attachments = [{ id: 'att:1', name: 'lease.pdf', mimeType: 'application/pdf', size: 3, inline: false, local: false, kind: 'pdf' }]
+        return Response.json(page)
+      }))
+      await compose(`forward:${THREAD}`)
+      const { drafts } = await import('./drafts')
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.attachments])).toEqual([[ADA, ['f1']]]), { timeout: 3000 })
+      await now([gmail(KIT)])
+      await now([gmail(ADA), gmail(KIT)])
+      await waitFor(() => expect(vi.mocked(globalThis.fetch).mock.calls.some(([url]) => String(url).startsWith('/api/outgoing?ids='))).toBe(true))
+      expect(await close()).toBeNull()
+      await waitFor(() => expect(windows()).toBe(0))
+      await waitFor(() => expect(drafts.items).toEqual([]))
+      await act(async () => {
+        found()
+        await new Promise(r => setTimeout(r, 1300))
+      })
+      expect(drafts.items).toEqual([])
+      expect(fetched).toBe(1)
+    })
+
+    it('one with nothing written closes without asking', async () => {
+      const { from } = await compose('new')
+      await fromKit(from)
+      await now([gmail(ADA)])
+      expect(await close()).toBeNull()
+      await waitFor(() => expect(windows()).toBe(0))
+    })
+  })
+
   it('with one account, From isn’t shown before the accounts are known, nor after, nor as its sign-in ends (#840)', async () => {
     accounts = null
     const { form } = await compose('new')
