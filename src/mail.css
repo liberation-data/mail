@@ -2477,6 +2477,8 @@ button.attached-open:focus-visible {
 .fornax-restart-sheet :is(p, ul) { margin: 0; }
 .fornax-restart-activity { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
 .signin-status { margin: 0; color: var(--desk-muted); }
+/* Given the focus by Mail, as what had it goes: read out, and nothing to press. */
+.signin-status:focus { outline: none; }
 .signin-status.bad { color: var(--desk-bad); }
 .account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }
 /* Each account is a group; Add account and its note sit apart from them, and together. */
@@ -2766,6 +2768,7 @@ button.attached-open:focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--desk-space-2);
+  font-size: var(--desk-text-small);
 }
 
 /* A meeting invitation over its message (inviteBanner.tsx): what, when, where, who, and the answers. */

@@ -199,6 +199,8 @@ export function leftWords(entries: readonly string[]): string {
   const one = emails.length === 1
   return `You signed out of ${list(emails)}, but the old sign-in${one ? '' : 's'} ${one ? 'is' : 'are'} still in ${keyringName()}.`
 }
+/** Said once [entries] are removed. */
+export const leftGone = (entries: readonly string[]): string => `The old sign-in${entries.length === 1 ? ' was' : 's were'} removed from ${keyringName()}.`
 const list = (of: readonly string[]) => (of.length < 2 ? (of[0] ?? '') : `${of.slice(0, -1).join(', ')} and ${of[of.length - 1]}`)
 const entryName = (entry: string) => entry.slice(entry.indexOf('|') + 1)
 const keyringName = () => ({ win32: 'Credential Manager', darwin: 'your Keychain' })[String(native()?.platform)] ?? 'your keyring'

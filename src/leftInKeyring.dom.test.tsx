@@ -40,11 +40,18 @@ describe('an old sign-in left in the keyring', () => {
     await shown()
     await screen.findByText('You signed out of bo@example.net, but the old sign-in is still in your Keychain.')
     expect(asked).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove old sign-in' }))
-    expect((await screen.findByRole('button', { name: 'Removing…' }) as HTMLButtonElement).disabled).toBe(true)
+    const button = screen.getByRole('button', { name: 'Remove old sign-in' })
+    button.focus()
+    fireEvent.click(button)
+    expect((await screen.findByRole('button', { name: 'Removing…' })).getAttribute('aria-disabled')).toBe('true')
+    // Kept by the button as it works, and pressed again it does nothing more.
+    expect(document.activeElement).toBe(button)
+    fireEvent.click(button)
     left = []
     answer(Response.json({ left }))
-    await waitFor(() => expect(screen.queryByText(/old sign-in/)).toBeNull())
+    const gone = await screen.findByText('The old sign-in was removed from your Keychain.')
+    expect(screen.queryByText(/You signed out of/)).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(gone))
     expect(asked).toHaveBeenCalledTimes(1)
   })
 
@@ -55,7 +62,7 @@ describe('an old sign-in left in the keyring', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(
       'Mail couldn’t remove it from your Keychain. To remove it yourself, open Keychain Access, search for “Liberation Data Mail”, and delete the one with the account “imap:bo@example.net”.',
     )
-    expect((screen.getByRole('button', { name: 'Remove old sign-in' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: 'Remove old sign-in' })).getAttribute('aria-disabled')).toBe('false')
   })
 
   it('isn’t shown with none left, or by a service from before', async () => {
