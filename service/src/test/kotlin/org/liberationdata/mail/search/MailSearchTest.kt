@@ -663,4 +663,19 @@ class MailSearchTest {
             assertTrue(plan.none { it.trim().startsWith("SCAN") && "VIRTUAL TABLE" !in it }, "$q\n${plan.joinToString("\n")}")
         }
     }
+
+    @Test
+    fun `the index names each account whose messages or files are in it, and none for an id of no account`() = SearchIndex(Files.createTempDirectory(dir, "accounts").resolve("search.db")).use { index ->
+        // One account's message, another's file only, and a message and a file of ids naming no account.
+        val m = Ids.message(acct, "m1")
+        index.index(listOf(BodyNode(m, Ids.thread(acct, "t1"), acct, 1, "Hello", ada, "Some words", true), BodyNode("m9", "t9", acct, 1, "Loose", ada, "Loose words", true)))
+        index.indexFiles(listOf(FileDoc("${Ids.message(work, "m2")}:a:0", Ids.message(work, "m2"), Ids.thread(work, "t2"), "plan.pdf", null, null), FileDoc("a9", "m9", "t9", "loose.pdf", null, null)))
+        assertEquals(setOf(acct, work), index.accounts())
+        // Those of no account stay as signing out of each leaves them.
+        index.removeAccount(acct)
+        index.removeAccount(work)
+        assertEquals(emptySet(), index.accounts())
+        assertEquals(1, index.search("loose", 10).size)
+        assertEquals(1, index.searchFiles("loose", 10).size)
+    }
 }
