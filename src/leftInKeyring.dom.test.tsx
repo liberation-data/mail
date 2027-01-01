@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 describe('an old sign-in left in the keyring', () => {
   const bo = 'Liberation Data Mail|imap:bo@example.net'
   let left: string[]
+  let accounts: object[]
   let removes: () => Promise<Response> | Response
   const asked = vi.fn()
   beforeEach(() => {
@@ -14,9 +15,10 @@ describe('an old sign-in left in the keyring', () => {
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     asked.mockClear()
     left = [bo]
+    accounts = []
     vi.stubGlobal('mailNative', { platform: 'darwin' })
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/accounts') return Response.json({ accounts: [], keyring: 'open', left, canSignIn: true, signIn: null })
+      if (url === '/api/accounts') return Response.json({ accounts, keyring: 'open', left, canSignIn: true, signIn: null })
       if (url === '/api/keyring/remove' && init?.method === 'POST') {
         asked()
         return removes()
@@ -31,7 +33,8 @@ describe('an old sign-in left in the keyring', () => {
   })
   const shown = async () => {
     const { ServiceAccountsSettings } = await import('./accountsView')
-    render(<ServiceAccountsSettings />)
+    const { ToastProvider } = await import('@liberation-data/desk/react')
+    render(<ToastProvider><ServiceAccountsSettings /></ToastProvider>)
   }
 
   it('is said, with no account left too, tried again only as the button is pressed, and gone once it is removed', async () => {
@@ -70,6 +73,55 @@ describe('an old sign-in left in the keyring', () => {
     await shown()
     await screen.findByRole('button', { name: 'Add account…' })
     expect(screen.queryByText(/old sign-in/)).toBeNull()
+  })
+
+  describe('is no sign-in: what the page and the app keep of the account stays refused (#814)', () => {
+    const id = 'imap:bo@example.net'
+    const listed = (state: string) => [{ id, email: 'bo@example.net', name: null, state, provider: 'imap', contacts: null }]
+    const signedIn = vi.fn()
+    /** Signed out of here, with its sign-in still in the keyring. */
+    const signedOutOf = async () => {
+      signedIn.mockClear()
+      vi.stubGlobal('mailNative', { platform: 'darwin', signedOut: () => {}, signedIn })
+      accounts = listed('signed-in')
+      const mod = await import('./accounts')
+      await mod.refreshAccounts()
+      accounts = []
+      const out = (async (url: string, init?: RequestInit) => (init?.method === 'DELETE' ? Response.json({ removed: id, revoked: true, left: bo }) : fetch(url))) as unknown as typeof fetch
+      await mod.signOut(id, out)
+      expect(mod.isSignedOutOf('bo@example.net', id)).toBe(true)
+      return mod
+    }
+
+    it('as the button is pressed, whether the keyring refuses it or it is removed', async () => {
+      const { isSignedOutOf } = await signedOutOf()
+      removes = () => Response.json({ left })
+      await shown()
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove old sign-in' }))
+      await screen.findByRole('alert')
+      expect(isSignedOutOf('bo@example.net', id)).toBe(true)
+      left = []
+      fireEvent.click(screen.getByRole('button', { name: 'Remove old sign-in' }))
+      await screen.findByText('The old sign-in was removed from your Keychain.')
+      expect(isSignedOutOf('bo@example.net', id)).toBe(true)
+      expect(isSignedOutOf('bo@example.net')).toBe(true)
+      expect(signedIn).not.toHaveBeenCalled()
+    })
+
+    it('as the account is listed again, signed out, once it is removed (#839)', async () => {
+      const { isSignedOutOf, hasSignIn, knownAccounts } = await signedOutOf()
+      removes = () => {
+        left = []
+        accounts = listed('signed-out')
+        return Response.json({ left })
+      }
+      await shown()
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove old sign-in' }))
+      await screen.findByRole('button', { name: 'Sign in again…' })
+      expect(knownAccounts()!.accounts.map(hasSignIn)).toEqual([false])
+      expect(isSignedOutOf('bo@example.net', id)).toBe(true)
+      expect(signedIn).not.toHaveBeenCalled()
+    })
   })
 
   it('names each address once, and each system’s own app', async () => {

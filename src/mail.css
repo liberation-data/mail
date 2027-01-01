@@ -2771,6 +2771,12 @@ button.attached-open:focus-visible {
   font-size: var(--desk-text-small);
 }
 
+/* A long address wraps, rather than push the button out of the window. */
+.keyring-left p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* A meeting invitation over its message (inviteBanner.tsx): what, when, where, who, and the answers. */
 .invite {
   display: flex;
