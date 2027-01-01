@@ -114,7 +114,7 @@ export function ModelsStatusView({
 const startable = (s: ModelsStatus | null): boolean => s?.state === 'not-running' && (!s.stuck || s.stuck === 'not-started')
 
 /** Why Fornax4j isn't running, and what to do: a title and a sentence or two. */
-function absent({ stuck, version, needs, restart, launcher }: ModelsStatus): readonly [string, ReactNode] {
+function absent({ stuck, version, needs, restart, launcher, app }: ModelsStatus): readonly [string, ReactNode] {
   switch (stuck) {
     case 'not-installed':
       return [
@@ -133,8 +133,19 @@ function absent({ stuck, version, needs, restart, launcher }: ModelsStatus): rea
     case 'not-started':
       return ['Fornax4j hasn’t started', 'It is installed, and Mail tried to start it, but it isn’t running yet. Mail keeps looking for it. If it doesn’t come, start it again here.']
     case 'all-users':
-      // Fornax4j Studio's package puts it there, and fornax-api doesn't start that one yet (fornax4j#1457).
-      return ['Fornax4j isn’t running', `Fornax4j’s fornax command is ${launcher ? `at ${launcher}` : 'installed for all users'}, but Mail can’t start that one yet. Start it in a terminal, and Mail finds it by itself:`]
+      // A Fornax4j Studio package from before it wrote the machine's install record: no record names the launcher, so
+      // fornax-api doesn't start it (fornax4j#1457). A Studio that writes one is started by Mail itself.
+      return ['Fornax4j isn’t running', `Fornax4j’s fornax command is ${launcher ? `at ${launcher}` : 'installed for all users'}, from an older Fornax4j Studio, so Mail can’t start it. Update Fornax4j Studio, and Mail starts it by itself. Until then, start it in a terminal, and Mail finds it:`]
+    case 'install-moved':
+      // Studio writes its install record each time it opens: opened once where it is now, Mail starts Fornax4j itself.
+      // Mail has no way to open Studio, so the fix is said, not offered as a button; one removed is got again.
+      return [
+        'Fornax4j Studio has moved',
+        <>
+          Fornax4j Studio has moved or been removed since it was last opened{app ? ` (it was at ${app})` : ''}, so Mail can’t start Fornax4j. Open Fornax4j Studio once, where it is now, and Mail starts Fornax4j by itself. If you removed it, you can get it again at{' '}
+          <a href="https://fornax4j.org/" target="_blank" rel="noreferrer">fornax4j.org</a>.
+        </>,
+      ]
     case 'not-here':
       return ['Fornax4j isn’t running', 'Mail can’t start it on Windows yet. Start it in a terminal, and Mail finds it by itself.']
     default:

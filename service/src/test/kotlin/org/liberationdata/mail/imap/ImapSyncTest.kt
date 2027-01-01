@@ -65,7 +65,7 @@ class ImapSyncTest {
         dir.deleteRecursively()
     }
 
-    private fun sync() = ImapSync(connection, store, email, batchSize = 2, log = {}).run()
+    private fun sync() = ImapSync(connection, store, email, batchSize = 2, log = {}, forget = org.liberationdata.mail.sync.ForgetsBeside(store)).run()
 
     private fun message(subject: String, from: String = "Tess <tess@example.com>", to: String = email, id: String? = null, inReplyTo: String? = null, at: Long = 1_700_000_000_000): MimeMessage =
         MimeMessage(session).apply {
@@ -676,7 +676,7 @@ class ImapSyncTest {
         folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
         folder("INBOX").expunge()
         val forgotten = mutableListOf<Collection<String>>()
-        ImapSync(connection, store, email, batchSize = 2, log = {}, forget = { ids, paths -> forgotten += ids; files.delete(paths) }).run()
+        ImapSync(connection, store, email, batchSize = 2, log = {}, forget = org.liberationdata.mail.sync.ForgetsBeside(store) { ids, paths -> forgotten += ids; files.delete(paths) }).run()
         assertEquals(listOf<Collection<String>>(listOf(goneId)), forgotten)
         assertTrue(store.bodies(listOf(goneId)).isEmpty())
         assertEquals(listOf("Staying"), store.bodies(store.held(acct).map { it.id }).values.map { it.subject })

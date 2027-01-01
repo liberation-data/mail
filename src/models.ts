@@ -45,7 +45,7 @@ export interface ModelsStatus {
   readonly roles: readonly RoleStatus[]
   readonly checked: number
   /** Not running, and why, as far as someone can do something about it (absent from a service from before). */
-  readonly stuck?: 'not-installed' | 'too-old' | 'not-started' | 'not-here' | 'all-users' | null
+  readonly stuck?: 'not-installed' | 'too-old' | 'not-started' | 'not-here' | 'all-users' | 'install-moved' | null
   /** Too old: the oldest Fornax4j that will do. */
   readonly needs?: string | null
   /** Mail started the server, with the launcher Fornax4j's install names (absent from a service from before). */
@@ -54,8 +54,10 @@ export interface ModelsStatus {
   readonly installed?: string | null
   /** The one running is older than the one installed, which Mail uses: Settings offers Restart Fornax4j (#752). */
   readonly restart?: boolean
-  /** When `all-users`: the launcher of the Fornax4j installed for all users, which Mail can't start yet (#805). */
+  /** When `all-users`: the launcher of a Fornax4j installed for all users that no install record names, which Mail can't start (#805). */
   readonly launcher?: string | null
+  /** When `install-moved`: where Fornax4j Studio was when it last wrote its install record, since moved or removed (#805). */
+  readonly app?: string | null
 }
 
 /**

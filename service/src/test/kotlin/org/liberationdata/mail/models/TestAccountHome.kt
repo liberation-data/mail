@@ -13,6 +13,13 @@ import java.nio.file.Path
 class TestAccountHome : AccountHome.Source {
     override fun home(): String = HOME.toString()
 
+    /**
+     * What stands in for `/` where fornax-api looks for the machine's install record (from 0.4.14,
+     * /usr/share/fornax4j/install.json, which Fornax4j Studio's rpm and deb write): a folder of this run's, so no test
+     * reads the real machine's, or runs the launcher it names.
+     */
+    override fun systemRoot(): String = ROOT.toString()
+
     companion object {
         val HOME: Path by lazy {
             val tmp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath()
@@ -20,5 +27,15 @@ class TestAccountHome : AccountHome.Source {
             // One per test JVM: CI runs forks side by side in one run folder, and a test installs a made-up Fornax4j here.
             Files.createDirectories(tmp.resolve("fornax-account-home-${ProcessHandle.current().pid()}")).toRealPath()
         }
+
+        /** The tests' `/` for the machine's install record ([systemRoot]): one per test JVM, beside [HOME]. */
+        val ROOT: Path by lazy {
+            val tmp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath()
+            check(System.getProperty("mail.test") == "true") { "TestAccountHome outside the tests" }
+            Files.createDirectories(tmp.resolve("fornax-system-root-${ProcessHandle.current().pid()}")).toRealPath()
+        }
+
+        /** Where fornax-api looks for the machine's install record in the tests: under [ROOT], never /usr/share. */
+        val MACHINE_RECORD: Path get() = ROOT.resolve("usr/share/fornax4j/install.json")
     }
 }

@@ -7,7 +7,7 @@ internal object CodeNames {
     private val TIMING = setOf("ReadTimes", "WriteTimes", "TimedSaves", "CodeNames").map { "$STORE.$it" }.toSet()
     private val UNNAMED = setOf("access", "invoke", "invokeSuspend", "hasNext", "next", "accept", "apply")
     /** What every write goes through, and so says nothing of which it is. */
-    private val EVERY_WRITES = setOf("transaction", "alone", "exec", "write", "writing")
+    private val EVERY_WRITES = setOf("transaction", "alone", "exec", "write", "writing", "storing", "beside")
 
     /** Those of [MailStore] that run any statement given: the line that matters is where they are asked. */
     private val HELPERS = setOf("ids", "pairs", "rows", "passIds", "count", "groups", "setOnMessages")
@@ -30,10 +30,10 @@ internal object CodeNames {
             .map { Triple(it.className, it.methodName.substringBefore('$').substringBefore('-'), it.lineNumber) }
             .filter { (_, method) -> method.isNotEmpty() && method !in unnamed }
             .map { (c, method, line) -> prefix(c) + method to line }
-            .limit(4).toList()
+            // A function and its lambdas are one, named where it is innermost: the line is that one's.
+            .iterator().asSequence().distinctBy { it.first }.take(4).toList()
     }.let { found ->
-        // A function and its lambdas are one, named where it is innermost: the line is that one's.
-        val names = found.map { it.first }.distinct().asReversed().joinToString(" > ").ifEmpty { "unnamed" }
+        val names = found.map { it.first }.asReversed().joinToString(" > ").ifEmpty { "unnamed" }
         if (lines && found.isNotEmpty()) "$names:${found.first().second}" else names
     }
 }

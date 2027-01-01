@@ -1,5 +1,7 @@
 package org.liberationdata.mail.store
 
+import org.liberationdata.mail.sync.ForgetContent
+import org.liberationdata.mail.sync.deleteShortly
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
@@ -87,6 +89,15 @@ class WriteTimesTest {
         log.clear()
         store.askThenWrite({ }) { _, _ -> }
         assertTrue(Regex(""" > watchingLabels > askThenWrite:\d+ held the store """).containsMatchIn(log.single()), log.single())
+    }
+
+    @Test
+    fun `what waits for the search index before the lock is taken says nothing of which write it is (#815)`() {
+        val store = store(slow = 0)
+        log.clear()
+        val forget = ForgetContent(store, ContentFiles(dir.resolve("data")), null)
+        store.deleteShortly(listOf("none"), forget) { store.alone(it) }
+        assertTrue("deleteShortly > " in log.single() && "beside" !in log.single(), log.single())
     }
 
     @Test

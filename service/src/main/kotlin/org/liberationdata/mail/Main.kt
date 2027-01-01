@@ -63,6 +63,7 @@ import org.liberationdata.mail.summaries.Readers
 import org.liberationdata.mail.summaries.Summaries
 import org.liberationdata.mail.summaries.SummariesAhead
 import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.ForgetContent
 import org.liberationdata.mail.sync.SyncEngine
 import java.nio.file.Files
 import java.nio.file.Path
@@ -125,8 +126,7 @@ fun main(args: Array<String>) {
     when (command) {
         "sync" -> openStore().use { store ->
             SearchIndex(dataDir.resolve("search.db")).use { index ->
-                val files = ContentFiles(dataDir)
-                val engine = SyncEngine(gmail(), store, concurrency = concurrency, log = ::say, forget = { ids, paths -> files.delete(paths); index.removeMessages(ids) })
+                val engine = SyncEngine(gmail(), store, concurrency = concurrency, log = ::say, forget = ForgetContent(store, ContentFiles(dataDir), index))
                 val started = System.currentTimeMillis()
                 engine.run()
                 say("Sync done in ${(System.currentTimeMillis() - started) / 1000}s")
