@@ -2184,6 +2184,9 @@ button.attached-open:focus-visible {
   gap: var(--desk-space-4);
 }
 
+/* A line that is this setting's: nearer to it than to the next (HIG §2). */
+.setting-with-note { position: relative; display: flex; flex-direction: column; }
+
 /* Settings › Quiet: each rule, with its buttons at the end. */
 .quiet-rules {
   display: grid;
@@ -2470,7 +2473,7 @@ button.attached-open:focus-visible {
 .first-look-title { display: flex; flex-direction: column; gap: var(--desk-space-1); }
 .first-look-title h2 { font-size: var(--desk-text-title); font-weight: 600; }
 .first-look-column p { max-inline-size: var(--desk-measure); }
-.first-look-foot { display: flex; justify-content: flex-end; padding-block: var(--desk-space-4); }
+.first-look-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--desk-space-3); padding-block: var(--desk-space-4); }
 /* The offer to install Fornax4j, and the install: Settings › On-device AI, and once over the mail. */
 .fornax-install { display: flex; flex-direction: column; gap: var(--desk-space-3); max-inline-size: var(--desk-measure); }
 .fornax-install:focus { outline: none; }

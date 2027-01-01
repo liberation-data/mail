@@ -121,13 +121,13 @@ Paste into the verification form's "What does your app do?":
 > tabs), keeps the draft they are writing in their Gmail Drafts so it shows on their other devices, and sends the mail
 > and meeting invitations they write. If the user turns it on for an account, it also reads that account's Google
 > contacts (names, organisations, email addresses and photos, read only) to suggest people as they address a message
-> and to show who wrote to them. If the user turns it on (Settings › On-device AI, off by default), a language model
-> on their own computer summarises long conversations: those from the last 90 days ahead of time, while Fornax4j is
-> running, and older ones when the user opens them; nothing is sent to a cloud model. Mail permanently deletes only
-> the user's drafts: when they send, delete or empty them in Mail, or when a draft can't stay in that Gmail account
-> because they chose another account to send it from or added files larger than Gmail takes (the draft is then still
-> in Mail). (One begun in Gmail too, once the user has changed it or sent it in Mail.) Other mail goes to the Trash at
-> most. It never changes Gmail settings.
+> and to show who wrote to them. If the user turns it on (in Settings › On-device AI, or by continuing with it on at
+> first run), a language model on their own computer summarises long conversations: those from the last 90 days ahead
+> of time, while Fornax4j is running, and older ones when the user opens them; nothing is sent to a cloud model. Mail
+> permanently deletes only the user's drafts: when they send, delete or empty them in Mail, or when a draft can't stay
+> in that Gmail account because they chose another account to send it from or added files larger than Gmail takes (the
+> draft is then still in Mail). (One begun in Gmail too, once the user has changed it or sent it in Mail.) Other mail
+> goes to the Trash at most. It never changes Gmail settings.
 >
 > Source code: https://github.com/liberation-data/mail (Apache 2.0).
 
@@ -203,7 +203,7 @@ The full reasoning for `gmail.modify` (the box takes the console text at the end
 >   that arrives there is marked read (`users.messages.modify` removing `UNREAD`). It never moves or deletes anything.
 > - **After each change** Mail reads the thread's labels back (`users.threads.get`, `format=minimal`) so it shows what
 >   Gmail holds.
-> - **Summaries of long conversations** (Settings › On-device AI › Summarise long conversations, off by default) make no
+> - **Summaries of long conversations** (Settings › On-device AI › Summarise long conversations; off until the user turns it on, or continues with it on at first run) make no
 >   Gmail call of their own: they read the copy already on the computer, and the model runs on the same computer
 >   (section 4).
 >
@@ -278,7 +278,7 @@ Paste where the verification form asks how the app stores, transmits and protect
 
 > Liberation Mail has no server. Google user data (Gmail and, if the user turns it on, Google contacts) travels only from
 > Google's APIs (`gmail.googleapis.com`, `people.googleapis.com`, over HTTPS) to the user's own computer. It is never sent
-> to the developer, who runs no server that stores, receives or relays it. If the user turns on summaries, a
+> to the developer, who runs no server that stores, receives or relays it. If the user turns on summaries, or continues with them on at first run, a
 > conversation's text also goes to the model runtime on the same computer (AI on the user's computer, below), and
 > leaves the computer no more than before. Third parties are sent only what finding senders' pictures takes: what the
 > first feature below sends, which is off until the user turns it on, and the sender domains looked up for verified
@@ -303,7 +303,8 @@ Paste where the verification form asks how the app stores, transmits and protect
 > - **Signing out** deletes the account's mail, files, contacts, summaries and search index from the computer and
 >   revokes the refresh token at Google (`oauth2.googleapis.com/revoke`).
 > - **AI on the user's computer**: one feature uses a language model, **Summarise long conversations** (Settings ›
->   On-device AI; off until the user turns it on, with the description "Recent conversations are summarised
+>   On-device AI; off until the user turns it on there, or presses Continue on the first-run screen, which shows it switched
+>   on when this computer can run the model; with the description "Recent conversations are summarised
 >   ahead of time, and older ones when you open them. Turning it off deletes the summaries.", on a page that says
 >   "Mail’s AI runs on this computer, and your mail isn’t sent anywhere to be read."). The model (by default `gemma4-e4b-q4`) runs in Fornax4j, an open-source model runtime on
 >   the same computer; Mail finds it through the file Fornax4j writes for this user and talks to it
@@ -313,7 +314,7 @@ Paste where the verification form asks how the app stores, transmits and protect
 >   (what it quotes from earlier messages in the conversation, and its signature, are left out), and the names the user's mail calls the user by. The summary is kept on the computer with the mail, each sentence with the words of the emails it rests on, and for a long conversation the words picked from its emails, named with the model that wrote
 >   it, and deleted when the feature is turned off or the account is signed out. Nothing is sent to a cloud model: Mail
 >   has no cloud model and no setting for one. Mail uses the model as it is, to answer the user; it trains nothing.
->   Downloading the model (from Settings › On-device AI) is done by Fornax4j and sends nothing of the user's mail.
+>   Downloading the model (from Settings › On-device AI, or by Continue on the first-run screen, which says so) is done by Fornax4j and sends nothing of the user's mail.
 > - **Other network requests**, none of which carry the content of the user's Google mail or anyone's address from it
 >   (but for whatever its sender put in the web address of a picture or link the user loads or clicks):
 >   - Mail servers of non-Google accounts the user adds themselves (Outlook through Microsoft's API, Zoho Mail, iCloud
@@ -378,7 +379,7 @@ From the [Google API Services User Data Policy](https://developers.google.com/te
 
 | Rule | Mail |
 |---|---|
-| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail, sending invitations, and (if the user turns it on) summarising long conversations, those from the last 90 days ahead of time and older ones when opened; nothing else. |
+| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail, sending invitations, and (if the user turns it on, or continues with it on at first run) summarising long conversations, those from the last 90 days ahead of time and older ones when opened; nothing else. |
 | Transfer it only to provide those features, with the user's consent, for security, to comply with law, or in a merger with prior consent | Only for senders' pictures. By default, sender domains are looked up in DNS for verified logos (Look up sender pictures turns it off). Only with the user's opt-in: once they turn on Ask Gravatar and DuckDuckGo for pictures (off by default), Gravatar gets the SHA-256 hash of a sender's address and DuckDuckGo a sender's domain, to show that sender's picture. No other transfer, and none to us: there is no server. |
 | No humans read it, but with the user's explicit consent for specific messages, for security, to comply with law, or aggregated and anonymised for internal operations | No one at Liberation Data can see it: none of it is ever sent to us. |
 | No ads, no sale, no data brokers, no credit or lending decisions | None. |
@@ -428,7 +429,9 @@ liberation-data.github.io#66), and the words a summary is kept with (#736, liber
   Mail reads, the Primary tab, "never used to train AI models", Gravatar and DuckDuckGo only once turned on (#482,
   #560), and Google's Limited Use statement.
 
-Still to add when it ships: **Embabel Worlds (#416)** (shares search, mail and people with Embabel Worlds on the same
+Still to add when it ships: **summaries at first run (#706)** (the policy's "off to begin with", and the homepage's "off
+until turned on in Settings", below, leave out that the first-run screen shows them on where the computer can run the model, and Continue
+keeps that), **Embabel Worlds (#416)** (shares search, mail and people with Embabel Worlds on the same
 computer, only when turned on), and any cloud model, named with what goes to it and to whom.
 
 The homepage (https://liberation-data.com/mail/) says summaries are in, off until turned on in Settings › On-device

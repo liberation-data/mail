@@ -8,6 +8,7 @@ import { Button, SoundsToggle, Toggle } from '@liberation-data/desk/react'
 import { summariesAgain, usePreferences, watchPreferences } from './accounts'
 import { setLoadImages, useLoadImages } from './readingPrefs'
 import { sounds } from './sounds'
+import type { SummariesOffer } from './summariesOffer'
 import { summariesChanged } from './summaryEvents'
 import { setPictureLookups } from './ui'
 
@@ -87,7 +88,7 @@ const FIRST_LOOK = 'Summaries are written on this computer, and your mail doesn�
  * Settings › On-device AI › Summarise long conversations: the real switch, kept by the Mail service, which has them
  * written, and Write summaries again (#739). Null from a service from before the setting, which has none to change.
  */
-export function useServiceSummaries(description = IN_SETTINGS): SummariesSetting | null {
+export function useServiceSummaries(description = IN_SETTINGS, offer?: SummariesOffer): SummariesSetting | null {
   const [prefs, save] = usePreferences()
   const [error, setError] = useState<string | null>(null)
   const kept = prefs?.summaries
@@ -96,19 +97,31 @@ export function useServiceSummaries(description = IN_SETTINGS): SummariesSetting
   return {
     setting: (
       <>
-        <Toggle
-          checked={kept}
-          onChange={(on: boolean) => {
-            setAgain(null)
-            void save({ summaries: on }).then(said => {
-              setError(said)
-              // The conversation open shows its summary, or none, from now.
-              summariesChanged(null)
-            })
-          }}
-          label="Summarise long conversations"
-          description={description}
-        />
+        <div className="setting-with-note">
+          <Toggle
+            checked={kept || (offer?.on ?? false)}
+            onChange={(on: boolean) => {
+              setAgain(null)
+              offer?.touched()
+              // Shown on by the offer, and never kept so: nothing to change.
+              if (on === kept) return
+              void save({ summaries: on }).then(said => {
+                setError(said)
+                // The conversation open shows its summary, or none, from now.
+                summariesChanged(null)
+              })
+            }}
+            label="Summarise long conversations"
+            description={description}
+          />
+          {/* There from the start, empty, as a screen reader speaks only what changes in it: the switch may go on by itself, late. */}
+          {offer && (
+            <p className="desk-text-small desk-text-muted" role="status">
+              {offer.on && <span className="visually-hidden">Summarise long conversations is on. </span>}
+              {offer.line}
+            </p>
+          )}
+        </div>
         {kept && again === 'done' && <p className="desk-text-small desk-text-muted" role="status">The old summaries were deleted. Recent conversations get new ones in the background, and others when you open them.</p>}
         {error && <p className="signin-status bad" role="alert">{error}</p>}
       </>
@@ -134,10 +147,10 @@ export function useServiceSummaries(description = IN_SETTINGS): SummariesSetting
 
 /**
  * The switch on the first look (#719), with no section round it: there it says where summaries are written, as
- * Settings › On-device AI says once for all of Mail's AI.
+ * Settings › On-device AI says once for all of Mail's AI; and what it [offer]s of them there (#706).
  */
-export function ServiceSummaries() {
-  return useServiceSummaries(FIRST_LOOK)?.setting ?? null
+export function ServiceSummaries({ offer }: { readonly offer?: SummariesOffer }) {
+  return useServiceSummaries(FIRST_LOOK, offer)?.setting ?? null
 }
 
 /** Settings › Sounds. */

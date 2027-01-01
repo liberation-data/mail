@@ -17,6 +17,18 @@ describe('the first look at what Mail does by default', () => {
   let pictureServices: boolean | undefined
   /** Whether long conversations are summarised, as the service has it; undefined: one from before there was the setting. */
   let summaries: boolean | undefined
+  /** What Fornax4j says of the model for summaries on this computer; undefined: a service from before it was asked. */
+  let canRun: object | undefined
+  /** Its answers before that one, in turn. */
+  let canRunFirst: (Response | Promise<Response>)[]
+  /** What it found of Fornax4j, for Settings; undefined: nothing. */
+  let models: object | undefined
+  /** How often it was asked whether this computer can run the model. */
+  let asked: number
+  /** Whether anyone has set the switch for summaries. */
+  let summariesSet: boolean
+  /** The models it was asked to download. */
+  let downloads: string[]
   /** Whether this computer's contacts are read, as the service has it. */
   let contactsOn = true
   const gmail = { id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail' }
@@ -31,18 +43,34 @@ describe('the first look at what Mail does by default', () => {
     changes = []
     pictureServices = undefined
     summaries = undefined
+    canRun = undefined
+    canRunFirst = []
+    models = undefined
+    asked = 0
+    summariesSet = false
+    downloads = []
     contactsOn = true
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
-        puts.push({ url, body: JSON.parse(init.body as string) })
+        const body = JSON.parse(init.body as string) as { summaries?: boolean }
+        puts.push({ url, body })
         const change = changes.shift()
         if (change) return change
-        return Response.json({ ownRepliesRead: true, name: null, pictureLookups: false })
+        if (body.summaries !== undefined) [summaries, summariesSet] = [body.summaries, true]
+        return Response.json({ ownRepliesRead: true, name: null, pictureLookups: false, ...(summaries === undefined ? {} : { summaries, summariesSet }) })
       }
+      if (url === '/api/models/can-run/summary') {
+        asked++
+        const first = canRunFirst.shift()
+        if (first) return first
+      }
+      if (url === '/api/models/can-run/summary' && canRun) return Response.json(canRun)
+      if (url.startsWith('/api/models/download/') && init?.method === 'POST') { downloads.push(url); return Response.json({}) }
+      if (url === '/api/models' && models) return Response.json(models)
       if (url === '/api/accounts') await answered
       if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, signIn: null })
-      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, ...(pictureServices === undefined ? {} : { pictureServices }), ...(summaries === undefined ? {} : { summaries }) })
+      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, ...(pictureServices === undefined ? {} : { pictureServices }), ...(summaries === undefined ? {} : { summaries, summariesSet }) })
       if (url === '/api/contacts/computer') return Response.json({ available: true, on: contactsOn, failing: false })
       if (url.startsWith('/api/threads')) return Response.json({ me: gmail.email, mine: [gmail.email], threads: [], total: 0, totals: {} })
       return Response.json({ error: 'none' }, { status: 404 })
@@ -76,6 +104,267 @@ describe('the first look at what Mail does by default', () => {
     await screen.findByText('The disk is full.')
     expect(on(summarise)).toBe('true')
     expect(puts).toEqual([{ url: '/api/preferences', body: { summaries: false } }])
+  })
+
+  describe('summaries, offered where this computer can run the model (#706)', () => {
+    const MODEL = { model: 'gemma4-e4b-q4', title: 'Gemma 4 E4B (Q4_0, text only)', why: null, download: 4_590_807_392 }
+    const summarise = () => screen.findByRole('switch', { name: /Summarise long conversations/ })
+    const go = () => fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    beforeEach(() => { summaries = false })
+
+    it('shows them on, with the download, and keeps and downloads nothing before Continue', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      await screen.findByText(/Continue downloads Gemma 4 E4B, 4\.3 GB/)
+      expect(on(await summarise())).toBe('true')
+      expect([puts, downloads]).toEqual([[], []])
+      go()
+      await mail()
+      expect(puts).toEqual([{ url: '/api/preferences', body: { summaries: true } }])
+      expect(downloads).toEqual(['/api/models/download/summary'])
+    })
+
+    it('says so beside Continue too, which is in sight when the switch isn’t, and with it to a screen reader', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      const said = await screen.findByText('Continue turns summaries on and downloads 4.3 GB.')
+      const button = screen.getByRole('button', { name: 'Continue' })
+      expect(said.closest('.first-look-foot')).toBe(button.closest('.first-look-foot'))
+      expect(said.closest('.first-look-scroll')).toBeNull()
+      expect(button.getAttribute('aria-describedby')).toBe(said.id)
+      fireEvent.click(await summarise())
+      expect(screen.queryByText(/Continue turns summaries on/)).toBeNull()
+      expect(button.hasAttribute('aria-describedby')).toBe(false)
+    })
+
+    it('turned off there, keeps them off and downloads nothing', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      await screen.findByText(/Continue downloads/)
+      fireEvent.click(await summarise())
+      expect(on(await summarise())).toBe('false')
+      expect(screen.queryByText(/Continue downloads/)).toBeNull()
+      go()
+      await mail()
+      expect([puts, downloads]).toEqual([[], []])
+    })
+
+    it('with the model here already, downloads nothing and says nothing of it', async () => {
+      canRun = { ...MODEL, answer: 'yes', download: 0 }
+      await start()
+      await waitFor(async () => expect(on(await summarise())).toBe('true'))
+      expect(screen.queryByText(/downloads/)).toBeNull()
+      expect(screen.getByText('Continue turns summaries on.')).toBeTruthy()
+      go()
+      await mail()
+      expect(puts).toHaveLength(1)
+      expect(downloads).toEqual([])
+    })
+
+    it.each([
+      ['gpu', 'Off, as this computer has no graphics processor that Fornax4j can use.'],
+      ['memory', 'Off, as Gemma 4 E4B needs more memory than this computer has for it.'],
+      ['disk', 'Off, as there isn’t enough room on this computer for Gemma 4 E4B, 4.3 GB.'],
+    ])('has them off where it can’t, and says why: %s', async (why, words) => {
+      canRun = { ...MODEL, answer: 'no', why }
+      await start()
+      expect((await screen.findByText(t => t.startsWith(words))).textContent).toBe(`${words} You can turn summaries on later in Settings › On-device AI.`)
+      expect(on(await summarise())).toBe('false')
+      go()
+      await mail()
+      expect([puts, downloads]).toEqual([[], []])
+    })
+
+    it('has them off, and claims nothing, when it isn’t known', async () => {
+      canRun = { ...MODEL, answer: 'unknown', download: null }
+      await start()
+      expect(on(await summarise())).toBe('false')
+      expect(document.body.textContent).not.toMatch(/Off, as|Continue downloads/)
+      go()
+      await mail()
+      expect([puts, downloads]).toEqual([[], []])
+    })
+
+    it('stays, and says why, when the setting can’t be kept; Continue then goes on without them', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      changes = [Promise.resolve(Response.json({ error: 'The disk is full.' }, { status: 500 }))]
+      await start()
+      await screen.findByText(/Continue downloads/)
+      go()
+      await screen.findByText('The disk is full.')
+      expect(on(await summarise())).toBe('false')
+      go()
+      await mail()
+      expect(downloads).toEqual([])
+    })
+
+    it('turned on by hand after that, Continue says what it downloads again, not that it can’t be kept', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      changes = [Promise.resolve(Response.json({ error: 'The disk is full.' }, { status: 500 }))]
+      await start()
+      await screen.findByText(/Continue downloads/)
+      go()
+      await screen.findByText('The disk is full.')
+      fireEvent.click(await summarise())
+      await screen.findByText('Continue also downloads 4.3 GB, for summaries.')
+      expect(screen.queryByText('The disk is full.')).toBeNull()
+      go()
+      await mail()
+      expect(downloads).toEqual(['/api/models/download/summary'])
+    })
+
+    it('asks again while it isn’t known, or can’t be asked, and no more once it is', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      canRunFirst = [Response.json({ error: 'away' }, { status: 502 }), Response.json({ ...MODEL, answer: 'unknown', download: null })]
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await start()
+        expect(on(await summarise())).toBe('false')
+        await act(() => vi.advanceTimersByTimeAsync(5_000))
+        expect([asked, on(await summarise())]).toEqual([2, 'false'])
+        // There before it has anything to say, or a screen reader wouldn't say it.
+        const spoken = (await summarise()).closest('.setting-with-note')!.querySelector('[role="status"]')!
+        expect(spoken.textContent).toBe('')
+        await act(() => vi.advanceTimersByTimeAsync(5_000))
+        expect([asked, on(await summarise())]).toEqual([3, 'true'])
+        expect(spoken.textContent).toMatch(/^Summarise long conversations is on\. Continue downloads Gemma 4 E4B/)
+        await act(() => vi.advanceTimersByTimeAsync(20_000))
+        expect(asked).toBe(3)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('asks a service from before it could be asked only once', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await start()
+        expect(on(await summarise())).toBe('false')
+        await act(() => vi.advanceTimersByTimeAsync(20_000))
+        expect(asked).toBe(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('turned off and on again there, keeps them at once, and Continue downloads the model', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      await screen.findByText(/Continue downloads/)
+      fireEvent.click(await summarise())
+      fireEvent.click(await summarise())
+      await waitFor(() => expect(puts.map(p => p.body)).toEqual([{ summaries: true }]))
+      await screen.findByText(/Continue downloads/)
+      expect(downloads).toEqual([])
+      go()
+      await mail()
+      expect([puts.length, downloads]).toEqual([1, ['/api/models/download/summary']])
+    })
+
+    it('stops asking once the screen has gone', async () => {
+      canRun = { ...MODEL, answer: 'unknown', download: null }
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await start()
+        await summarise()
+        await act(() => vi.advanceTimersByTimeAsync(0))
+        go()
+        await mail()
+        const before = asked
+        await act(() => vi.advanceTimersByTimeAsync(20_000))
+        expect([before, asked]).toEqual([1, 1])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('an answer that comes after the switch was pressed changes nothing', async () => {
+      let answer = (_: Response) => {}
+      canRunFirst = [new Promise<Response>(done => (answer = done))]
+      await start()
+      fireEvent.click(await summarise())
+      await waitFor(() => expect(puts).toHaveLength(1))
+      fireEvent.click(await summarise())
+      await waitFor(() => expect(puts).toHaveLength(2))
+      await act(async () => answer(Response.json({ ...MODEL, answer: 'yes' })))
+      expect(on(await summarise())).toBe('false')
+      go()
+      await mail()
+      expect(puts.map(p => p.body)).toEqual([{ summaries: true }, { summaries: false }])
+      expect(downloads).toEqual([])
+    })
+
+    it('on already, stays on, and Continue has only the model downloaded', async () => {
+      summaries = true
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      await screen.findByText(/Continue downloads/)
+      expect(screen.getByText('Continue also downloads 4.3 GB, for summaries.')).toBeTruthy()
+      go()
+      await mail()
+      expect([puts, downloads]).toEqual([[], ['/api/models/download/summary']])
+    })
+
+    it.each([
+      ['set the switch', () => (summariesSet = true)],
+      ['saw the screen as it was before', () => localStorage.setItem(KEY, 'seen')],
+    ])('leaves them off for someone who %s', async (_, had) => {
+      had()
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      await waitFor(() => expect(asked).toBe(1))
+      await act(async () => {})
+      expect(on(await summarise())).toBe('false')
+      expect(document.body.textContent).not.toContain('Continue downloads')
+      go()
+      await mail()
+      expect([puts, downloads]).toEqual([[], []])
+    })
+
+    it('Continue pressed twice keeps them once; refused, it has the keyboard again', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      const answer = later()
+      await start()
+      await screen.findByText(/Continue downloads/)
+      go()
+      go()
+      expect(puts).toHaveLength(1)
+      // Nothing has the keyboard then, as in a browser once the button with it is disabled.
+      const other = document.body.appendChild(document.createElement('input'))
+      other.focus()
+      other.remove()
+      expect(document.activeElement).toBe(document.body)
+      await answer(refused())
+      await screen.findByText('It couldn’t be saved.')
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Continue' }))
+      expect(downloads).toEqual([])
+    })
+
+    it('turned off while Continue keeps them, downloads nothing', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      const answer = later()
+      await start()
+      await screen.findByText(/Continue downloads/)
+      go()
+      fireEvent.click(await summarise())
+      await answer(Response.json({ ownRepliesRead: true, name: null, summaries: true, summariesSet: true }))
+      await mail()
+      expect(puts.map(p => p.body)).toEqual([{ summaries: true }, { summaries: false }])
+      expect(downloads).toEqual([])
+    })
+
+    it('turned on and off again in Settings, open over it, they stay off here', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      models = { state: 'running', version: '0.4.11', roles: [] }
+      // Neither kept yet: only the presses say it was touched.
+      later()
+      const { here, there } = await inBoth('models', /Summarise long conversations/)
+      await screen.findByText(/Continue downloads/)
+      expect([here, there].map(on)).toEqual(['true', 'false'])
+      fireEvent.click(there)
+      fireEvent.click(there)
+      expect([here, there].map(on)).toEqual(['false', 'false'])
+    })
   })
 
   it('has the app’s window small from before the page is drawn until Continue, and never once it was seen (#507)', async () => {

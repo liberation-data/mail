@@ -1,13 +1,15 @@
 /*
  * First run's second step (#496): what Mail does unless told otherwise, on one screen, once. Each line is a setting with
- * its switch, the same one as in Settings, its home; nothing has to be answered, and Continue goes on to the mail.
+ * its switch, the same one as in Settings, its home; nothing has to be answered, and Continue goes on to the mail. Summaries
+ * alone may show on before they are kept so, where this computer can run their model (summariesOffer.ts): Continue keeps it.
  */
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button } from '@liberation-data/desk/react'
 import { ComputerContactsSetting } from './accountsView'
 import { hasSignIn, useAccounts } from './accounts'
 import { FirstRunPicture } from './firstRunPicture'
 import { LoadPictures, MailSounds, ServicePictureLookups, ServiceSummaries } from './settingsRows'
+import { useSummariesOffer } from './summariesOffer'
 import { AutomaticUpdates } from './updatesView'
 
 /** Kept in the page's storage on this computer after Continue. */
@@ -67,13 +69,17 @@ export function sizeWindow(): void {
 
 export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
   const go = useRef<HTMLButtonElement>(null)
+  const summaries = useSummariesOffer(state() !== null)
+  const [taking, setTaking] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const quiet = useAccounts()?.accounts.some(a => hasSignIn(a) && a.provider !== 'imap' && a.provider !== 'microsoft') ?? false
   // Return is Continue (HIG §8), and nothing has moved to show the button. Not while the keyboard is in another window: a
   // draft opened again at start, or Settings, where the account may have been added.
   useEffect(() => {
     const at = document.activeElement
     if (!at || at === document.body || at.contains(go.current)) go.current?.focus({ preventScroll: true })
-  }, [])
+    // Again once Continue couldn't keep something: the button lost the keyboard while it was disabled.
+  }, [taking])
   return (
     <section className="first-look" aria-labelledby="first-look-title">
       <div className="first-look-scroll">
@@ -87,7 +93,16 @@ export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
             <ComputerContactsSetting />
             <LoadPictures />
             <ServicePictureLookups />
-            <ServiceSummaries />
+            <ServiceSummaries
+              offer={{
+                ...summaries.offer,
+                // What Continue couldn't keep is out of date then, and hides what it does now.
+                touched: () => {
+                  setError(null)
+                  summaries.offer.touched()
+                },
+              }}
+            />
             <AutomaticUpdates />
             <MailSounds />
           </div>
@@ -95,7 +110,24 @@ export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
         </div>
       </div>
       <div className="first-look-foot">
-        <Button ref={go} intent="default" onClick={onContinue}>
+        {error && <p className="signin-status bad" role="alert">{error}</p>}
+        {!error && summaries.offer.does && <p id="first-look-does" className="desk-text-small desk-text-muted">{summaries.offer.does}</p>}
+        <Button
+          ref={go}
+          intent="default"
+          aria-describedby={!error && summaries.offer.does ? 'first-look-does' : undefined}
+          disabled={taking}
+          onClick={() => {
+            const kept = summaries.take()
+            if (!kept) return onContinue()
+            setTaking(true)
+            void kept.then(said => {
+              setTaking(false)
+              setError(said)
+              if (!said) onContinue()
+            })
+          }}
+        >
           Continue
         </Button>
       </div>

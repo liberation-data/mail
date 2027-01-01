@@ -2,6 +2,7 @@ package org.liberationdata.mail.api
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.liberationdata.mail.models.CanRun
 import org.liberationdata.mail.models.Done
 import org.liberationdata.mail.models.FornaxRestart
 import org.liberationdata.mail.models.ServerDiscovery
@@ -51,6 +52,7 @@ class ApiModelsTest {
                 needs = if (check) null else "0.4.11",
             )
         }
+        override fun canRun(role: Role) = if (role == Role.SUMMARY) CanRun(CanRun.NO, "disk", "gemma4-e4b-q4", null, 100) else null
         override fun download(role: Role, cancel: Boolean): ModelsStatus {
             downloads += role to cancel
             return ModelsStatus(ModelsStatus.RUNNING, "0.4.5", listOf(
@@ -82,6 +84,18 @@ class ApiModelsTest {
     fun stop() {
         servers.forEach { it.stop() }
         store.close()
+    }
+
+    @Test
+    fun `whether this computer can run a role's model needs no secret, and is 404 for a role that isn't one (#706)`() {
+        val port = serve(models)
+        val said = get(port, "/api/models/can-run/summary")
+        assertEquals(200, said.statusCode())
+        val body = jacksonObjectMapper().readTree(said.body())
+        assertEquals(listOf("no", "disk", "gemma4-e4b-q4", "100"), listOf("answer", "why", "model", "download").map { body.path(it).asText() })
+        assertEquals(404, get(port, "/api/models/can-run/nonsense").statusCode())
+        assertEquals(404, get(serve(null), "/api/models/can-run/summary").statusCode())
+        assertEquals(emptyList(), downloads)
     }
 
     @Test

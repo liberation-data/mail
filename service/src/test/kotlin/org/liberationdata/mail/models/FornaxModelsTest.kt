@@ -34,8 +34,8 @@ class FornaxModelsTest {
     private val token = "tok_SECRET_never_logged_0123456789abcdefghijk"
     private val logs = ConcurrentLinkedQueue<String>()
 
-    /** Each request the fake server took: method, path, Authorization, X-Fornax-Priority, body. */
-    data class Asked(val method: String, val path: String, val auth: String?, val priority: String?, val body: JsonNode?)
+    /** Each request the fake server took: method, path, Authorization, X-Fornax-Priority, body, and whether it was a challenge. */
+    data class Asked(val method: String, val path: String, val auth: String?, val priority: String?, val body: JsonNode?, val challenge: Boolean = false)
     private val attestor = FakeAttestor(token)
     /** Whether the fake answers the attestation (false: another program has the port). */
     @Volatile private var attesting = true
@@ -51,7 +51,7 @@ class FornaxModelsTest {
             try {
                 val bytes = ex.requestBody.readAllBytes()
                 val a = Asked(ex.requestMethod, ex.requestURI.path, ex.requestHeaders.getFirst("Authorization"), ex.requestHeaders.getFirst("X-Fornax-Priority"),
-                    if (bytes.isEmpty()) null else json.readTree(bytes))
+                    if (bytes.isEmpty()) null else json.readTree(bytes), ex.requestHeaders.getFirst("X-Desk-Challenge") != null)
                 asked += a
                 ex.requestHeaders.getFirst("X-Desk-Challenge")?.let { challenges += it }
                 // fornax-server answers a challenge on any response, before the key is checked.
@@ -116,7 +116,10 @@ class FornaxModelsTest {
         server.stop(0)
         logs.forEach { assertFalse(token in it, "token in the log: $it") }
         // The stale check never sends the key: it is a challenge the server answers.
-        assertTrue(asked.filter { it.path == "/health" }.all { it.auth == null }, "the key was sent to /health")
+        assertTrue(asked.filter { it.challenge }.all { it.auth == null }, "the key was sent with a challenge")
+        // Only canRun() asks /health for more, of a server that has just answered one.
+        val first = asked.indexOfFirst { it.path == "/health" && it.auth != null }
+        assertTrue(first < 0 || asked.take(first).any { it.challenge }, "the key was sent to /health before a challenge")
     }
 
     @Test
@@ -336,6 +339,48 @@ class FornaxModelsTest {
         assertFalse(token in text)
         assertFalse("127.0.0.1" in text || "http" in text, text)
         assertTrue(asked.filter { it.path == "/v1/models" }.all { it.auth == "Bearer $token" })
+    }
+
+    @Test
+    fun `whether this computer can run a model is what Fornax4j says, and unknown when it doesn't (#706)`() {
+        writeServerJson()
+        val m = models()
+        fun said(devices: String, estimate: String, health: String = ""): CanRun {
+            answer = { _, a -> when {
+                a.path == "/health" -> 200 to """{"status": "ok"$health, "devices": [$devices]}"""
+                a.path.startsWith("/v1/models/gemma4-e4b-q4/estimate") -> 200 to "[{$estimate}]"
+                else -> null
+            } }
+            return m.canRun(Role.SUMMARY)
+        }
+        val gpu = """{"type": "integrated_gpu"}, {"type": "cpu"}"""
+        fun size(memory: Long = 7_000_796_692, sized: String = "measured", disk: Boolean = true) =
+            """"context_length": 8192, "memory_bytes": $memory, "fits": false, "budget_bytes": 25769803776, "sized": "$sized", "download_bytes": 4590807392, "disk_fits": $disk"""
+        val yes = said(gpu, size())
+        // Not "fits", which is of the memory free now.
+        assertEquals(CanRun("yes", null, "gemma4-e4b-q4", "Gemma 4 E4B", 4_590_807_392), yes)
+        assertEquals("yes", said(gpu, size(sized = "files")).answer)
+        assertEquals("no" to "gpu", said("""{"type": "cpu"}""", size()).let { it.answer to it.why })
+        assertEquals("no" to "memory", said(gpu, size(memory = 25_769_803_777)).let { it.answer to it.why })
+        assertEquals("no" to "disk", said(gpu, size(disk = false)).let { it.answer to it.why })
+        for (unknown in listOf(said("", size()), said(gpu, size(sized = "estimated")), said(gpu, size(memory = -1)),
+            said(gpu, """"memory_bytes": 7000796692, "budget_bytes": 25769803776"""))) assertEquals("unknown" to null, unknown.answer to unknown.why)
+        // One that downloads nothing can't be given the model, unless it is here.
+        val off = """, "downloads": false"""
+        assertEquals("unknown" to null, said(gpu, size(), off).let { it.answer to it.why })
+        assertEquals("yes", said(gpu, size(sized = "files").replace("4590807392", "0"), off).answer)
+        assertTrue(asked.none { it.method != "GET" }, "nothing loaded or downloaded")
+        assertEquals(1, logs.count { "whether this computer can run" in it && ": yes; sized measured" in it }, logs.toString())
+        Files.delete(serverJson)
+        assertEquals("unknown", m.canRun(Role.SUMMARY).answer)
+    }
+
+    @Test
+    fun `asked whether it can run a model, a server that stops attesting between the two requests isn't sent the key again (#706)`() {
+        writeServerJson()
+        answer = { _, a -> if (a.path == "/health") { attesting = false; 200 to """{"devices": [{"type": "gpu"}]}""" } else null }
+        assertEquals("unknown", models().canRun(Role.SUMMARY).answer)
+        assertEquals("/health", asked.last { it.auth != null }.path)
     }
 
     @Test

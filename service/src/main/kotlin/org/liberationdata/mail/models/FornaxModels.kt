@@ -25,6 +25,8 @@ import java.util.concurrent.TimeUnit
  *   POST /v1/chat/completions   chat, with response_format json_schema: the reply held to the schema by its grammar
  *   POST /v1/embeddings         vectors, as floats
  *   POST, DELETE /v1/models/<id>/download   has the server download a model, or stop
+ *   GET  /health                the devices models run on (for canRun()), and the calls under way (for activity(), with no token)
+ *   GET  /v1/models/<id>/estimate   the memory and disk a model would take, before it is downloaded (for canRun())
  *   GET  /v1/models             what the server can run here: each model's id, title and state (for status())
  *
  * Every request carries `Authorization: Bearer <key>` ([FornaxKey]: the discovery file's token), sent only to a server
@@ -195,8 +197,8 @@ class FornaxModels(
         fun titled(status: String) = listed.path("data").filter { it.path("state").path("status").asText() == status }
             // By the names people say (models.json's, RoleModels.nameOf), else Fornax4j's title, else the id.
             .map { m -> m.path("id").asText().let { id -> RoleModels.nameOf(id, m.path("title").takeIf { it.isTextual }?.asText()) ?: id } }
-        // GET /health's gpu: each device's calls running and parked, of every class. Asked without the token, as every
-        // look at /health is: a caller its access policy doesn't let observe the server gets no gpu, and then it isn't known.
+        // GET /health's gpu: each device's calls running and parked, of every class. Asked without the token, as the
+        // look for the server is: a caller its access policy doesn't let observe the server gets no gpu, and then it isn't known.
         val working = runCatching { health(server) }.getOrNull()?.path("gpu")?.takeIf { it.isObject }?.let { devices ->
             devices.elements().asSequence().sumOf { d -> WORKING.sumOf { d.path(it).asInt(0) } }
         }
@@ -234,6 +236,48 @@ class FornaxModels(
         }
         return status(check = true)
     }
+
+    /**
+     * As Fornax4j measured the model, or worked it out from its files. One only `estimated` may take more, and one with
+     * no `sized` may come from a Fornax4j that can't tell: unknown. Weighed against the whole budget, not what is free now:
+     * another model loaded at the moment doesn't mean this one never fits.
+     */
+    override fun canRun(role: Role): CanRun {
+        val model = roles()[role]
+        val unknown = CanRun(CanRun.UNKNOWN, model = model, title = nameOf(model).title)
+        return try {
+            // Each attested first, as every request with the key is.
+            fun get(path: String) = server().let { send(it, HttpRequest.newBuilder(it.url.resolve(path)).GET(), model, Priority.INTERACTIVE, Duration.ofSeconds(10)) }
+            val health = get("/health")
+            val devices = health.path("devices").map { it.path("type").asText() }
+            val at = get("${URI(null, null, "/v1/models/$model/estimate", null).rawPath}?context_length=$CAN_RUN_CONTEXT").path(0)
+            val memory = at.path("memory_bytes").bytes()
+            val budget = at.path("budget_bytes").bytes()
+            val said = unknown.copy(download = at.path("download_bytes").bytes())
+            when {
+                // Its devices not listed yet, or not for Mail to see.
+                devices.isEmpty() -> said
+                devices.none { it == "gpu" || it == "integrated_gpu" } -> said.copy(answer = CanRun.NO, why = "gpu")
+                at.path("sized").asText() !in setOf("measured", "files") || memory == null || memory < 0 || budget == null -> said
+                memory > budget -> said.copy(answer = CanRun.NO, why = "memory")
+                !at.path("disk_fits").isBoolean -> said
+                !at.path("disk_fits").asBoolean() -> said.copy(answer = CanRun.NO, why = "disk")
+                // It downloads for nobody (`--no-download-route`), and the model isn't here: not to be promised.
+                health.path("downloads").let { it.isBoolean && !it.asBoolean() } && said.download != 0L -> said
+                else -> said.copy(answer = CanRun.YES)
+            }.also { sayCanRun("Models: whether this computer can run $model: ${it.answer}${it.why?.let { w -> " ($w)" } ?: ""}; sized ${at.path("sized").asText("not said")}, $memory of $budget bytes") }
+        } catch (e: ModelsException) {
+            unknown.also { sayCanRun("Models: whether this computer can run $model: unknown; ${e.message}") }
+        }
+    }
+
+    /** Said when it changes: the first-run screen asks again while it isn't known. */
+    private fun sayCanRun(line: String) {
+        if (line != saidCanRun) log(line)
+        saidCanRun = line
+    }
+
+    @Volatile private var saidCanRun: String? = null
 
     /** Fornax4j's names for models, as GET /v1/models last gave them, by id in lower case. */
     @Volatile private var titles: Map<String, String> = emptyMap()
@@ -340,6 +384,8 @@ class FornaxModels(
     companion object {
         /** Texts per embeddings request (Fornax4j takes up to 2048). */
         const val EMBED_BATCH = 256
+        /** Tokens a model must have room for to be offered: Fornax4j's figure before a download covers up to 10,240. */
+        const val CAN_RUN_CONTEXT = 8192
 
         /** GET /health's counts, per device, of the calls under way: running, or parked to let another go first. */
         private val WORKING = listOf("live_running", "interactive_running", "batch_running", "batch_parked", "background_running", "background_parked")
