@@ -845,8 +845,8 @@ export function Compose() {
           if (drafts.get(draftId.current)) void drafts.remove(draftId.current)
           return sendFiles.drop(draftId.current)
         }
-        // Not with its account signed out of (#864): it isn't kept, as the person was told before closing it.
-        if ((waits.current || asksVersion.current) && !keeping.signedOut()) toast.show({ message: 'Not sent. The message is in Drafts.' })
+        // Not one that isn't kept (#445, #864), as the person was told before closing it.
+        if ((waits.current || asksVersion.current) && !keeping.lost()) toast.show({ message: 'Not sent. The message is in Drafts.' })
         const last = now()
         if (isBlank(last)) void drafts.remove(last.id)
         else {

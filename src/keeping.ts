@@ -4,7 +4,7 @@
  *
  * Two things stop a draft being kept. Too large (drafts.ts says): what was kept before stays, and a change that fits is
  * saved as any other. Its account signed out of: the service erases all it had of the draft at once, its words and its
- * files, and refuses it (422) until it goes from an account Mail has. Then all of it is made again in one step, its
+ * files, and refuses it (422) until it goes from an account Mail has, or from none. Then all of it is made again in one step, its
  * words saved and its files looked for after, and uploaded again where they went: never one without the other.
  */
 import { useEffect, useRef } from 'react'
@@ -19,8 +19,6 @@ export type Unkept = 'large' | 'account'
 
 export interface Keeping {
   readonly tooLarge: boolean
-  /** Whether the account it goes from is signed out of, now: read as it is asked, not as the window was last drawn. */
-  signedOut(): boolean
   /** What closing its window now would lose, if anything: measured as closing saves it, so one not yet tried counts. */
   lost(): Unkept | null
 }
@@ -55,14 +53,14 @@ export function useKeeping({ drafts, id, from, noAccount, accounts, wanted, now,
       wentFrom.current.delete(was)
       erased.current = true
     }
-    if (!erased.current || !from || noAccount) return
+    // With no account left at all, the service keeps one that names none.
+    if (!erased.current || noAccount) return
     erased.current = false
     if (wanted()) files.lookAgain(keep())
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noAccount, from, accounts])
   return {
     tooLarge,
-    signedOut: () => signedOut.current,
     lost() {
       const last = now()
       if (signedOut.current && !isBlank(last)) return 'account'

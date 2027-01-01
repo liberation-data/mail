@@ -135,7 +135,7 @@ describe('From, with aliases', () => {
       vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
         if (init?.method !== 'PUT' || !input.startsWith('/api/drafts/')) return others(input, init)
         const { account } = JSON.parse(init.body as string)
-        return (accounts as { email: string }[]).some(a => a.email === account) ? others(input, init) : Response.json({ error: 'Not signed in.' }, { status: 422 })
+        return account === null || (accounts as { email: string }[]).some(a => a.email === account) ? others(input, init) : Response.json({ error: 'Not signed in.' }, { status: 422 })
       }))
     })
     const write = (text: string) => act(async () => {
@@ -323,6 +323,36 @@ describe('From, with aliases', () => {
       await waitFor(() => expect(drafts.get('d-files')).toMatchObject({ account: KIT, attachments: ['f0', 'f2'] }), { timeout: 3000 })
       expect([...held]).toEqual([['f2', 'plan.pdf']])
       expect(form.textContent).toContain('This file isn’t on this computer any more')
+    })
+
+    it('with no account left and none chosen, is kept for none at once, its files too', async () => {
+      const held = new Map<string, string>()
+      let made = 0
+      const others = globalThis.fetch
+      const json = (id: string) => ({ id, name: held.get(id), type: 'application/pdf', size: 3, kind: 'pdf' })
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = new URL(input, 'http://mail')
+        if (url.pathname !== '/api/outgoing') return others(input, init)
+        if (init?.method === 'POST') {
+          const id = `f${++made}`
+          held.set(id, url.searchParams.get('name')!)
+          return Response.json(json(id))
+        }
+        const ids = url.searchParams.get('ids')!.split(',')
+        return Response.json({ files: ids.filter(i => held.has(i)).map(json), missing: ids.filter(i => !held.has(i)) })
+      }))
+      await compose('new')
+      const { drafts } = await import('./drafts')
+      await write('Here it is.')
+      fireEvent.change(document.querySelector('form.compose input[type=file]')!, { target: { files: [new File(['abc'], 'plan.pdf')] } })
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.attachments])).toEqual([[ADA, ['f1']]]), { timeout: 3000 })
+      held.clear()
+      await now([])
+      expect(note()).toEqual([])
+      await close()
+      await waitFor(() => expect(windows()).toBe(0))
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.attachments, d.open])).toEqual([[null, ['f2'], false]]), { timeout: 3000 })
+      expect([...held]).toEqual([['f2', 'plan.pdf']])
     })
 
     describe('while it is saved from another, its files gone with its account', () => {
