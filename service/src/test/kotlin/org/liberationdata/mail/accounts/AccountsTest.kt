@@ -402,6 +402,28 @@ class AccountsTest {
     }
 
     @Test
+    fun `a list that can't be written keeps Mail from starting no more than one that can't be read, and it is listed at the next start`() {
+        store.saveAccount(AccountNode("imap:bo@example.net", "imap", "bo@example.net"))
+        val file = dir.resolve("accounts.json")
+        AccountList(file).save(emptyList())
+        // As it is to be listed, a folder is in the list's way.
+        val full = object : Secrets by secrets {
+            override fun delete(name: String, ask: Boolean) {
+                Files.delete(file)
+                Files.createFile(Files.createDirectory(file).resolve("full"))
+            }
+        }
+        Accounts(
+            store, keyringOf(full), AccountList(file), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        ).migrate(dir.resolve("no-token.json"))
+        assertEquals(1, logged.size, "$logged")
+        file.toFile().deleteRecursively()
+        AccountList(file).save(emptyList())
+        accounts().also { it.migrate(dir.resolve("no-token.json")) }.let { assertEquals(listOf("imap:bo@example.net"), it.ids()) }
+    }
+
+    @Test
     fun `a list that can't be read is left as it is`() {
         store.saveAccount(AccountNode("imap:bo@example.net", "imap", "bo@example.net"))
         Files.writeString(dir.resolve("accounts.json"), "[{")

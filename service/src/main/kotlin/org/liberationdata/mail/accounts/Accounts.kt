@@ -894,19 +894,25 @@ class Accounts(
             val ids = (listed + again).mapTo(HashSet()) { it.id }
             store.accounts().count { it.id !in ids }.takeIf { it > 0 }?.let { log("$it account(s) in the store not listed: another is, at the same address") }
             unlisted = again.isNotEmpty()
+            if (keyring.state == KeyringState.OPEN) listAgain()
         } catch (e: Exception) {
-            return log("The accounts here couldn't be checked against the list (${e.javaClass.simpleName})")
+            log("The accounts here couldn't be checked against the list, or listed again (${e.javaClass.simpleName})")
         }
-        if (unlisted && keyring.state == KeyringState.OPEN) listAgain()
     }
 
     /**
      * Lists the [unlisted], signed out, to be signed in to or out of. What sign-in the keyring still has for one goes first:
      * it was signed out of, and would start by itself. Until that has gone it isn't listed, and it is tried again.
+     *
+     * With the sign-ins in a file, a keyring that isn't here now may have it: one is listed only if the file had its sign-in,
+     * and has another account's. With none in it, the next start would take them to be in a keyring ([elsewhere]), and refuse every sign-in.
      */
     private fun listAgain() {
         if (!unlisted) return
-        val (gone, kept) = unlistedOf(list.all()).partition { e -> runCatching { signIns.delete(e.secretName, ask = false) }.isSuccess }
+        val listed = list.all()
+        fun kept(e: AccountEntry) = signIns.peek(e.secretName) != null
+        val again = unlistedOf(listed).filter { !keyring.isFile || (kept(it) && listed.any(::kept)) }
+        val (gone, kept) = again.partition { e -> runCatching { signIns.delete(e.secretName, ask = false) }.isSuccess }
         if (gone.isNotEmpty()) {
             list.update { it + gone }
             log("Listed ${gone.size} account(s) again, signed out: their mail is here")

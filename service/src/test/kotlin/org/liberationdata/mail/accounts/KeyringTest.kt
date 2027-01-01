@@ -446,6 +446,48 @@ class KeyringTest {
         }
     }
 
+    /** With none listed, a file is taken at once where no keyring answers: one that comes up after Mail, as at login, still has its sign-in (#839). */
+    @Test
+    fun `with sign-ins kept in a file, an account only in the store is listed again only if its sign-in was there, and another's is`() {
+        val cy = Ids.account("cy@example.com", "microsoft")
+        val token = """{"token":"at","refresh_token":"r","expiry":"2999-01-01T00:00:00Z","account":"cy@example.com"}"""
+        fake.leave()
+        fun start(vararg people: String, test: (Accounts) -> Unit) {
+            withAccounts(*people, stored = listOf(cy)) { accounts ->
+                accounts.migrate(dir.resolve("token.json"))
+                accounts.startAll()
+                until("no file taken") { accounts.keyringState == KeyringState.OPEN }
+                test(accounts)
+            }
+            Files.delete(dir.resolve("mail.db"))
+        }
+        start { assertEquals(emptyList(), it.ids(), "the keyring that isn't here may have its sign-in, and would start it") }
+        // Listed alone with no sign-in in the file, the next start would wait for a keyring, and refuse every sign-in.
+        FileSecrets(file).put(cy, token)
+        start { assertEquals(emptyList(), it.ids()) }
+        assertEquals(token, FileSecrets(file).get(cy))
+        FileSecrets(file).put(ada, token)
+        start(ada) { assertEquals(listOf("signed-in", "signed-out"), it.all().map { a -> a.state }) }
+        assertNull(FileSecrets(file).get(cy))
+        start(ada) { assertEquals(listOf(Ids.account(ada)), it.ids(), "its sign-in was never in the file") }
+    }
+
+    @Test
+    fun `an account only in the store is listed again once its sign-in goes, though the open keyring doesn't answer at first (#839)`() {
+        val cy = Ids.account("cy@example.com", "microsoft")
+        fake.add(mapOf("service" to "Mail (test)", "account" to cy), "his")
+        fake.silent = setOf("SearchItems")
+        withAccounts(stored = listOf(cy)) { accounts ->
+            accounts.migrate(dir.resolve("token.json"))
+            accounts.startAll()
+            until("not open") { accounts.keyringState == KeyringState.OPEN }
+            assertEquals(emptyList(), accounts.ids())
+            fake.silent = emptySet()
+            until("not listed") { accounts.ids() == listOf(cy) }
+            assertTrue(fake.entries.isEmpty())
+        }
+    }
+
     @Test
     fun `signed out of while it waits to be tried again, an account isn't started, and signed in to again it has one work (#391)`() {
         val fails = java.util.concurrent.atomic.AtomicBoolean(true)
