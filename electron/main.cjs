@@ -546,7 +546,7 @@ function createWindow(url) {
     logError,
   });
   pageLife = life;
-  // Its Outbox lives in its page: closing it with messages waiting, or a draft too large to save, asks first. Then its drafts are saved (a few
+  // Its Outbox lives in its page: closing it with messages waiting, or a draft that can't be saved, asks first. Then its drafts are saved (a few
   // seconds at most) before the page goes. Off a Mac Mail goes with its window, so that is a quit (quit.cjs).
   // Whether the page answered as the window closed: if not, its Compose windows stay counted as not answered (#489).
   let closeAnswered = true;
@@ -776,7 +776,7 @@ const logFlush = (when, { answered, unsaved }) => {
 let updates = null;
 const tellUpdates = state => mainWindow && !mainWindow.webContents.isCrashed() && mainWindow.webContents.send('mail:updates', state);
 
-// Messages still in the page's Outbox, or drafts too large to save: closing the window or quitting asks first
+// Messages still in the page's Outbox, or drafts that can't be saved: closing the window or quitting asks first
 // (outbox-guard.cjs).
 const unsaid = keptUnsaid(path.join(app.getPath('userData'), 'kept-messages'), { logError });
 // Not showMessageBoxSync: nothing else in Mail runs while that is open, so a SIGTERM would wait for as long as nobody answers (#541).
@@ -790,9 +790,9 @@ const outboxGuard = createOutboxGuard(askOutbox, { before: unsaid.get() });
 // The Outbox's life in the log (#664): the page's lines, and its count whenever that changes.
 const outboxLog = outboxLines({ log });
 ipcMain.on('mail:outbox-log', (event, line) => fromPage(event) && outboxLog.told(line));
-ipcMain.on('mail:outbox', (event, count, drafts, unkept, noDraft) => {
+ipcMain.on('mail:outbox', (event, count, drafts, unkept, noDraft, noAccount) => {
   if (!fromPage(event)) return;
-  outboxGuard.report(count, drafts, unkept, noDraft);
+  outboxGuard.report(count, drafts, unkept, noDraft, noAccount);
   outboxLog.counted(count);
   quit.recheck();
   // Said as the page starts, once it hears what it is told: one that died is back (page-life.cjs).

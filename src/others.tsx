@@ -817,6 +817,7 @@ export function Compose() {
     lookForUnnamed()
     changed.current = true
     drafts.change(draftId.current, now)
+    keeping.changed()
   }
   /**
    * A file has come: named in the draft at once, as the service lets go of one nothing names for a day. Not the
@@ -923,6 +924,7 @@ export function Compose() {
     noAccount,
     accounts,
     wanted: () => !finished.current && (changed.current || (!elsewhere && files.rows.length > 0)),
+    written: () => !finished.current && changed.current,
     now,
     keep: nameFiles,
     files,

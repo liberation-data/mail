@@ -31,5 +31,7 @@ describe('what the desktop app logs of drafts (#489)', () => {
     ]
     expect(flushAnswer(items, [], () => false)).toEqual({ unsaved: [], saved: 3 })
     expect(flushAnswer(items, ['d-2', 'd-3', 'd-4'], id => id === 'd-3')).toEqual({ unsaved: ['d-2', 'd-4'], saved: 1 })
+    // Saved once, and erased since as its account was signed out of: not waiting to be saved, nor saved (#866).
+    expect(flushAnswer(items, [], id => id === 'd-3')).toEqual({ unsaved: [], saved: 2 })
   })
 })

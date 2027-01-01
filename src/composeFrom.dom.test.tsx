@@ -439,6 +439,110 @@ describe('From, with aliases', () => {
       expect(fetched).toBe(1)
     })
 
+    it('is counted for the desktop app, which asks before Mail quits, only while something written in it would be lost (#866)', async () => {
+      const told: number[][] = []
+      vi.stubGlobal('mailNative', { outbox: (...counts: number[]) => void told.push(counts) })
+      const { from } = await compose('new')
+      await fromKit(from)
+      await now([gmail(ADA)])
+      const none = [0, 0, 0, 0, 0]
+      const one = [0, 0, 0, 0, 1]
+      expect(told.at(-1)).toEqual(none)
+      // In the body, which doesn't draw the window again, and emptied; then in a field.
+      await write('Here it is.')
+      expect(told.at(-1)).toEqual(one)
+      await write('')
+      expect(told.at(-1)).toEqual(none)
+      const subject = within(document.querySelector<HTMLElement>('form.compose')!).getByLabelText('Subject')
+      fireEvent.change(subject, { target: { value: 'Plans' } })
+      expect(told.at(-1)).toEqual(one)
+      await now([gmail(ADA), gmail(KIT)])
+      expect(told.at(-1)).toEqual(none)
+      await now([gmail(ADA)])
+      expect(told.at(-1)).toEqual(one)
+      fireEvent.click(within((await close())!).getByRole('button', { name: 'Close anyway' }))
+      await waitFor(() => expect(told.at(-1)).toEqual(none))
+    })
+
+    it('each is counted, a reply too, and one too large to save as well only once (#866)', async () => {
+      const told: number[][] = []
+      vi.stubGlobal('mailNative', { outbox: (...counts: number[]) => void told.push(counts) })
+      const { from } = await compose('new')
+      await fromKit(from)
+      await write('x'.repeat(10 * 1024 * 1024))
+      const { drafts } = await import('./drafts')
+      await act(async () => void (await drafts.flushAll()))
+      expect(told.at(-1)).toEqual([0, 1, 0, 0, 0])
+      await now([gmail(ADA)])
+      expect(told.at(-1)).toEqual([0, 0, 0, 0, 1])
+      const { desk } = await import('./app')
+      act(() => desk.setRoute(desk.openInstance('compose', { route: `reply:${THREAD}` }), `reply:${THREAD}`))
+      await waitFor(() => expect(windows()).toBe(2))
+      const reply = [...document.querySelectorAll<HTMLElement>('form.compose')].find(f => !f.textContent!.includes('xxxx'))!
+      await act(async () => {
+        reply.querySelector('.ProseMirror p')!.textContent = 'My answer.'
+        await new Promise(r => setTimeout(r, 50))
+      })
+      expect(told.at(-1)).toEqual([0, 0, 0, 0, 1])
+      await now([])
+      expect(told.at(-1)).toEqual([0, 0, 0, 0, 2])
+    })
+
+    it('sent, then taken back at once, is counted in its new window, not cleared by the one it was sent from (#866)', async () => {
+      const told: number[][] = []
+      vi.stubGlobal('mailNative', { outbox: (...counts: number[]) => void told.push(counts) })
+      const { form, from, outbox } = await compose('new=tess%40example.com')
+      await fromKit(from)
+      fireEvent.change(form.getByLabelText('Subject'), { target: { value: 'Plans' } })
+      await write('Here it is.')
+      await now([gmail(ADA)])
+      expect(told.at(-1)).toEqual([0, 0, 0, 0, 1])
+      fireEvent.click(form.getByRole('button', { name: 'Send' }))
+      expect(outbox.items).toHaveLength(1)
+      expect(told.at(-1)![4]).toBe(0)
+      const { reopen } = await import('./outbox')
+      act(() => void reopen(outbox.items[0]!.message.sendId))
+      expect(windows()).toBe(1)
+      expect(told.at(-1)).toEqual([0, 0, 0, 0, 1])
+      await act(() => new Promise(r => setTimeout(r, 50)))
+      expect(told.at(-1)).toEqual([0, 0, 0, 0, 1])
+    })
+
+    it('saved before its account was signed out of, isn’t said to be saved, or kept, as Mail quits (#866)', async () => {
+      let flush: (() => Promise<unknown>) | undefined
+      vi.stubGlobal('mailNative', { onFlushDrafts: (save: () => Promise<unknown>) => ((flush = save), () => {}) })
+      const { from } = await compose('new')
+      await fromKit(from)
+      await write('Here it is.')
+      await waitFor(() => expect(saved()).toEqual([KIT]), { timeout: 3000 })
+      expect(await flush!()).toEqual({ unsaved: [], saved: 1 })
+      await now([gmail(ADA)])
+      expect(await flush!()).toEqual({ unsaved: [], saved: 0 })
+    })
+
+    it('a forward left as it opened, with its file, isn’t counted, as its window closes without asking (#866)', async () => {
+      const told: number[][] = []
+      vi.stubGlobal('mailNative', { outbox: (...counts: number[]) => void told.push(counts) })
+      const others = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = decodeURIComponent(input)
+        if (url.startsWith('/api/outgoing?attachment=')) return Response.json({ id: 'f1', name: 'lease.pdf', type: 'application/pdf', size: 3, kind: 'pdf' })
+        const res = await others(input, init)
+        if (!url.startsWith('/api/threads') || url.endsWith('/bodies')) return res
+        const page = await res.json()
+        for (const t of page.threads) for (const m of t.messages) m.attachments = [{ id: 'att:1', name: 'lease.pdf', mimeType: 'application/pdf', size: 3, inline: false, local: false, kind: 'pdf' }]
+        return Response.json(page)
+      }))
+      await compose(`forward:${THREAD}`)
+      const { drafts } = await import('./drafts')
+      await waitFor(() => expect(drafts.items.map(d => d.attachments)).toEqual([['f1']]), { timeout: 3000 })
+      await now([gmail(KIT)])
+      expect(note()).toHaveLength(1)
+      expect(told.every(counts => counts[4] === 0)).toBe(true)
+      fireEvent.change(within(document.querySelector<HTMLElement>('form.compose')!).getByLabelText('Subject'), { target: { value: 'Plans' } })
+      expect(told.at(-1)).toEqual([0, 0, 0, 0, 1])
+    })
+
     it('one with nothing written closes without asking', async () => {
       const { from } = await compose('new')
       await fromKit(from)

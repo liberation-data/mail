@@ -181,6 +181,50 @@ describe('leaving with messages in the Outbox', () => {
     expect(outboxQuestion(3, 'quit', 2).message).toBe('3 messages are still in the Outbox, and 2 drafts are too large to save.')
   })
 
+  it('says what is lost of drafts whose account is signed out of, alone or with the others (#866)', () => {
+    expect(outboxQuestion(0, 'quit', 0, 1)).toMatchObject({
+      message: "A draft isn't being saved because Mail is signed out of its account.",
+      detail: "If you quit Mail now, what wasn't saved of it will be lost. To keep it, sign in to its account again in Settings.",
+      buttons: ['Cancel', 'Quit anyway'],
+      defaultId: 0,
+    })
+    expect(outboxQuestion(0, 'close', 0, 2)).toMatchObject({
+      message: "2 drafts aren't being saved because Mail is signed out of their accounts.",
+      detail: "If you close Mail now, what wasn't saved of them will be lost. To keep them, sign in to their accounts again in Settings.",
+    })
+    expect(outboxQuestion(0, 'quit', 1, 1)).toMatchObject({
+      message: "A draft is too large to save, and a draft isn't being saved because Mail is signed out of its account.",
+      detail: "If you quit Mail now, what wasn't saved of them will be lost.",
+    })
+    expect(outboxQuestion(2, 'quit', 1, 1)).toMatchObject({
+      message: "2 messages are still in the Outbox, a draft is too large to save, and a draft isn't being saved because Mail is signed out of its account.",
+      detail: "If you quit Mail now, the messages won't be sent, and what wasn't saved of the drafts will be lost. Open the Outbox to see what they wait for.",
+    })
+  })
+
+  it('asks about a draft whose account is signed out of, by a quit from outside too, again about one more, and not once it is kept or its page gone', async () => {
+    const ask = vi.fn(() => 1)
+    const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit', outside: true }
+    g.report(0, 0, 0, 0, 1)
+    expect(g.waiting()).toBe(true)
+    expect(g.keepsAll).toBe(false)
+    expect(await mayLeave(g, leaving)).toBe(true)
+    expect(ask).toHaveBeenLastCalledWith(outboxQuestion(0, 'quit', 0, 1), undefined)
+    g.report(0, 1, 0, 0, 1)
+    expect(await mayLeave(g, leaving)).toBe(true)
+    expect(ask).toHaveBeenLastCalledWith(outboxQuestion(0, 'quit', 1, 1), undefined)
+    for (const end of [() => g.report(0), () => g.gone(), () => g.reset()]) {
+      g.report(0, 0, 0, 0, 1)
+      end()
+      expect(g.waiting()).toBe(false)
+      g.report(1)
+      await mayLeave(g, { how: 'quit' })
+      expect(ask).toHaveBeenLastCalledWith(outboxQuestion(1, 'quit'), undefined)
+      g.report(0)
+    }
+  })
+
   it('says close or quit, and one or several', () => {
     expect(outboxQuestion(1, 'close')).toMatchObject({ message: 'A message is still in the Outbox.', buttons: ['Cancel', 'Close anyway'] })
     expect(outboxQuestion(3, 'quit').message).toBe('3 messages are still in the Outbox.')

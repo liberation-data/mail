@@ -154,8 +154,8 @@ live.mailDrafts = (() => {
       unsaved = await drafts.flushAll()
     }
     await fields
-    // One too large to save is kept nowhere: the app asks about it (outboxView.tsx), and doesn't log it as kept here.
-    return flushAnswer(drafts.items, unsaved, id => drafts.tooLarge(id))
+    // One too large to save, or whose account is signed out of, is kept nowhere: the app asks about it (outboxView.tsx), and doesn't log it as kept here.
+    return flushAnswer(drafts.items, unsaved, id => drafts.tooLarge(id) || drafts.noAccountIds.includes(id))
   })
   // How many Compose windows are open, for the app's log: counts only (draftLog.ts).
   const composeWindows = native?.composeWindows

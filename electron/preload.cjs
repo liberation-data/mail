@@ -232,9 +232,9 @@ contextBridge.exposeInMainWorld('mailNative', {
     restart: () => updatesDo('restart'),
   },
   doNotDisturb: () => ipcRenderer.invoke('mail:do-not-disturb'),
-  // How many messages wait in the Outbox, and how many drafts are too large to save, so closing or quitting asks first.
+  // How many messages wait in the Outbox, and how many drafts are too large to save, or (the last) have their account signed out of, so closing or quitting asks first.
   // And how many of the messages are kept nowhere else: a quit from outside asks about those (#494); and how many are no draft, but kept by the page (#512).
-  outbox: (count, drafts, unkept, noDraft) => ipcRenderer.send('mail:outbox', count, drafts, unkept, noDraft),
+  outbox: (count, drafts, unkept, noDraft, noAccount) => ipcRenderer.send('mail:outbox', count, drafts, unkept, noDraft, noAccount),
   lostOutbox: () => ipcRenderer.invoke('mail:lost-outbox'),
   lostStillOpen: count => ipcRenderer.send('mail:lost-still-open', count),
   composeWindows: count => ipcRenderer.send('mail:compose-windows', count),

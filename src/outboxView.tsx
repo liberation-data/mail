@@ -105,23 +105,25 @@ export function OutboxToasts() {
   // Stays until it is read: the person had pressed Send.
   useEffect(() => watchCameBack(messages => toast.show({ id: 'outbox:came-back', message: cameBackWords(messages), tone: 'bad', duration: 0 })), [toast])
 
-  // The desktop app asks before closing or quitting while messages wait, or a draft is too large to save (#454;
+  // The desktop app asks before closing or quitting while messages wait, or a draft is too large to save (#454) or its account signed out of (#866;
   // electron/outbox-guard.cjs).
   useEffect(() => {
-    const native = (globalThis as { mailNative?: { outbox?: (count: number, drafts: number, unkept: number, noDraft: number) => void } }).mailNative
+    const native = (globalThis as { mailNative?: { outbox?: (count: number, drafts: number, unkept: number, noDraft: number, noAccount: number) => void } }).mailNative
     if (!native?.outbox) return
     let told = ''
     const tell = () => {
-      const large = drafts.tooLargeIds.length
+      // Both at once: it is its account the person has to see to first.
+      const signedOut = drafts.noAccountIds
+      const large = drafts.tooLargeIds.filter(id => !signedOut.includes(id)).length
       // Unkept: its draft turned down by the service for good, or the page's storage full (in the desktop app, a file it couldn't write).
       const safe = outbox.items.filter(i => outbox.isSafe(i, id => Boolean(drafts.get(id))))
       const unkept = outbox.items.length - safe.length
       const noDraft = safe.filter(i => !i.message.draft).length
       // Drafts tell of every change to any of them.
-      const now = `${outbox.items.length} ${large} ${unkept} ${noDraft}`
+      const now = `${outbox.items.length} ${large} ${unkept} ${noDraft} ${signedOut.length}`
       if (now === told) return
       told = now
-      native.outbox?.(outbox.items.length, large, unkept, noDraft)
+      native.outbox?.(outbox.items.length, large, unkept, noDraft, signedOut.length)
     }
     tell()
     const offs = [outbox.subscribe(tell), drafts.subscribe(tell)]

@@ -1,30 +1,40 @@
 /*
  * Messages in the page's Outbox are sent only by the page: closing its window, or quitting, leaves them unsent, kept for
- * the next start (as drafts, or by the page: outbox.ts). Kept nowhere are the words of a draft too large to save (#454). While there are any, both ask first, with Cancel the
+ * the next start (as drafts, or by the page: outbox.ts). Kept nowhere are the words of a draft too large to save (#454), or whose account is signed out of (#866). While there are any, both ask first, with Cancel the
  * default (the HIG: Return never does what can't be taken back). A quit from outside (a SIGTERM), with perhaps nobody there
  * to answer, asks only about what is kept nowhere else (#494).
  */
 
 /**
- * The question asked before closing or quitting with `count` messages unsent and `drafts` too large to save, in one:
- * dialog.showMessageBox options.
+ * The question asked before closing or quitting with `count` messages unsent, `large` drafts too large to save and
+ * `signedOut` whose account is signed out of, in one: dialog.showMessageBox options.
  */
-function outboxQuestion(count, how, drafts = 0) {
+function outboxQuestion(count, how, large = 0, signedOut = 0) {
   const verb = how === 'quit' ? 'Quit' : 'Close';
-  const messages = count === 1 ? 'A message is still in the Outbox' : `${count} messages are still in the Outbox`;
-  const large = drafts === 1 ? 'a draft is too large to save' : `${drafts} drafts are too large to save`;
-  const lost = `what wasn't saved of ${drafts === 1 ? 'it' : 'them'} will be lost`;
+  const drafts = large + signedOut;
+  const [it, its] = drafts === 1 ? ['it', 'its account'] : ['them', 'their accounts'];
+  const parts = [
+    count && (count === 1 ? 'a message is still in the Outbox' : `${count} messages are still in the Outbox`),
+    large && (large === 1 ? 'a draft is too large to save' : `${large} drafts are too large to save`),
+    signedOut && (signedOut === 1 ? "a draft isn't being saved because Mail is signed out of its account" : `${signedOut} drafts aren't being saved because Mail is signed out of their accounts`),
+  ].filter(Boolean);
+  const all = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
   const now = `If you ${verb.toLowerCase()} Mail now`;
   // No wait of seconds is promised: one may be held until the keyring is unlocked, or have failed.
   const see = `Open the Outbox to see what ${count === 1 ? 'it waits' : 'they wait'} for.`;
-  const [message, detail] = !drafts
-    ? [`${messages}.`, `${now}, ${count === 1 ? 'it' : 'they'} won't be sent. ${see}`]
+  // What to do about a draft, where it is the only thing to say. Not another account in From: a reply has no other, nor
+  // has Mail perhaps (Compose says which, others.tsx noAccountWords).
+  const fix = !signedOut
+    ? ` Shorten ${it}, or attach the long part as a file.`
+    : !large
+      ? ` To keep ${it}, sign in to ${its} again in Settings.`
+      : '';
+  const detail = !drafts
+    ? `${now}, ${count === 1 ? 'it' : 'they'} won't be sent. ${see}`
     : !count
-      ? [`${large[0].toUpperCase()}${large.slice(1)}.`, `${now}, ${lost}. Shorten ${drafts === 1 ? 'it' : 'them'}, or attach the long part as a file.`]
-      : [
-          `${messages}, and ${large}.`,
-          `${now}, the ${count === 1 ? 'message' : 'messages'} won't be sent, and what wasn't saved of the ${drafts === 1 ? 'draft' : 'drafts'} will be lost. ${see}`,
-        ];
+      ? `${now}, what wasn't saved of ${it} will be lost.${fix}`
+      : `${now}, the ${count === 1 ? 'message' : 'messages'} won't be sent, and what wasn't saved of the ${drafts === 1 ? 'draft' : 'drafts'} will be lost. ${see}`;
+  const message = `${all[0].toUpperCase()}${all.slice(1)}.`;
   return {
     type: 'warning',
     message,
@@ -64,14 +74,16 @@ function keptUnsaid(file, { fs = require('fs'), logError = () => {} } = {}) {
 const isCount = n => Number.isInteger(n) && n >= 0 && n < 10_000;
 
 /**
- * Keeps the page's Outbox count, and its drafts too large to save, and asks before leaving it. `ask(options, signal)` shows the question and gives
+ * Keeps the page's Outbox count, and its drafts that can't be saved, and asks before leaving it. `ask(options, signal)` shows the question and gives
  * (a promise of) the chosen button's index; aborted, it closes. What someone chose to leave is noted in the leaving it was asked for (quit.cjs), and isn't asked again of
  * that one, unless more are sent. `before`: how many a quit from outside left at the last start's end (keptUnsaid).
  */
 function createOutboxGuard(ask, { before = 0 } = {}) {
   let unsent = 0;
-  /** Drafts written in the page that nothing keeps, as they are too large. */
+  /** Drafts written in the page that nothing keeps, as they are too large or their account is signed out of. */
   let unsaved = 0;
+  /** Those of them whose account is signed out of. */
+  let signedOut = 0;
   /** Messages in the Outbox kept nowhere else: whose draft the service turned down for good, or with the page's storage full (a file the app couldn't write). */
   let unkept = 0;
   /** Those that are no draft, kept by the page: back in its Outbox as it starts, which says so itself (#512). */
@@ -89,14 +101,16 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
   let told = 0;
   return {
     /** The page's counts, as it reports them: whole numbers, else ignored. */
-    report(count, drafts = 0, nowhere = 0, noDraft = 0) {
-      if (isCount(count) && isCount(drafts) && isCount(nowhere) && isCount(noDraft)) {
-        // One sent, or grown too large, since the person chose to leave the others wasn't part of that choice: asked about.
+    report(count, large = 0, nowhere = 0, noDraft = 0, noAccount = 0) {
+      if ([count, large, nowhere, noDraft, noAccount].every(isCount)) {
+        const drafts = large + noAccount;
+        // One sent, or one more draft that can't be saved, since the person chose to leave the others wasn't part of that choice: asked about.
         if (count + drafts === 0 || count > unsent || drafts > unsaved) asking++;
         // One more, but for those that are no draft: back from before, they were never among the told.
         if (count - noDraft > unsent - listed) told = 0;
         unsent = count;
         unsaved = drafts;
+        signedOut = noAccount;
         unkept = nowhere;
         listed = noDraft;
         listedGone = 0;
@@ -112,7 +126,7 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
     async ask(leaving, signal) {
       // One sent while it is open isn't in it: noted before.
       const about = asking;
-      const yes = (await ask(outboxQuestion(unsent, leaving.how, unsaved), signal)) === 1 && !signal?.aborted;
+      const yes = (await ask(outboxQuestion(unsent, leaving.how, unsaved - signedOut, signedOut), signal)) === 1 && !signal?.aborted;
       if (yes) leaving.agreedTo = about;
       return yes;
     },
@@ -129,15 +143,15 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
       return { count: unsent + lost + listedGone, toSay: unsent - listed + lost };
     },
     /** True while messages wait: the page mustn't be reloaded under them. */
-    // Nor under a draft too large to save, kept nowhere but in it.
+    // Nor under a draft that can't be saved, kept nowhere but in it.
     waiting() {
       return unsent + unsaved > 0;
     },
     /**
      * The page died, and its Outbox with it (page-life.cjs): nothing there is sent any more, however long Mail waits, so
      * closing and quitting don't ask. Each message is a draft the Mail service keeps, with its send id, or kept by the page
-     * (outbox.ts): gives how many (`kept`), and how many were neither, so went with it (`notKept`). A draft too large to
-     * save went too, but for what was saved of it before.
+     * (outbox.ts): gives how many (`kept`), and how many were neither, so went with it (`notKept`). A draft that couldn't be
+     * saved went too, but for what was saved of it before.
      */
     gone() {
       const notKept = Math.min(unkept, unsent);
@@ -147,6 +161,7 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
       told = 0;
       unsent = 0;
       unsaved = 0;
+      signedOut = 0;
       unkept = 0;
       listed = 0;
       asking++;
@@ -170,6 +185,7 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
     reset() {
       unsent = 0;
       unsaved = 0;
+      signedOut = 0;
       unkept = 0;
       listed = 0;
       asking++;
