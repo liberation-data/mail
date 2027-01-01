@@ -358,6 +358,15 @@ export async function refreshAccounts(fetcher: typeof fetch = fetch): Promise<Ac
   }
 }
 
+/**
+ * The addresses whose copies kept here stay as the page starts: of the accounts listed, and of those on their way out, as
+ * that may fail yet (once it is done, theirs are dropped: `unanswered`). Null: not known.
+ */
+export async function addressesKept(): Promise<readonly string[] | null> {
+  const now = await refreshAccounts()
+  return now && [...now.accounts.map(a => a.email), ...(now.leaving ?? []).map(id => id.slice(id.indexOf(':') + 1))]
+}
+
 export function useAccounts(): AccountsJson | null {
   return useSyncExternalStore(
     l => {

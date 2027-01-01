@@ -14,6 +14,8 @@ describe('signing out drops what the page keeps of the account', () => {
   const ADA = 'ada@example.org'
   const BOB = 'bob@example.org'
   let accounts: string[]
+  /** Those on their way out, listed no more. */
+  let leaving: string[]
   /** What the service says of a draft saved; null: as it does when it takes it. */
   let saves: (() => Response) | null
   const draft = (id: string, account: string): Draft => ({ id, rev: 3, account, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: '', bcc: '', subject: `Plans of ${account}`, html: '<p>Hi</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 })
@@ -25,6 +27,7 @@ describe('signing out drops what the page keeps of the account', () => {
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     localStorage.clear()
     accounts = [ADA, BOB]
+    leaving = []
     saves = null
     localStorage.setItem('mail.draftCopy:d-00000000000000a1', JSON.stringify(draft('d-00000000000000a1', ADA)))
     localStorage.setItem('mail.draftCopy:d-00000000000000b1', JSON.stringify(draft('d-00000000000000b1', BOB)))
@@ -32,13 +35,14 @@ describe('signing out drops what the page keeps of the account', () => {
     localStorage.setItem('mail.outbox:send-0000000000b1', JSON.stringify(invitation('send-0000000000b1', BOB)))
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const url = decodeURIComponent(input)
-      if (url === '/api/accounts') return Response.json({ accounts: accounts.map(a => ({ id: `gmail:${a}`, email: a, name: null, state: 'signed-in', provider: 'gmail', contacts: null })), canSignIn: true, signIn: null })
+      if (url === '/api/accounts') return Response.json({ accounts: accounts.map(a => ({ id: `gmail:${a}`, email: a, name: null, state: 'signed-in', provider: 'gmail', contacts: null })), leaving, canSignIn: true, signIn: null })
       if (init?.method === 'DELETE' && url.startsWith('/api/accounts/')) {
         accounts = accounts.filter(a => `/api/accounts/gmail:${a}` !== url)
         return Response.json({ revoked: true })
       }
       if (url.endsWith('/drafts') && init?.method === 'POST') return Response.json({ notCopied: 0 })
       if (url.endsWith('/copies')) return Response.json({ notInSent: 0 })
+      if (url === '/api/drafts') return Response.json({ drafts: [] })
       if (url.startsWith('/api/drafts/')) return saves ? saves() : Response.json({ ...JSON.parse(init!.body as string), modifiedAt: 1 })
       if (url.startsWith('/api/threads')) return Response.json({ threads: [], next: null, me: accounts[0] ?? null, mine: accounts })
       return Response.json({})
@@ -94,6 +98,24 @@ describe('signing out drops what the page keeps of the account', () => {
     drafts.change('d-00000000000000b2', () => ({ ...draft('d-00000000000000b2', BOB), open: true }))
     await drafts.flush('d-00000000000000b2')
     await waitFor(() => expect(keys()).toEqual(['mail.draftCopy:d-00000000000000b1', 'mail.draftCopy:d-00000000000000b2', 'mail.outbox:send-0000000000b1']))
+  })
+
+  it('a page loaded while it is on its way out keeps its copies until that is done, as it may fail (#844)', async () => {
+    vi.stubGlobal('mailNative', { signingOut: () => [`gmail:${ADA}`] })
+    accounts = [BOB]
+    leaving = [`gmail:${ADA}`]
+    saves = () => Response.json({ error: 'away' }, { status: 503 })
+    const { drafts } = await import('./drafts')
+    const { outbox } = await import('./outbox')
+    const { refreshAccounts } = await import('./accounts')
+    const all = keys()
+    outbox.restore()
+    await drafts.load()
+    await new Promise(r => setTimeout(r))
+    expect(keys()).toEqual(all)
+    leaving = []
+    await refreshAccounts()
+    expect(keys()).toEqual(['mail.draftCopy:d-00000000000000b1', 'mail.outbox:send-0000000000b1'])
   })
 
   describe('in the desktop app, which keeps the copies in files of its own (#814)', () => {
