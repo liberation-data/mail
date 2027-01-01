@@ -356,6 +356,20 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `the account's own launcher comes before the machine's install record, whose version then says nothing (#805)`() {
+        installForAllUsers()
+        // A launcher where install.sh puts one, with no record of the account's: fornax-api runs it first.
+        val prepared = Files.writeString(dir.resolve("prepared.json"), json())
+        val own = Files.createDirectories(home.resolve(".local/bin")).resolve("fornax")
+        Files.writeString(own, "#!/bin/sh\necho \"own ${'$'}*\" >> '$launched'\numask 077; mkdir -p '${file.parent}' && cp '$prepared' '$file' && exit 0\n")
+        Files.setPosixFilePermissions(own, PosixFilePermissions.fromString("rwx------"))
+        val d = discovery()
+        assertNull(d.installedVersion())
+        assertTrue(assertIs<Found.Running>(d.find(Start.ALLOWED)).startedByMail)
+        assertTrue(runs().single().startsWith("own server --detach"), runs().toString())
+    }
+
+    @Test
     fun `the machine's install record put in place while Mail is open is started by the next look (#805)`() {
         val d = discovery()
         assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
