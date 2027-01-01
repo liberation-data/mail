@@ -197,9 +197,11 @@ function tellSignIn() {
     void dialog.showMessageBox(mainWindow, svc.elsewhereNotice(elsewhere));
     return;
   }
-  const untold = signIn.refused.filter(a => !told.has(a.email));
+  // Two accounts may have one address, of two kinds (#840).
+  const named = a => `${a.provider}:${a.email}`;
+  const untold = signIn.refused.filter(a => !told.has(named(a)));
   // One signed in to again since is told again if that sign-in ends too.
-  told = new Set(signIn.refused.map(a => a.email));
+  told = new Set(signIn.refused.map(named));
   if (!untold.length) return;
   const win = mainWindow;
   void dialog.showMessageBox(win, svc.signInQuestion(untold)).then(({ response }) => {

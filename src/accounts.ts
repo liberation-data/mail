@@ -81,20 +81,20 @@ export const addressOf = (name: string): string => {
   return slash < 0 ? name : name.slice(0, slash)
 }
 
-/** The account called [name] among [accounts]; with none, the first at that address, as the service has it (Accounts.idOf). */
+/** The account called [name] among [accounts]; none when that one is gone, though another is at its address, as the service has it (Accounts.idOf). */
 export const accountNamed = <A extends Pick<AccountJson, 'email' | 'handle'>>(name: string | null | undefined, accounts: readonly A[] | null | undefined): A | undefined => {
   const of = name?.toLowerCase()
-  return of ? (accounts?.find(a => accountName(a).toLowerCase() === of) ?? accounts?.find(a => a.email.toLowerCase() === of)) : undefined
+  return of ? accounts?.find(a => accountName(a).toLowerCase() === of) : undefined
 }
 
 /** An account as a person is shown it: its address, and whose it is where another of [accounts] has the same (#840). */
 export const accountShown = (a: Pick<AccountJson, 'email' | 'provider' | 'service'>, accounts: readonly Pick<AccountJson, 'email'>[] | null | undefined): string =>
   (accounts ?? []).filter(x => x.email.toLowerCase() === a.email.toLowerCase()).length > 1 ? `${a.email} (${providerName(a)})` : a.email
 
-/** Forgets the fold of the account [id] (`gmail:ada@example.org`) as it signs out: signed in again, it opens as a new one. */
-function forgetFold(id: string): void {
+/** Forgets the fold of an account called [names] as it signs out: signed in again, it opens as a new one. */
+function forgetFold(names: readonly string[]): void {
   try {
-    localStorage.removeItem(deskStorageKey('mail', 'sidebar', accountFold(nameOfId(id))))
+    for (const name of names) localStorage.removeItem(deskStorageKey('mail', 'sidebar', accountFold(name)))
   } catch {
     // Storage refused: nothing is kept.
   }
@@ -172,8 +172,19 @@ const native = (): Native | undefined => (globalThis as { mailNative?: Native })
 let known: AccountsJson | null = null
 /** What each account listed since the page started is called ([accountName]), by its id, lowercased: one on its way out is known by its id alone. */
 const names = new Map<string, string>()
-/** What the account [id] is called; one never listed here, its address. */
-export const nameOfId = (id: string): string => names.get(id.toLowerCase()) ?? addressIn(id)
+/**
+ * What the account [id] may be called. One never listed here, as the page loaded again while it was signed out of: its address,
+ * unless another listed is called that, or its address with its provider, which no other ever is.
+ */
+const namesOfId = (id: string): readonly string[] => {
+  const name = names.get(id.toLowerCase())
+  if (name) return [name]
+  const address = addressIn(id)
+  const own = `${address}/${id.slice(0, id.indexOf(':'))}`
+  return known?.accounts.some(a => a.id.toLowerCase() !== id.toLowerCase() && accountName(a).toLowerCase() === address.toLowerCase()) ? [own] : [address, own]
+}
+/** What the account [id] is called, as far as is known ([namesOfId]). */
+export const nameOfId = (id: string): string => namesOfId(id)[0]!
 const listeners = new Set<() => void>()
 const keyringListeners = new Set<() => void>()
 const set = (next: AccountsJson) => {
@@ -261,20 +272,19 @@ const arrived = new Set<string>()
 const signOutListeners = new Set<(out: SignedOut) => void>()
 
 /**
- * An account signed out of: its id and what it is called ([accountName]), lowercased, and whether no other account Mail lists is
- * called that (`wholeName`), as one signed in to since may be. A copy naming its id is of it; one naming it as it is called (a
+ * An account signed out of, lowercased: its id, and what it was called ([namesOfId]) where no other account Mail lists is
+ * called that, as one signed in to since may be. A copy naming its id is of it; one naming it as it is called (a
  * draft, a new invitation) is only when no other account is: a copy that can't be told apart is kept, never erased on doubt.
  * Another account at its address is called something else (#840), and its copies are its own.
  */
 export interface SignedOut {
   readonly id: string
-  readonly name: string
-  readonly wholeName: boolean
+  readonly names: readonly string[]
 }
 
 /** Whether a copy naming the account [id] (its id: null when it says only what it is called, [name]) is of [out]. */
 export const isCopyOf = (out: SignedOut, name: string | null | undefined, id: string | null = null): boolean =>
-  id ? id.toLowerCase() === out.id : out.wholeName && name?.toLowerCase() === out.name
+  id ? id.toLowerCase() === out.id : !!name && out.names.includes(name.toLowerCase())
 
 /** Whether an account other than those signed out of here is listed as [name] (lowercased), signed in to and not listed yet, or on its way out, as that may fail yet. */
 const listedAs = (name: string, but: string | null = null): boolean =>
@@ -291,7 +301,7 @@ const addressIn = (id: string): string => id.slice(id.indexOf(':') + 1)
 export const isSignedOutOf = (name: string | null | undefined, id: string | null = null): boolean => {
   if (id) return signedOutOf.has(id.toLowerCase())
   const of = name?.toLowerCase()
-  return !!of && [...signedOutOf.keys()].some(s => nameOfId(s).toLowerCase() === of) && !listedAs(of)
+  return !!of && [...signedOutOf.keys()].some(s => namesOfId(s).some(n => n.toLowerCase() === of)) && !listedAs(of)
 }
 
 /** Told each account signed out of, once it is: to drop what is kept of it in the page's storage at once. */
@@ -410,7 +420,7 @@ export async function accountsKept(): Promise<readonly string[] | null> {
   const now = await refreshAccounts()
   // Also one the desktop app didn't name as the page loaded: else its copies would stay until the next start.
   for (const id of now?.leaving ?? []) unanswered.set(id.toLowerCase(), id)
-  return now && [...now.accounts.map(accountName), ...(now.leaving ?? []).flatMap(id => [addressIn(id), `${addressIn(id)}/${id.slice(0, id.indexOf(':'))}`])]
+  return now && [...now.accounts.map(accountName), ...(now.leaving ?? []).flatMap(namesOfId)]
 }
 
 export function useAccounts(): AccountsJson | null {
@@ -691,13 +701,13 @@ function dropKept(id: string, at: RunTime | null): void {
   unanswered.delete(id.toLowerCase())
   // A sign-in since, heard of already, is to be told again after this.
   signedInHeard.delete(id.toLowerCase())
-  forgetWhereLeft(id, nameOfId(id))
-  forgetFold(id)
+  const called = namesOfId(id)
+  forgetWhereLeft(id, called)
+  forgetFold(called)
   // What the page keeps of it in its own storage goes now, and none is kept again ([isSignedOutOf]): by its id, and by
   // what it is called only when no other account is called that, as a copy can't be told apart then, and is kept.
   const account = id.toLowerCase()
-  const name = nameOfId(id).toLowerCase()
-  const out: SignedOut = { id: account, name, wholeName: !listedAs(name, account) }
+  const out: SignedOut = { id: account, names: called.map(n => n.toLowerCase()).filter(n => !listedAs(n, account)) }
   signedOutOf.set(account, at)
   for (const l of signOutListeners) {
     try {
@@ -706,12 +716,12 @@ function dropKept(id: string, at: RunTime | null): void {
       // Storage refused: what is left is dropped at the next start, as its account is gone.
     }
   }
-  native()?.signedOut?.(id, out.wholeName ? [account, name] : [account], at)
+  native()?.signedOut?.(id, [account, ...out.names], at)
   // Then the page's localStorage is written anew, without the bytes of what was removed of it (where Mail was left, the
   // account's fold), which Chromium's files would keep until they next compact (#814). Nothing else there names it.
   // Its fold's key, exactly: another account's address may hold this one's (nada@…, ada@….au).
-  const fold = deskStorageKey('mail', 'sidebar', accountFold(name))
-  rewritePageStorage(undefined, key => key.toLowerCase() === fold)
+  const folds = called.map(n => deskStorageKey('mail', 'sidebar', accountFold(n)).toLowerCase())
+  rewritePageStorage(undefined, key => folds.includes(key.toLowerCase()))
   forgetSavedPeople()
   dropPhotos()
 }

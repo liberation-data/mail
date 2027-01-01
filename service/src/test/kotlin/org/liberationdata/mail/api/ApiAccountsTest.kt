@@ -608,6 +608,15 @@ class ApiAccountsTest {
         assertEquals(emptyList(), sent.map { it.first })
         assertEquals(200, send("ada@example.org", "0b5b1a52-6c6e-4c1f-gmail").first)
         assertEquals(listOf(ada), sent.map { it.first })
+        // The one called by the address is gone, and the one left can send: what names the one gone isn't sent from it, nor kept in it.
+        AccountList(dir.resolve("accounts.json")).update { all -> all.filter { it.provider != "imap" }.map { if (it.email == "ada@example.org") it.copy(handle = "ada@example.org/gmail") else it } }
+        assertEquals(400 to "Mail is no longer signed in to the ada@example.org account this was written from.", send("ada@example.org", "0b5b1a52-6c6e-4c1f-gone").let { it.first to it.second["error"] })
+        assertEquals(400 to "Mail is no longer signed in to the ada@example.org account this was written from.", send(name, "0b5b1a52-6c6e-4c1f-gone2").let { it.first to it.second["error"] })
+        assertEquals(400 to "Mail isn't signed in to di@example.org.", send("di@example.org/imap", "0b5b1a52-6c6e-4c1f-none").let { it.first to it.second["error"] })
+        assertEquals(1, sent.size)
+        assertEquals(422, call("PUT", "/api/drafts/d0000000-0000-4000-8000-000000000002", json.writeValueAsString(mapOf("id" to "d0000000-0000-4000-8000-000000000002", "rev" to 1, "kind" to "new", "route" to "new", "account" to "ada@example.org/microsoft", "to" to "", "cc" to "", "bcc" to "", "subject" to "Plans", "html" to "", "open" to true, "modifiedAt" to 1))).first)
+        assertEquals("Mail isn't signed in to di@example.org.", call("GET", "/api/outgoing/limit?account=di%40example.org%2Fimap").second["error"])
+        assertEquals(200, send("ada@example.org/gmail", "0b5b1a52-6c6e-4c1f-left").first)
     }
 
     @Test

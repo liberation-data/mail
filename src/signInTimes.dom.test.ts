@@ -13,7 +13,7 @@ const ADA = 'ada@example.org'
 
 describe('a sign-in the page didn’t see finish', () => {
   const at = (n: number, started = 100, run = 'run-b'): RunTime => ({ started, run, n })
-  let listed: { id: string; signedInAt: RunTime | null }[]
+  let listed: { id: string; handle?: string; signedInAt: RunTime | null }[]
   let now: RunTime
   let leaving: string[]
   /** The app's note of the sign-outs asked for and not said to be done, as electron/signed-out.cjs keeps it. */
@@ -200,12 +200,12 @@ describe('a sign-in the page didn’t see finish', () => {
   it('signed out of beside another of its address on its way out, leaves that one’s copies until it is out too, as it may fail', async () => {
     const IMAP = 'imap:ada@example.org'
     underWay = [ID]
-    listed = [{ id: IMAP, signedInAt: at(1) }]
+    listed = [{ id: IMAP, handle: `${ADA}/imap`, signedInAt: at(1) }]
     leaving = [ID]
     const { signOut, refreshAccounts, isSignedOutOf } = await page()
     await signOut(IMAP)
-    // A draft names only the address, so it may be the other's.
-    expect([isSignedOutOf(ADA, IMAP), isSignedOutOf(ADA), refused()]).toEqual([true, false, false])
+    // A draft that names the address is the other's.
+    expect([isSignedOutOf(ADA, IMAP), isSignedOutOf(`${ADA}/imap`), isSignedOutOf(ADA), refused()]).toEqual([true, true, false, false])
     leaving = []
     listed = [{ id: ID, signedInAt: at(1) }]
     await refreshAccounts()

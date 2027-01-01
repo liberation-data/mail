@@ -410,13 +410,25 @@ class AccountsTest {
             assertNull(store.account(first))
             assertNotNull(store.account(other))
             assertEquals(listOf(other), accounts.ids())
-            // Its name stays, whoever has gone: a draft that names it still does. What names the other finds the one left.
+            // Its name stays, whoever has gone: a draft that names it still does. What names the other finds none, never the one left.
             assertEquals(if (other == imap) "bo@example.net/imap" else "bo@example.net", accounts.handles()[other])
-            assertEquals(listOf(other, other), listOf("bo@example.net", other).map(accounts::idOf))
+            assertEquals(listOf(other, other, null), listOf(accounts.handleOf(other), other, if (first == imap) "bo@example.net/imap" else "bo@example.net").map(accounts::idOf))
+            // Something of the one gone still on its way to the app is never said to be the other's.
+            assertEquals(if (first == imap) "bo@example.net/imap" else "bo@example.net", accounts.handleOf(first))
             if (other == gmail) assertNotNull(secrets.get("bo@example.net"))
             assertTrue(accounts.remove(other))
             assertEquals(emptyList(), accounts.ids())
         }
+    }
+
+    @Test
+    fun `one listed wrongly as Gmail's is put right with its name, so none added since is called the same (#840)`() {
+        store.saveAccount(AccountNode("microsoft:bo@example.net", "microsoft", "bo@example.net"))
+        val file = AccountList(dir.resolve("accounts.json"))
+        file.save(listOf(AccountEntry("bo@example.net", provider = "imap"), AccountEntry("bo@example.net", handle = "bo@example.net/gmail")))
+        accounts().migrate(dir.resolve("no-token.json"))
+        assertEquals(listOf("bo@example.net", "bo@example.net/microsoft"), file.all().map { it.named })
+        assertEquals(3, file.all().with(AccountEntry("bo@example.net")).map { it.named }.toSet().size)
     }
 
     @Test

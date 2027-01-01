@@ -456,7 +456,7 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
     const ADA = 'ada@example.org'
     const BOB = 'bob@example.org'
     /** Signed out of the Gmail account at [address], the only one there. */
-    const out = (address: string) => ({ id: `gmail:${address}`, name: address, wholeName: true })
+    const out = (address: string) => ({ id: `gmail:${address}`, names: [address] })
     const named = (sendId: string, account: string) => ({ ...answer(sendId), message: { ...answer(sendId).message, account } })
     /** An answer to an invitation in [account]: it goes from the account the invitation is in, named by its id. */
     const answering = (sendId: string, account: string) => ({ ...answer(sendId), message: { ...answer(sendId).message, invite: { message: `gmail:${account}:m:1`, answer: 'accepted' as const } } })
@@ -574,9 +574,9 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
       box.add(cancelOf('imap-00000000001', `imap:${ADA}`))
       box.add(cancelOf('msft-00000000001', `microsoft:${ADA}`))
       box.add(named('ada-000000000009', ADA))
-      box.forgetAccount({ id: `imap:${ADA}`, name: ADA, wholeName: false })
+      box.forgetAccount({ id: `imap:${ADA}`, names: [] })
       expect([...disk.held.keys()].sort()).toEqual(['mail.outbox:ada-000000000009', 'mail.outbox:msft-00000000001'])
-      box.forgetAccount({ id: `microsoft:${ADA}`, name: ADA, wholeName: true })
+      box.forgetAccount({ id: `microsoft:${ADA}`, names: [ADA] })
       expect(disk.held.size).toBe(0)
     })
 

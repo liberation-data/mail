@@ -921,7 +921,7 @@ class Accounts(
             val right = now.map { e ->
                 // Not one the list has as the kind it is too, at the same address.
                 val kind = if (e.provider != "gmail" || stored.any { it.id == e.id }) null else stored.firstOrNull { s -> s.email == e.email && now.none { it.id == s.id } }?.provider
-                if (kind == null) e else e.copy(provider = kind)
+                if (kind == null) e else e.copy(provider = kind, handle = e.handle?.let { "${e.email}/$kind" })
             }
             if (right != now) list.save(right)
         } catch (e: Exception) {
@@ -1305,13 +1305,20 @@ class Accounts(
     fun kept(): Set<String> = store.accounts().mapTo(HashSet()) { it.id } + ids()
 
     /**
-     * The id of the account called [name] ([AccountEntry.named]), or whose id it is; with none, of the first at that address, as
-     * something written before may name one that is gone. Null when Mail has none.
+     * The id of the account called [name] ([AccountEntry.named]), or whose id it is. Null when Mail has none: also where another
+     * is at that address, as what names one that is gone must not be sent from, nor kept in, the other (#840).
      */
     fun idOf(name: String): String? {
         val of = name.trim().lowercase()
         val all = list.all()
-        return (all.firstOrNull { it.named == of } ?: all.firstOrNull { it.id == of } ?: all.firstOrNull { it.email == of })?.id
+        return (all.firstOrNull { it.named == of } ?: all.firstOrNull { it.id == of })?.id
+    }
+
+    /** What the app calls the account [id] ([handles]); one just signed out of, its address, unless another is called that. */
+    fun handleOf(id: String): String {
+        val now = handles()
+        val address = Ids.emailOf(id)
+        return now[id] ?: if (address in now.values) "$address/${Ids.providerOf(id)}" else address
     }
 
     /** What the app calls each account listed ([AccountEntry.named]), by its id. */

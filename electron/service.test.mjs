@@ -95,6 +95,15 @@ describe('signInFromAccounts', () => {
     expect(refused).toEqual([{ email: 'ada@example.org', provider: 'gmail' }])
   })
 
+  it('says which of two accounts at one address is refused (#840)', () => {
+    const ada = { email: 'ada@example.org', state: 'refused' }
+    const { refused } = signInFromAccounts([{ ...ada, state: 'signed-in' }, { ...ada, provider: 'microsoft' }, { email: 'b@example.org', state: 'refused' }])
+    expect(refused).toEqual([{ email: 'ada@example.org', provider: 'microsoft', shown: 'ada@example.org (Outlook)' }, { email: 'b@example.org', provider: 'gmail' }])
+    expect(signInQuestion(refused.slice(0, 1)).message).toBe('Sign in to ada@example.org (Outlook) again')
+    const both = signInFromAccounts([ada, { ...ada, provider: 'imap', service: 'zoho' }]).refused
+    expect(signInQuestion(both).detail).toContain('for ada@example.org (Gmail) and ada@example.org (Zoho Mail), as')
+  })
+
   it('is signed out with none, or only signed-out ones', () => {
     for (const none of [[], undefined, [{ email: 'a@example.org', state: 'signed-out' }]]) expect(signInFromAccounts(none).state).toBe('signed-out')
   })

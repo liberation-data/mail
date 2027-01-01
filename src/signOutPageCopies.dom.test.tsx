@@ -372,6 +372,22 @@ describe('signing out drops what the page keeps of the account', () => {
       expect(fileKeys()).toEqual(['draft:d-00000000000000b1', 'outbox:send-0000000000b1'])
     })
 
+    it('a page loaded while one of two at an address is signed out of drops that one’s copies and fold, never the other’s (#840)', async () => {
+      const native = (globalThis as unknown as { mailNative: Record<string, unknown> }).mailNative
+      native.signingOut = () => [`imap:${ADA}`]
+      localStorage.setItem(FOLD(`${ADA}/imap`), 'folded')
+      localStorage.setItem('mail.whereLeft', JSON.stringify({ place: `inbox|${ADA}`, threads: [] }))
+      localStorage.setItem('mail.draftCopy:d-00000000000000a7', JSON.stringify(draft('d-00000000000000a7', `${ADA}/imap`)))
+      await import('./drafts')
+      await import('./outbox')
+      const { isSignedOutOf, refreshAccounts } = await import('./accounts')
+      await refreshAccounts()
+      expect(told).toEqual([[`imap:${ADA}`, `${ADA}/imap`]])
+      expect(fileKeys()).toEqual(['draft:d-00000000000000a1', 'draft:d-00000000000000b1', 'outbox:send-0000000000a1', 'outbox:send-0000000000b1'])
+      expect([FOLD(ADA), FOLD(`${ADA}/imap`), 'mail.whereLeft'].map(k => localStorage.getItem(k) !== null)).toEqual([true, false, true])
+      expect([isSignedOutOf(`${ADA}/imap`), isSignedOutOf(ADA)]).toEqual([true, false])
+    })
+
     it('a sign-in that completes as another account of its name is signed out of counts at once, before a list has it (#840)', async () => {
       // The service had the Gmail account gone when the IMAP one was added, which is so called by the address; no list says so yet.
       let listed = [`gmail:${ADA}`, `gmail:${BOB}`]

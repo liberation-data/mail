@@ -482,11 +482,24 @@ class ApiServer(
     private fun serviceOf(account: String?): String = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
     private fun outboxOf(account: String): Outbox? = if (accounts != null) accounts.run(account)?.outbox else outbox
     private fun engineOf(account: String?): MailSync? = if (accounts != null) account?.let { accounts.run(it)?.engine } else sync
-    /** What the app calls [account] ([Accounts.handles]). */
-    private fun nameOf(account: String): String = accounts?.handles()?.get(account) ?: Ids.emailOf(account)
-    /** The account the app calls [email], or at that address ([Accounts.idOf]): of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
-    private fun accountByAddress(email: String): String =
-        accounts?.idOf(email) ?: shown().firstOrNull { Ids.emailOf(it) == email.trim().lowercase() } ?: Ids.account(email)
+    /** What the app calls [account] ([Accounts.handleOf]). */
+    private fun nameOf(account: String): String = accounts?.handleOf(account) ?: Ids.emailOf(account)
+    /**
+     * The account the app calls [name] ([Accounts.idOf]): of those signed in, or (with no [accounts]) the one shown, whatever its
+     * provider. With none, an id at its address that no account shown has: never another's there, which would send its mail (#840).
+     */
+    private fun accountByName(name: String): String {
+        accounts?.idOf(name)?.let { return it }
+        val of = name.trim().lowercase()
+        val shown = shown()
+        if (accounts == null) return shown.firstOrNull { Ids.emailOf(it) == of } ?: Ids.account(of)
+        val kind = of.substringAfterLast('/').takeIf { it in Ids.PROVIDERS && '@' in of.substringBeforeLast('/') }
+        return if (kind != null) Ids.account(of.substringBeforeLast('/'), kind) else Ids.PROVIDERS.map { Ids.account(of, it) }.firstOrNull { it !in shown } ?: Ids.account(of)
+    }
+    /** Why nothing goes from [account], which isn't shown: in words that stay true when another at its address is (#840). */
+    private fun notSignedInTo(account: String): String = Ids.emailOf(account).let { address ->
+        if (shown().any { Ids.emailOf(it) == address }) "Mail is no longer signed in to the $address account this was written from." else "Mail isn't signed in to $address."
+    }
     /** The addresses of the accounts shown, then their aliases (#275): each is "me". */
     private fun mine(ids: Set<String>): List<String> = (ids.map(Ids::emailOf) + ids.flatMap { accounts?.aliasesOf(it).orEmpty() }).distinct()
 
@@ -656,7 +669,7 @@ class ApiServer(
             segments.size == 4 && segments[1] == "threads" && segments[3] == "summary" -> {
                 val summaries = summaries ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
-                send(ex, 200, summaries.read(t, shown, ownAddresses(shown), q["account"]?.let(::accountByAddress)))
+                send(ex, 200, summaries.read(t, shown, ownAddresses(shown), q["account"]?.let(::accountByName)))
             }
             segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
             // A draft made elsewhere's Bcc, read from its server as it opens in Compose (#254): the sync stores none.
@@ -955,7 +968,7 @@ class ApiServer(
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
         val shown = shown()
         val t = segments.takeIf { it.size == 4 }?.let { shownThread(it[2], shown) } ?: return send(ex, 404, mapOf("error" to "no such thread"))
-        send(ex, 200, summaries.ask(t, shown, ownAddresses(shown), only = params(ex.requestURI)["account"]?.let(::accountByAddress), again = body.path("again").asBoolean(false)))
+        send(ex, 200, summaries.ask(t, shown, ownAddresses(shown), only = params(ex.requestURI)["account"]?.let(::accountByName), again = body.path("again").asBoolean(false)))
     }
 
     /** POST /api/summaries/again: every summary kept is gone, to be written again; 409 while none could be, and then they stay. The secret, as for one. */
@@ -1302,7 +1315,7 @@ class ApiServer(
                 if (given.id != rest || given.kind !in DRAFT_KINDS || given.attachments.size > MAX_FILES || given.sendId?.let { !SEND_ID.matches(it) } == true) {
                     return send(ex, 400, mapOf("error" to "Not a draft Mail can keep."))
                 }
-                val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let(::accountByAddress)
+                val account = given.account?.trim()?.takeIf { it.isNotEmpty() }?.let(::accountByName)
                 // Opened from a draft made elsewhere: named if it is one, or has gone from here since (changed there, say),
                 // so Send asks after it (#347). The uploader takes it only if it is still here, in the account this goes from.
                 // One Compose can't hold all of comes as `openedFrom` alone: named too, never taken ([DraftNode.APART]).
@@ -1415,7 +1428,7 @@ class ApiServer(
             }
             rest == "limit" -> {
                 val address = q["account"]?.trim()?.lowercase() ?: return send(ex, 400, mapOf("error" to "account needed"))
-                val account = (accounts?.idOf(address) ?: Ids.account(address)).takeIf { it in shown() } ?: return send(ex, 404, mapOf("error" to "Mail isn't signed in to $address."))
+                val account = accountByName(address).let { id -> id.takeIf { it in shown() } ?: return send(ex, 404, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(id)}.")) }
                 send(ex, 200, mapOf("account" to address, "bytes" to outboxOf(account)?.filesLimit(account), "file" to files.oneFile))
             }
             rest.endsWith("/content") -> {
@@ -1535,7 +1548,7 @@ class ApiServer(
         if (asked.change != null || asked.cancel != null) return SendLog.INVITATION_ACCOUNT
         val shown = shown().toList()
         // An answer to an invitation, from the account the invitation is in.
-        val id = asked.invite?.let { Ids.accountOf(it.message) } ?: asked.account?.let(::accountByAddress) ?: asked.inReplyTo?.let(Ids::accountOf) ?: shown.firstOrNull()
+        val id = asked.invite?.let { Ids.accountOf(it.message) } ?: asked.account?.let(::accountByName) ?: asked.inReplyTo?.let(Ids::accountOf) ?: shown.firstOrNull()
             ?: return SendLog.account(null, 0)
         // Its kind from its id ("imap:…"): no read of the store, which a send mustn't wait on for a log line.
         return SendLog.account(id.substringBefore(':'), shown.indexOf(id) + 1)
@@ -1549,7 +1562,7 @@ class ApiServer(
 
     /** The answer to [asked] refused for [why], before anything was handed over: uncertain, and in those words, when an earlier try may have gone (#516), or the first of a split's two mails, which goes by a send id of its own (#618). [from]: null, as the page names it. */
     private fun notSent(asked: SendRequest, from: String?, why: String?): Map<String, Any?> =
-        if (mayHaveGone(from ?: asked.account?.let(::accountByAddress) ?: shown().firstOrNull(), asked) || (asked.change?.after == true && invites.organised.endingMayHaveGone(asked))) mapOf("error" to why?.replace("nothing was sent", "nothing more was sent"), "uncertain" to true) else mapOf("error" to why)
+        if (mayHaveGone(from ?: asked.account?.let(::accountByName) ?: shown().firstOrNull(), asked) || (asked.change?.after == true && invites.organised.endingMayHaveGone(asked))) mapOf("error" to why?.replace("nothing was sent", "nothing more was sent"), "uncertain" to true) else mapOf("error" to why)
 
     /**
      * Sends [asked], a change of a repeating event from one of its dates on (#618): the event ended before it, then the new invitation
@@ -1636,9 +1649,9 @@ class ApiServer(
             }
         }
         val inviting = cancelling ?: planned ?: asked.event?.let { event ->
-            val from = changed ?: asked.account?.let(::accountByAddress) ?: shown().firstOrNull()
+            val from = changed ?: asked.account?.let(::accountByName) ?: shown().firstOrNull()
                 ?: return refused(null, "Mail isn't signed in to any account.", 503)
-            if (from !in shown()) return refused(from, "Mail isn't signed in to ${Ids.emailOf(from)}.")
+            if (from !in shown()) return refused(from, notSignedInTo(from))
             try {
                 invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from), from), ownAddresses(from))
             } catch (e: SendRefusedException) {
@@ -1659,14 +1672,14 @@ class ApiServer(
         val shown = shown()
         val account = inviting?.event?.account
             ?: asked.invite?.let { Ids.accountOf(it.message) }
-            ?: given.account?.let(::accountByAddress)
+            ?: given.account?.let(::accountByName)
             ?: given.inReplyTo?.let(Ids::accountOf)
             ?: shown.firstOrNull()
             ?: return send(503, mapOf("error" to "Mail isn't signed in to any account."))
         val request = given.copy(fromAddress = otherFrom(account, given.fromAddress))
         // Nothing goes now; but an earlier try may have, and isn't said not to.
         fun notNow(status: Int, why: String) = send(status, mapOf("error" to why) + if (inviting?.edited == true || mayHaveGone(account, request)) mapOf("uncertain" to true) else emptyMap())
-        if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
+        if (account !in shown) return notNow(400, notSignedInTo(account))
         request.fromAddress?.takeIf { it !in accounts?.sendsFrom(account).orEmpty() }?.let {
             return notNow(400, "${Ids.emailOf(account)} doesn’t have $it as another address to send from now. Choose another in From.")
         }

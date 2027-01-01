@@ -210,8 +210,8 @@ describe('accountLabels', () => {
     expect([...accountLabels(two, n => (n.endsWith('/imap') ? 'IMAP' : 'Gmail')).values()]).toEqual(['ada@example.com · Gmail', 'ada@example.com · IMAP', 'ada@example.org · Gmail', 'ada@example.org · IMAP'])
     expect(accountNamed('Ada@Northwind.example/microsoft', all)).toBe(outlook)
     expect(accountNamed('ada@northwind.example', all)).toBe(gmail)
-    // The first at the address, when the one called so has gone; none at another.
-    expect(accountNamed('ada@northwind.example', [bo, outlook])).toBe(outlook)
+    // None when the one called so has gone: never the other at its address.
+    expect(accountNamed('ada@northwind.example', [bo, outlook])).toBeUndefined()
     expect(accountNamed('di@northwind.example', all)).toBeUndefined()
     expect(accountShown(outlook, [outlook, bo])).toBe('ada@northwind.example')
     // A slash may be in an address's name, never in its domain.

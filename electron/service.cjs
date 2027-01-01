@@ -89,11 +89,14 @@ function elsewhereNotice({ db, home }) {
 /**
  * The app's sign-in state, by the service's accounts (GET /api/accounts): the service decides what ends a sign-in, so
  * nothing here reads an error's words. `expired` with any account it says is `refused` (Google withdrew its sign-in, or
- * its server turned the password down), named in `refused`; one `send-refused` still gets mail, so it is signed in.
+ * its server turned the password down), named in `refused` (`shown`: as the person is shown it, when another has its address, #840); one `send-refused` still gets mail, so it is signed in.
  */
 function signInFromAccounts(accounts) {
   const list = Array.isArray(accounts) ? accounts : [];
-  const refused = list.filter(a => a?.state === 'refused').map(({ email, provider = 'gmail', gnome }) => ({ email, provider, ...(gnome && { gnome }) }));
+  const refused = list.filter(a => a?.state === 'refused').map(({ email, provider = 'gmail', service, gnome }) => ({
+    email, provider, ...(gnome && { gnome }),
+    ...(list.filter(a => a?.email === email).length > 1 && { shown: `${email} (${provider === 'imap' ? ({ zoho: 'Zoho Mail', icloud: 'iCloud Mail' }[service] ?? 'IMAP') : provider === 'microsoft' ? 'Outlook' : 'Gmail'})` }),
+  }));
   if (refused.length) return { state: 'expired', reason: 'No new mail comes in for an account until it is signed in to again.', refused };
   if (list.some(a => a && a.state !== 'signed-out')) return { state: 'signed-in', reason: null, refused };
   return { state: 'signed-out', reason: 'Mail isn’t signed in to any account.', refused };
@@ -109,7 +112,7 @@ function refusedIn(status) {
 /** The dialog for accounts to sign in to again (signInFromAccounts' `refused`): Open Settings leads to Sign in again there. One of GNOME's is signed in to again in GNOME's Settings (#308). */
 function signInQuestion(refused) {
   const one = refused.length === 1 ? refused[0] : null;
-  const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(refused.map(a => a.email));
+  const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(refused.map(a => a.shown ?? a.email));
   const why = !one
     ? `No new mail comes in for ${names}, as their servers no longer accept Mail’s sign-in.`
     : `${one.gnome ? 'Its server turned down the password GNOME has' : one.provider === 'imap' ? 'Its server turned down Mail’s password' : one.provider === 'microsoft' ? 'Microsoft no longer accepts Mail’s sign-in' : 'Gmail no longer accepts Mail’s sign-in'}, so no new mail comes in.`;
@@ -120,7 +123,7 @@ function signInQuestion(refused) {
       : `Choose Sign in again under ${one ? 'this' : 'each'} account in Settings › Accounts.`;
   return {
     type: 'info',
-    message: one ? `Sign in to ${one.email} again` : `Sign in to ${refused.length} accounts again`,
+    message: one ? `Sign in to ${one.shown ?? one.email} again` : `Sign in to ${refused.length} accounts again`,
     detail: `${why} The mail already on this computer is still shown.\n\n${how}`,
     buttons: ['Open Settings', 'Not now'],
     defaultId: 0,
