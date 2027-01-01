@@ -17,6 +17,7 @@ require('./overlay-scrollbars.cjs').switchOn(app.commandLine);
 const { createOutboxGuard, keptUnsaid, outboxLines } = require('./outbox-guard.cjs');
 const { composeWindows, createDraftFlush, quitLine } = require('./draft-flush.cjs');
 const { slowWindow } = require('./slow-window.cjs');
+const { createPageStorageClearer } = require('./page-storage-clear.cjs');
 const { withoutAddresses } = require('./log-names.cjs');
 const { createOpener, keptNote, OPENING_MS } = require('./open-file.cjs');
 const { createClearer } = require('./signed-out.cjs');
@@ -880,33 +881,19 @@ ipcMain.on('mail:page-copy-remove', (event, kind, id) => fromPage(event) && page
 ipcMain.on('mail:page-copies-adopt', (event, copies) => {
   event.returnValue = fromPage(event) && pageCopies.adopt(copies);
 });
-// The page's whole localStorage cleared, for the page to write again what it keeps (src/pageStorage.ts): Chromium then
-// writes its database anew, without the values removed from it (StoragePartitionImpl::ClearData with no origin and all
-// time runs LocalStorageImpl::CleanUpStorage, which rewrites the LevelDB). Cleared for one origin, they would stay.
-// The page waits for the answer (sendSync), so nothing of it reads the storage cleared, or writes to it, before it has
-// written it again. 10 s at most, so a clear that never ends can't hold the page up for good.
+// The page's whole localStorage cleared, for the page to write again what it keeps, the page waiting for the answer
+// (page-storage-clear.cjs); one done after the page stopped waiting is told to it ('mail:page-storage-cleared').
+const clearPageStorage = createPageStorageClearer({ clear: () => session.defaultSession.clearStorageData({ storages: ['localstorage'] }), log: logError });
 ipcMain.on('mail:clear-page-storage', event => {
   if (!fromPage(event)) {
     event.returnValue = false;
     return;
   }
-  let answered = false;
-  const answer = value => {
-    if (answered) return;
-    answered = true;
-    event.returnValue = value;
-  };
-  const late = setTimeout(() => {
-    logError('The page’s storage was not cleared in 10 s');
-    answer(false);
-  }, 10000);
-  session.defaultSession.clearStorageData({ storages: ['localstorage'] }).then(
-    () => answer(true),
-    error => {
-      logError('The page’s storage could not be cleared:', error);
-      answer(false);
-    },
-  ).finally(() => clearTimeout(late));
+  const page = event.sender;
+  clearPageStorage(
+    value => (event.returnValue = value),
+    () => !page.isDestroyed() && page.send('mail:page-storage-cleared'),
+  );
 });
 // A sign-in the page saw complete (Google's, Microsoft's, IMAP's, GNOME's): the account's id and address, whose copies
 // are kept again. With a time, an account the service lists as signed in to then: kept again only when that is later

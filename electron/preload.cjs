@@ -48,6 +48,8 @@
 //   clearPageStorage()  clears the page's whole localStorage, for the page to write again what it keeps: Chromium then
 //                   writes its files anew, without the values removed (src/pageStorage.ts). The page waits (sendSync),
 //                   so nothing of it reads or writes the storage in between: true once cleared
+//   onPageStorageCleared(fn)  fn() when a clear answered false (not done in 10 s) is done after all, for the page to
+//                   write back what it kept. Returns an unsubscribe
 //   signedOut(id, copies, at)  an account was signed out of, at that time of the service's (null: not known): the app drops its cache and the files opened from [id]'s mail
 //                   (#819), and deletes the copies kept under each of [copies] (its id, and its address when no other
 //                   account has that)
@@ -197,6 +199,7 @@ contextBridge.exposeInMainWorld('mailNative', {
     },
   },
   clearPageStorage: () => ipcRenderer.sendSync('mail:clear-page-storage') === true,
+  onPageStorageCleared: listener => hear('mail:page-storage-cleared', listener),
   signingOut: () => ipcRenderer.sendSync('mail:signing-out') ?? [],
   signedIn: (accounts, at) => {
     const time = timeOf(at);
