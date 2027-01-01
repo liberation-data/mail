@@ -35,7 +35,7 @@ import { COPY_PREFIXES, copyStorage } from './pageStorage'
 import { useSyncExternalStore } from 'react'
 import { answerRoute, newMessageRoute } from './compose'
 import type { ComposeMode } from './compose'
-import { addressesKept, isCopyOf, isSignedOutOf, whenSignedOut } from './accounts'
+import { accountsKept, isCopyOf, isSignedOutOf, whenSignedOut } from './accounts'
 import type { SignedOut } from './accounts'
 import { SOURCE } from './source'
 import { threadById } from './store'
@@ -795,8 +795,8 @@ export function createDrafts({
       await save(id)
     },
     /**
-     * The account [out] signed out of: the copies kept here of its drafts go now, not at the next start. A draft names
-     * only its address: while another account has that, whose it is can't be told, and it stays.
+     * The account [out] signed out of: the copies kept here of its drafts go now, not at the next start. A draft says
+     * only what its account is called: while another is called that, whose it is can't be told, and it stays.
      */
     forgetAccount(out: SignedOut) {
       for (const c of copies?.list() ?? []) if (isCopyOf(out, c.account)) uncopy(c.id)
@@ -1043,7 +1043,7 @@ export async function reopenDrafts(drafts: Drafts, open: (route: string) => void
 /** The app's drafts: the service's with real mail; the made-up mail's are kept only while the page is open. */
 export const drafts = createDrafts(
   SOURCE === 'service'
-    ? { backend: serviceBackend(), copies: pageCopies(), accounts: addressesKept }
+    ? { backend: serviceBackend(), copies: pageCopies(), accounts: accountsKept }
     : { backend: memoryBackend() },
 )
 whenSignedOut(out => drafts.forgetAccount(out))

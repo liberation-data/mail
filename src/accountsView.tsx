@@ -17,6 +17,8 @@ import { KeyringNotice, LeftInKeyring } from './keyringView'
 import {
   addGnomeAccount,
   addImapAccount,
+  accountName,
+  accountShown,
   appPasswordPage,
   cancelContacts,
   COMPUTER_CONTACTS_HELP,
@@ -190,6 +192,7 @@ const imapChoices = (choose: (service: ImapService) => void) =>
  */
 export function ImapSheet({ service, again, onDone }: { readonly service: ImapService; readonly again?: AccountJson; readonly onDone: () => void }) {
   const email = again?.email ?? ''
+  const accounts = useAccounts()
   const [form, setForm] = useState<ImapForm>(again ? signInAgainForm(again) : emptyImapForm(service))
   const [error, setError] = useState<{ field: ImapField; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -241,7 +244,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
     <Sheet
       open
       onDismiss={() => !busy && onDone()}
-      title={again ? `Sign in to ${again.email} again` : info.title}
+      title={again ? `Sign in to ${accountShown(again, accounts?.accounts)} again` : info.title}
       description={service === 'other' ? 'Mail reads, changes and sends this account’s mail.' : 'Mail reads, changes and sends this account’s mail, and reads its contacts to suggest who to write to, find people in search and show your names for them.'}
       actions={
         <>
@@ -398,6 +401,8 @@ function OtherAddresses({ account }: { readonly account: AccountJson }) {
 }
 
 function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJson; readonly oneName: string | null; readonly onNotice: (notice: string | null, refused?: boolean) => void }) {
+  // Its address, and whose it is where another has the same: in what is said away from its section, whose first line says it.
+  const shownAs = accountShown(account, useAccounts()?.accounts)
   // On: this account sends as a name of its own, over the one name. Kept here too, so turning it on with nothing to
   // prefill (no one name yet) shows the field until a name is typed.
   const [own, setOwn] = useState(account.name != null)
@@ -405,7 +410,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
   const { error, setError, field, typed, keep } = useKeptField(again => {
     const change = nameChange(account.name, name, again)
     return change === null ? null : renameAccount(account.id, change)
-  }, `The name for ${account.email} wasn’t saved.`, () => signedOut(account.id))
+  }, `The name for ${shownAs} wasn’t saved.`, () => signedOut(account.id))
   const [asking, setAsking] = useState(false)
   /** What signing out would lose of its drafts and its Sent, in words, once looked at; `looking` until then. */
   const [lost, setLost] = useState('')
@@ -414,7 +419,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     if (looking) return
     setLooking(true)
     // What is being written goes to the service first, then on to the account's own Drafts.
-    const its = (d: Draft) => d.account?.toLowerCase() === account.email.toLowerCase()
+    const its = (d: Draft) => d.account?.toLowerCase() === accountName(account).toLowerCase()
     // One too large to keep (#445) is known not to be there: counted, not taken for one not known.
     const saveAll = async () => {
       const failed = (await drafts.flushAll()).filter(id => !drafts.tooLarge(id)).map(id => drafts.get(id))
@@ -422,7 +427,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     }
     // A file on its way is given a moment, as when Mail quits: its draft isn't copied without it, so it would count as lost (#450).
     if (sendFiles.coming) await sendFiles.settled(1500)
-    const tooLarge = () => drafts.tooLargeIds.filter(id => drafts.get(id)?.account?.toLowerCase() === account.email.toLowerCase())
+    const tooLarge = () => drafts.tooLargeIds.filter(id => drafts.get(id)?.account?.toLowerCase() === accountName(account).toLowerCase())
     // Only an IMAP account's copies in Sent are Mail's to make.
     const [left, unsent] = await Promise.all([draftsNotCopied(account.id, saveAll, tooLarge), account.provider === 'imap' ? copiesNotInSent(account.id) : { notInSent: 0, sending: 0 }])
     setLost(draftsLost(left) + copiesLost(unsent))
@@ -488,7 +493,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
           <TextField
             label="Name for this account"
             value={name}
-            help={`Who your mail from ${account.email} says it’s from.`}
+            help={`Who your mail from ${shownAs} says it’s from.`}
             error={error ?? undefined}
             onChange={e => {
               typed()
@@ -527,7 +532,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
       </div>
       <Alert
         open={asking}
-        title={`Sign out of ${account.email}?`}
+        title={`Sign out of ${shownAs}?`}
         message={lost + (
           ms
             ? `The account’s mail on this computer is removed, and Mail forgets its sign-in. The mail stays in ${kind}, and comes back if you sign in again.`
@@ -551,11 +556,11 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
           setLeaving(false)
           if (failed && shown.current) setError(failed)
           // Each sign-out replaces the last one's notice, so a fixed one doesn't linger.
-          if (failed && !shown.current) onNotice(`Mail couldn’t sign out of ${account.email}. Try again.`, true)
+          if (failed && !shown.current) onNotice(`Mail couldn’t sign out of ${shownAs}. Try again.`, true)
           else onNotice(notice)
         }}
       />
-      <ActionSheet open={choosing} anchor={againAnchor} title={`Sign in to ${account.email} again`} onDismiss={() => setChoosing(false)} actions={imapChoices(setReentering)} />
+      <ActionSheet open={choosing} anchor={againAnchor} title={`Sign in to ${shownAs} again`} onDismiss={() => setChoosing(false)} actions={imapChoices(setReentering)} />
       {reentering && <ImapSheet service={reentering} again={{ ...account, service: reentering }} onDone={() => setReentering(null)} />}
     </Section>
   )

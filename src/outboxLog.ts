@@ -10,6 +10,7 @@
  * The lines reach the desktop app's log (electron/outbox-guard.cjs, outboxLines), which takes only lines of this shape.
  * Without the desktop app (a browser tab, the made-up mail) they go nowhere.
  */
+import { accountNamed } from './accounts'
 import type { AccountJson } from './accounts'
 import type { Queued } from './outbox'
 
@@ -40,9 +41,9 @@ const KINDS: Record<string, string> = { gmail: 'Gmail', imap: 'IMAP', microsoft:
  * The account [address] sends from, as the log names it: its kind and its place among [accounts], counted from 1. None
  * given: the service's choice (a reply's own account, else the first).
  */
-export function accountLabel(address: string | undefined, accounts: readonly Pick<AccountJson, 'email' | 'provider'>[] | null | undefined): string {
+export function accountLabel(address: string | undefined, accounts: readonly Pick<AccountJson, 'email' | 'handle' | 'provider'>[] | null | undefined): string {
   if (!address) return 'the default account'
-  const at = accounts?.findIndex(a => a.email.toLowerCase() === address.toLowerCase()) ?? -1
+  const at = (accounts ?? []).indexOf(accountNamed(address, accounts)!)
   if (at < 0) return 'an account not listed'
   return `${KINDS[accounts![at]!.provider ?? 'gmail'] ?? 'Other'} account ${at + 1}`
 }

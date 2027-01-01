@@ -7,7 +7,7 @@
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Attachment, Message } from './data'
-import { outbox } from './outbox'
+import { accountOfMessage, outbox } from './outbox'
 import type { Outbox, OutboxEvent, Queued } from './outbox'
 import { sameAddress } from './addresses'
 import { dayFrom, dayWords, repeatWords } from './repeat'
@@ -498,7 +498,7 @@ export function changeInvite(invite: Invite, day?: string, after = false) {
   const event = day && after ? restOf(invite, day) : day ? (invite.dates?.find(d => d.day === day)?.event ?? dateEvent(invite.planned!, day)) : invite.planned!
   // Of one date alone, or a series cut to its last, those invited to that date (#619).
   const guests = day && !event.repeat ? dayGuests(invite, day) : series
-  changing.set(changeKey(version), { version, event, guests: guestsText(guests), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...((!day || after) && event.repeat && own.length ? { own, ...(after ? { next: invite.dates?.find(d => d.day > day!)?.day } : {}) } : {}) })
+  changing.set(changeKey(version), { version, event, guests: guestsText(guests), account: accountOfMessage({ change: version }) ?? invite.organizer?.email, unsure: Boolean(invite.unsure), ...((!day || after) && event.repeat && own.length ? { own, ...(after ? { next: invite.dates?.find(d => d.day > day!)?.day } : {}) } : {}) })
   openChange(changeKey(version))
 }
 

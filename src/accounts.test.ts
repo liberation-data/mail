@@ -193,6 +193,31 @@ describe('accountLabels', () => {
     expect([...two.values()]).toEqual(['Gmail · ada', 'Gmail · ada.work', 'Example'])
   })
 
+  it('two at one address are told apart by whose each is, and one beside them by its domain as ever (#840)', async () => {
+    const { accountLabels, accountName, accountNamed, accountShown, addressOf, providerName } = await import('./accounts')
+    const gmail = { email: 'ada@northwind.example', provider: 'gmail' as const, service: null }
+    const outlook = { ...gmail, provider: 'microsoft' as const, handle: 'ada@northwind.example/microsoft' }
+    const bo = { email: 'bo@summit.example', provider: 'gmail' as const, service: null }
+    const all = [gmail, outlook, bo]
+    const l = accountLabels(all.map(accountName), name => providerName(accountNamed(name, all)!))
+    expect([...l]).toEqual([
+      ['ada@northwind.example', 'Northwind · Gmail'],
+      ['ada@northwind.example/microsoft', 'Northwind · Outlook'],
+      ['bo@summit.example', 'Summit'],
+    ])
+    // Both twice, at two domains of one name: by the whole address too.
+    const two = ['ada@example.com', 'ada@example.com/imap', 'ada@example.org', 'ada@example.org/imap']
+    expect([...accountLabels(two, n => (n.endsWith('/imap') ? 'IMAP' : 'Gmail')).values()]).toEqual(['ada@example.com · Gmail', 'ada@example.com · IMAP', 'ada@example.org · Gmail', 'ada@example.org · IMAP'])
+    expect(accountNamed('Ada@Northwind.example/microsoft', all)).toBe(outlook)
+    expect(accountNamed('ada@northwind.example', all)).toBe(gmail)
+    // None when the one called so has gone: never the other at its address.
+    expect(accountNamed('ada@northwind.example', [bo, outlook])).toBeUndefined()
+    expect(accountNamed('di@northwind.example', all)).toBeUndefined()
+    expect(accountShown(outlook, [outlook, bo])).toBe('ada@northwind.example')
+    // A slash may be in an address's name, never in its domain.
+    expect(['a/b@x.example', 'a/b@x.example/imap', 'local'].map(addressOf)).toEqual(['a/b@x.example', 'a/b@x.example', 'local'])
+  })
+
   it('falls back to the whole address when the name and its own part would still be shared, or there is no domain', async () => {
     const { accountLabels } = await import('./accounts')
     const l = accountLabels(['ada@northwind.example', 'ada@northwind.test', 'local', 'Ada@EXAMPLE.org'])

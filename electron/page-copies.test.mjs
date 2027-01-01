@@ -52,6 +52,7 @@ describe('the page’s copies in the app’s files', () => {
     expect(folderOf(ADA)).toMatch(/^[0-9a-f]{32}$/)
     expect(folderOf(null)).toBe('none')
     expect(folderOf(`microsoft:${'x'.repeat(320)}`)).toMatch(/^[0-9a-f]{32}$/)
+    expect(folderOf(`${'x'.repeat(320)}/microsoft`)).toMatch(/^[0-9a-f]{32}$/)
     expect(folderOf('x'.repeat(341))).toBe(null)
   })
 

@@ -350,6 +350,11 @@ describe('From’s addresses (#275)', () => {
     // A service from before gives neither.
     expect(fromChoices([{ email: 'old@x.org' }], null)).toEqual([{ account: 'old@x.org', address: 'old@x.org', theirs: false }])
   })
+  it('of two accounts at one address are each its own, by what each is called (#840)', () => {
+    const imap = { email: 'ada@x.org', handle: 'ada@x.org/imap', provider: 'imap' as const }
+    expect(fromChoices([ada, imap], null).filter(c => c.address === 'ada@x.org').map(c => c.account)).toEqual(['ada@x.org', 'ada@x.org/imap'])
+    expect(fromChoices([ada, imap], 'ada@x.org/imap')).toEqual([{ account: 'ada@x.org/imap', address: 'ada@x.org', theirs: false }])
+  })
   it('a reply starts from the first the message was sent to, To before Cc, and never from someone else’s', () => {
     const choices = fromChoices([ada], 'ada@x.org')
     const sentTo = (to: string[], cc: string[] = []) => ({ header: { to: to.map(email => ({ email })), cc: cc.map(email => ({ email })) } }) as unknown as Message

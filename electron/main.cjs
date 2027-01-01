@@ -197,9 +197,11 @@ function tellSignIn() {
     void dialog.showMessageBox(mainWindow, svc.elsewhereNotice(elsewhere));
     return;
   }
-  const untold = signIn.refused.filter(a => !told.has(a.email));
+  // Two accounts may have one address, of two kinds (#840).
+  const named = a => `${a.provider}:${a.email}`;
+  const untold = signIn.refused.filter(a => !told.has(named(a)));
   // One signed in to again since is told again if that sign-in ends too.
-  told = new Set(signIn.refused.map(a => a.email));
+  told = new Set(signIn.refused.map(named));
   if (!untold.length) return;
   const win = mainWindow;
   void dialog.showMessageBox(win, svc.signInQuestion(untold)).then(({ response }) => {
@@ -922,7 +924,7 @@ ipcMain.on('mail:signing-out', event => {
 // page then has its localStorage cleared and written again ('mail:clear-page-storage').
 ipcMain.on('mail:signed-out', (event, account, copies, at) => {
   if (!fromPage(event)) return;
-  // The copies kept under its id, and under its address when no other account has that (the page tells): none kept
+  // The copies kept under its id, and under what it is called when no other account is called that (the page tells): none kept
   // under them again until a sign-in to it completes ('mail:signed-in'), or Mail starts again.
   for (const c of Array.isArray(copies) ? copies : []) if (typeof c === 'string') pageCopies.eraseAccount(c, at ?? null);
   // The account's id as the service has it: the note of sign-outs under way and the opened files name it so.

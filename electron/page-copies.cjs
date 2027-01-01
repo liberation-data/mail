@@ -8,9 +8,9 @@
  *
  * <account> is the first 32 hex digits of the SHA-256 of the account the page names, lowercased (a folder name of fixed
  * length that nothing the page says can make a path of), or `none` for one that names no account. The page names the
- * account's id where the copy says it (`imap:ada@…`, an Outbox message's event), else its address (a draft): an IMAP and
- * a Microsoft account may share an address, so signing out of one deletes its id's folder, and its address's only when
- * no other account has that (src/accounts.ts). <kind>: draft, removal or outbox.
+ * account's id where the copy says it (`imap:ada@…`, an Outbox message's event), else what it is called (a draft): its
+ * address, or `<address>/<kind>` where another account had that first (#840). Signing out of one deletes its id's folder,
+ * and its name's when no other account is called that (src/accounts.ts). <kind>: draft, removal or outbox.
  * Written whole or not at all: to a temp file, synced, renamed over the copy, and the folder synced; a crash at any step
  * leaves the old copy or the new one. A temp file left by a crash, and a folder left being erased, go at the next start.
  * An account erased (an id or an address) is refused any copy from then on, until the page says a sign-in to it
@@ -28,7 +28,7 @@ const FILE = /^(draft|removal|outbox)-([A-Za-z0-9_-]{1,128})\.json$/;
 const FOLDER = /^(?:[0-9a-f]{32}|none)$/;
 /** The most one copy may be: a draft is at most 10 MB (drafts.ts MOST_DRAFT_BYTES) as sent, its escapes with it. */
 const MOST_BYTES = 32 * 1024 * 1024;
-/** The most an account may be: an address (RFC 5321, 320), after its provider (`microsoft:`). */
+/** The most an account may be: an address (RFC 5321, 320), with its provider before it (`microsoft:`) or after (`/microsoft`). */
 const MOST_ACCOUNT = 340;
 
 /** The folder of an account's copies: of its id or address, any case; `none` for none. Null for anything else. */

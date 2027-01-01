@@ -17,7 +17,8 @@ import { Button, Checkbox, PopUpButton, TextField, useCommand, useDesk, useWindo
 import { AddressField } from './addressField'
 import type { AddressFieldHandle } from './addressField'
 import { notAddressWords, readField, sameAddress } from './addresses'
-import { canSendFrom, useAccounts } from './accounts'
+import { accountName, accountNamed, accountShown, addressOf, canSendFrom, useAccounts } from './accounts'
+import type { AccountJson } from './accounts'
 import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
 import { changeKey, changing, sameWords, whenOf, zoneSaid } from './invites'
@@ -239,12 +240,15 @@ export function NewInvitation() {
   const accounts = useAccounts()
   const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
   const [from, setFrom] = useState<string | null>(() => restored?.message.account ?? change?.account ?? null)
-  const fromNow = from ?? senders[0]?.email ?? null
+  const fromNow = from ?? (senders[0] ? accountName(senders[0]) : null)
+  // As in Compose: with its account signed out of, another is the person's to choose, though only one is left (#840).
+  const chooses = useRef(false)
+  if (fromNow && senders.length && !accountNamed(fromNow, accounts?.accounts)) chooses.current = true
   // Until the accounts are known, neither is whose addresses aren't guests: Send waits for them (#275).
   const waiting = SOURCE === 'service' && !accounts
   // Who isn't a guest (#262): the From account's own address and its aliases, as the service leaves out; with no account to go from
   // (the made-up mail), the addresses Mail calls "me".
-  const own = fromNow ? [fromNow, ...(accounts?.accounts.find(a => a.email === fromNow)?.aliases ?? [])] : [...ownAddresses()]
+  const own = fromNow ? [addressOf(fromNow), ...(accountNamed(fromNow, accounts?.accounts)?.aliases ?? [])] : [...ownAddresses()]
   // One date's guests left as they are go as they are, one the account's own address by now among them.
   const problemsOf = (f: InviteForm) => formProblems(f, day && change && samePeople(f.guests, change.guests) ? [] : own)
   const [shown, setShown] = useState<ReturnType<typeof formProblems>>({})
@@ -294,9 +298,9 @@ export function NewInvitation() {
   }, [guestsTold])
   useWindowNote(form.summary.trim() || undefined)
   const sendId = useRef(restored?.message.sendId ?? crypto.randomUUID())
-  const fromLabel = (email: string) => {
-    const name = senders.find(a => a.email === email)?.name
-    return name ? `${name} <${email}>` : email
+  const fromLabel = (a: AccountJson) => {
+    const address = accountShown(a, accounts?.accounts)
+    return a.name ? `${a.name} <${a.email}>${address.slice(a.email.length)}` : address
   }
   const what = useRef<HTMLInputElement>(null)
   const noteId = useId()
@@ -396,8 +400,8 @@ export function NewInvitation() {
       <div className="compose-fields invite-fields">
         {day && <p className="invite-one-date">{oneDateWords(day)}</p>}
         {change?.version.after && <p className="invite-one-date">{(fromFixed ? fromDateAgainWords : fromDateWords)(change.version.date!)}</p>}
-        {!change && !fromFixed && senders.length > 1 && fromNow && (
-          <PopUpButton label="From" value={fromNow} onChange={setFrom} options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
+        {!change && !fromFixed && (senders.length > 1 || chooses.current) && fromNow && (
+          <PopUpButton label="From" value={fromNow} onChange={setFrom} options={senders.map(a => ({ value: accountName(a), label: fromLabel(a) }))} />
         )}
         <TextField ref={what} label="What" value={form.summary} onChange={e => set('summary', e.target.value)} placeholder="Planning" error={shown.summary} />
         <div className="invite-times">

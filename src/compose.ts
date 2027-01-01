@@ -7,7 +7,7 @@ import { closeHistory } from 'prosemirror-history'
 import type { Node as PMNode, Slice } from 'prosemirror-model'
 import { Plugin, PluginKey } from 'prosemirror-state'
 import type { EditorState, Transaction } from 'prosemirror-state'
-import type { AccountJson } from './accounts'
+import { accountName, addressOf, type AccountJson } from './accounts'
 import { ME, person } from './data'
 import type { Message, Named, Thread } from './data'
 
@@ -77,8 +77,8 @@ export const appendOriginal = (state: EditorState, original: string): Transactio
 /**
  * A Compose window's route, "<mode>:<thread id>", read safely: anything unknown is a new message. The id is
  * everything after the first colon, since real mail's thread ids have colons of their own ("gmail:…"). A new
- * message's route may name the account (its address) to start from instead, "new:<address>": the account
- * whose mailbox was showing. A reply's or forward's may name that account too, "<mode>@<address>:<thread id>"
+ * message's route may name the account (as accounts.ts `accountName` has it) to start from instead, "new:<name>": the account
+ * whose mailbox was showing. A reply's or forward's may name that account too, "<mode>@<name>:<thread id>"
  * ([answerRoute]); one without it (any saved before) reads the whole conversation. A forward's, once its conversation is
  * here, names the message it forwards (`message`, [forwardRoute]), and says whether its text isn't in it yet (`without`, [withoutText]).
  * A reply's says both only while the text it quotes isn't in it (#140). One begun in Junk says so (`junk`): the id may be
@@ -173,7 +173,7 @@ export function fromAccount(o: {
 
 /** An address a message can go from: an account's own, an alias of its (#275), or someone else's it may send as. */
 export interface FromChoice {
-  /** The account that sends it, by its address. */
+  /** The account that sends it, as accounts.ts `accountName` has it. */
   readonly account: string
   readonly address: string
   /** Someone else's address: set apart in the menu, and never chosen for the person. */
@@ -181,7 +181,7 @@ export interface FromChoice {
 }
 
 /** An account as From needs it. A Microsoft account's aliases aren't offered yet, as Exchange may put its main address in their place (#317). */
-type SendsFrom = Pick<AccountJson, 'email' | 'provider' | 'aliases' | 'sendsAs'>
+type SendsFrom = Pick<AccountJson, 'email' | 'handle' | 'provider' | 'aliases' | 'sendsAs'>
 
 /**
  * What From offers: each account's address and then its aliases, and after them all someone else's addresses (#275).
@@ -191,9 +191,9 @@ type SendsFrom = Pick<AccountJson, 'email' | 'provider' | 'aliases' | 'sendsAs'>
  */
 export function fromChoices(senders: readonly SendsFrom[], only: string | null, known: readonly SendsFrom[] = senders): FromChoice[] {
   const own = new Set(known.flatMap(a => [a.email, ...(a.aliases ?? [])]))
-  const all = senders.filter(a => only === null || a.email === only).flatMap(a => {
+  const all = senders.filter(a => only === null || accountName(a) === only).flatMap(a => {
     const other = a.provider === 'microsoft' ? [] : [...(a.aliases ?? []), ...(a.sendsAs ?? [])]
-    return [a.email, ...other].map(address => ({ account: a.email, address, theirs: !own.has(address) }))
+    return [a.email, ...other].map(address => ({ account: accountName(a), address, theirs: !own.has(address) }))
   })
   return [...all.filter(c => !c.theirs), ...all.filter(c => c.theirs)]
 }
