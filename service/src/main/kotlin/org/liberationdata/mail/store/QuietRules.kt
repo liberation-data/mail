@@ -10,9 +10,10 @@ import java.text.Normalizer
  * Mail the person keeps in the Inbox though it is filed for Quiet (#428): that [from] an address, or from anyone at a
  * domain and those under it ("@example.org"), with every word of [subject] in its subject (blank: any). Made at [madeAt].
  * [gmail]: Gmail is changed too ([org.liberationdata.mail.sync.QuietAtGmail]); false for one made when rules were Mail's alone, until it is saved again.
+ * [suggestedBy]: the model that suggested it from the person's words, by the name it is shown under, or null: made by hand.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
-data class QuietRule(val id: String, val from: String, val subject: String = "", val madeAt: Long = 0, val gmail: Boolean = false) {
+data class QuietRule(val id: String, val from: String, val subject: String = "", val madeAt: Long = 0, val gmail: Boolean = false, val suggestedBy: String? = null) {
     private val sender = from.lowercase()
     private val words = wordsOf(subject)
 
@@ -71,6 +72,7 @@ class QuietRules(file: Path?) {
             // Anyone at a domain is read as an address there. A sender's as written ([Addresses.written]): one with a mark that doesn't show is kept too (#776).
             require(Addresses.written(if (r.from.startsWith("@")) "a${r.from}" else r.from)) { "“${r.from.take(80)}” isn’t an email address, or a domain such as @example.org." }
             require(r.subject.length <= LONGEST_SUBJECT) { "A rule’s subject words have $LONGEST_SUBJECT characters at most." }
+            require((r.suggestedBy?.length ?: 0) <= LONGEST_MODEL) { "A model’s name has $LONGEST_MODEL characters at most." }
             // Only marks would be no word, and so keep all of it.
             require(r.subject.isEmpty() || QuietRule.wordsOf(r.subject).isNotEmpty()) { "“${r.subject}” has no word to look for in a subject." }
         }
@@ -84,5 +86,6 @@ class QuietRules(file: Path?) {
         const val MOST = 500
         const val LONGEST_ID = 64
         const val LONGEST_SUBJECT = 200
+        const val LONGEST_MODEL = 200
     }
 }

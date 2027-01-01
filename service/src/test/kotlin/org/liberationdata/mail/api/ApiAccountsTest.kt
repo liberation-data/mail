@@ -165,7 +165,7 @@ class ApiAccountsTest {
         assertEquals(403, call("PUT", path, one, withSecret = false).first)
         for (bad in listOf("{}", "{\"rev\":0}", "{\"rev\":0,\"rules\":[{\"id\":\"a\"}]}", one.replace(tess, "tess"))) assertEquals(400, call("PUT", path, bad).first, bad)
         assertEquals(false, Ids.thread(ada, "tq") in inbox())
-        val kept = mapOf<String, Any?>("rev" to 1, "back" to 0, "rules" to listOf(mapOf("id" to "a", "from" to tess, "subject" to "", "madeAt" to 7, "gmail" to true, "keeps" to 1, "waiting" to 1)))
+        val kept = mapOf<String, Any?>("rev" to 1, "back" to 0, "rules" to listOf(mapOf("id" to "a", "from" to tess, "subject" to "", "madeAt" to 7, "gmail" to true, "suggestedBy" to null, "keeps" to 1, "waiting" to 1)))
         assertEquals(200 to kept, call("PUT", path, one))
         assertEquals(true, Ids.thread(ada, "tq") in inbox())
         assertEquals(409 to kept, call("PUT", path, "{\"rev\":0,\"rules\":[]}"))
@@ -188,7 +188,8 @@ class ApiAccountsTest {
         assertTrue("Your rules are saved" in said["error"].toString(), "$said")
         store.quietRules = { rules.get().rules }
         assertEquals(1, call("GET", path).second["rev"])
-        assertEquals(200, call("PUT", path, "{\"rev\":1,\"rules\":[{\"id\":\"a\",\"from\":\"tess@example.org\"}]}").first)
+        assertEquals(200, call("PUT", path, "{\"rev\":1,\"rules\":[{\"id\":\"a\",\"from\":\"tess@example.org\",\"suggestedBy\":\"Gemma 4 E4B\"}]}").first)
+        assertEquals("Gemma 4 E4B", ((call("GET", path).second["rules"] as List<*>).single() as Map<*, *>)["suggestedBy"])
         assertEquals(null, thread()["quiet"])
         assertEquals(false, "quietFrom" in thread())
     }

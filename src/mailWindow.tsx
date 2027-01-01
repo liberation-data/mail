@@ -32,8 +32,9 @@ import type { RowAction } from './swipe'
 import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
-import { askWords, changeOf, quietRulesNow, quietSender, ruleFor, useQuietRules } from './quietRules'
-import type { GmailChange } from './quietRules'
+import { askWords, changeOf, keeps as ruleKeeps, QuietRuleSheet, quietRulesNow, quietSender, ruleFor, useQuietRules } from './quietRules'
+import type { GmailChange, QuietRule, SuggestedRules } from './quietRules'
+import { TellMailSheet } from './ruleInWords'
 import { contactPhoto, useSavedPeople } from './savedPeople'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
@@ -768,31 +769,45 @@ export function MailWindow({
   const alwaysInbox = async (t: Thread) => {
     const who = quietSender(t)
     if (!who) return
-    const rule = ruleFor(who.email.toLowerCase())
-    const goes = (x: Thread) => placeOf(x) === 'quiet' && quietSender(x)?.email.toLowerCase() === rule.from
-    leaving(t, undefined, goes)
+    const failed = await keepRules(t, [ruleFor(who.email.toLowerCase())], `Mail from ${who.name || who.email} stays in your Inbox.`)
+    if (failed) toast.show({ message: failed, tone: 'bad' })
+  }
+  /** What the person says is wrong with a conversation being in Quiet, read by a model of that name; then the rules it made of that, to check. */
+  const [telling, setTelling] = useState<{ readonly thread: Thread; readonly model: string; readonly suggested?: SuggestedRules } | null>(null)
+  /** The rules there are with [rules], each once: one tried before may be kept already, only its answer lost. */
+  const withRules = (rules: readonly QuietRule[]) => [...quietRulesNow().filter(r => !rules.some(made => made.id === r.id)), ...rules]
+  /** Makes [rules], on [t], saying [done] with Undo; or why not, in words. */
+  const keepRules = async (t: Thread, rules: readonly QuietRule[], done: string): Promise<string | null> => {
+    const goes = (x: Thread) => {
+      const email = quietSender(x)?.email
+      return placeOf(x) === 'quiet' && email !== undefined && rules.some(r => ruleKeeps(r, email, x.subject))
+    }
+    if (goes(t)) leaving(t, undefined, goes)
     // Shown at once, as a move is: gone only once the service sends them, the selection wouldn't go on to the next.
     const filed = new Map(SOURCE === 'service' ? allThreads().filter(goes).map(x => [x.id, x.quiet]) : [])
     sortQuiet(x => (filed.has(x.id) ? undefined : x.quiet))
-    const failed = await saveQuietRules([...quietRulesNow(), rule])
+    const failed = await saveQuietRules(withRules(rules))
     if (failed) {
       sortQuiet(x => (x.mailbox === 'inbox' ? (filed.get(x.id) ?? x.quiet) : x.quiet))
       // The rule may be kept all the same, its answer lost: then they are where the service has them.
       if (filed.size) void refreshThreads([...filed.keys()]).catch(() => {})
-      return toast.show({ message: failed, tone: 'bad' })
+      return failed
     }
+    // The service goes by the newest message's subject, which may not be the one shown: then some stay in Quiet.
+    if (filed.size && rules.some(r => r.subject)) void refreshThreads([...filed.keys()]).catch(() => {})
     // Refused (another window changed the rules), it can be pressed again: by then those there are have been read.
     const takeBack = async () => {
-      const no = await saveQuietRules(quietRulesNow().filter(r => r.id !== rule.id))
+      const no = await saveQuietRules(quietRulesNow().filter(r => !rules.some(made => made.id === r.id)))
       if (no) toast.show({ message: no, tone: 'bad', action: { label: 'Undo', onSelect: () => void takeBack() } })
     }
     toast.show({
       // In place of the last step's toast, and gone with Edit › Undo, which takes this back in its turn (as deleteDraft's).
       id: 'undo',
-      message: `Mail from ${who.name || who.email} stays in your Inbox.`,
+      message: done,
       action: { label: 'Undo', onSelect: pushStep('Always keep in Inbox', () => void takeBack()) },
       duration: 7000,
     })
+    return null
   }
 
   // Given to every row, so the same functions from draw to draw (list.tsx), each acting on the window as it is then.
@@ -1477,6 +1492,7 @@ export function MailWindow({
         onMoveBack={moveMessageBack}
         onQuietToInbox={t => toInbox(t)}
         onAlwaysInbox={inReader && canAlways(inReader) ? t => void askAlways(t) : undefined}
+        onTellMail={inReader && canAlways(inReader) ? (t, model) => setTelling({ thread: t, model }) : undefined}
         actions={cardActions}
         back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
         // The list is loading its first page: the reader stays blank until it has a row to show (issue #37),
@@ -1510,6 +1526,18 @@ export function MailWindow({
         if (always && canAlways(always.thread)) void alwaysInbox(always.thread)
       }}
     />
+    {telling && !telling.suggested && (
+      <TellMailSheet thread={telling.thread} model={telling.model} onSuggest={suggested => setTelling({ ...telling, suggested })} onDone={() => setTelling(null)} />
+    )}
+    {telling?.suggested && (
+      <QuietRuleSheet
+        rules={telling.suggested.rules}
+        suggested={telling.suggested}
+        onAsk={rules => changeOf(withRules(rules))}
+        onSave={rules => keepRules(telling.thread, rules, 'Mail that matches your rule stays in your Inbox.')}
+        onDone={() => setTelling(null)}
+      />
+    )}
     </>
   )
 }

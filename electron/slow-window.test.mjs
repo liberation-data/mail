@@ -43,12 +43,13 @@ describe('slowWindow (#665)', () => {
 
   it('leaves out what takes as long as it takes', () => {
     const { lines, slow } = start()
-    for (const path of ['/api/events', '/api/send', '/api/outgoing', '/api/sync', '/api/keyring/unlock', '/api/keyring/remove', '/api/outgoing/f/thumb', '/api/outgoing/f/pages/2', '/api/attachments/a/thumb', '/api/threads/t/summary', '/api/accounts/imap']) slow.answered('POST', path, 9000)
+    for (const path of ['/api/events', '/api/send', '/api/outgoing', '/api/sync', '/api/keyring/unlock', '/api/keyring/remove', '/api/outgoing/f/thumb', '/api/outgoing/f/pages/2', '/api/attachments/a/thumb', '/api/threads/t/summary', '/api/accounts/imap', '/api/quiet-rules/suggest']) slow.answered('POST', path, 9000)
     expect(lines).toEqual([])
     slow.answered('GET', '/api/sync/status', 900)
     slow.answered('GET', '/api/accounts', 900)
     slow.answered('GET', '/api/outgoing/limit', 900)
-    expect(lines).toHaveLength(3)
+    slow.answered('POST', '/api/quiet-rules/change', 900)
+    expect(lines).toHaveLength(4)
   })
 
   it('says a request that failed had no answer, and nothing of one the computer slept through', () => {

@@ -123,11 +123,12 @@ Paste into the verification form's "What does your app do?":
 > contacts (names, organisations, email addresses and photos, read only) to suggest people as they address a message
 > and to show who wrote to them. If the user turns it on (Settings › On-device AI, off by default), a language model
 > on their own computer summarises long conversations: those from the last 90 days ahead of time, while Fornax4j is
-> running, and older ones when the user opens them; nothing is sent to a cloud model. Mail permanently deletes only
-> the user's drafts: when they send, delete or empty them in Mail, or when a draft can't stay in that Gmail account
-> because they chose another account to send it from or added files larger than Gmail takes (the draft is then still
-> in Mail). (One begun in Gmail too, once the user has changed it or sent it in Mail.) Other mail goes to the Trash at
-> most. It never changes Gmail settings.
+> running, and older ones when the user opens them. Where that model is on the computer, the user can also say in
+> their own words what is wrong with a sender's mail being kept out of the Inbox, and it suggests a rule for them to
+> check. Nothing is sent to a cloud model. Mail permanently deletes only the user's drafts: when they send, delete or
+> empty them in Mail, or when a draft can't stay in that Gmail account because they chose another account to send it
+> from or added files larger than Gmail takes (the draft is then still in Mail). (One begun in Gmail too, once the
+> user has changed it or sent it in Mail.) Other mail goes to the Trash at most. It never changes Gmail settings.
 >
 > Source code: https://github.com/liberation-data/mail (Apache 2.0).
 
@@ -194,7 +195,9 @@ The full reasoning for `gmail.modify` (the box takes the console text at the end
 >   Social, Updates and Forums categories), as Move to Inbox from the Archive or the Trash does too; its Undo puts it
 >   back the same way. **Always keep in Inbox…** makes a rule
 >   that does the same for all of a sender's mail in Quiet, and for what comes later; the user is asked first, with how
->   many conversations that moves. Removing the rule puts back what it moved.
+>   many conversations that moves. Removing the rule puts back what it moved. **Tell Mail what’s wrong…** has a
+>   language model on the user's computer suggest such a rule from the user's own words (section 4); it is made, and
+>   changes Gmail, only once the user has seen it, with the number of conversations, and said yes.
 > - **Move to a new conversation** (splitting a conversation): Gmail's own thread is never changed. Afterwards the actions
 >   above act message by message on the part the user split off, with `users.messages.modify`, `users.messages.trash`
 >   and `users.messages.untrash`, so only the messages the user sees change.
@@ -279,7 +282,8 @@ Paste where the verification form asks how the app stores, transmits and protect
 > Liberation Mail has no server. Google user data (Gmail and, if the user turns it on, Google contacts) travels only from
 > Google's APIs (`gmail.googleapis.com`, `people.googleapis.com`, over HTTPS) to the user's own computer. It is never sent
 > to the developer, who runs no server that stores, receives or relays it. If the user turns on summaries, a
-> conversation's text also goes to the model runtime on the same computer (AI on the user's computer, below), and
+> conversation's text also goes to the model runtime on the same computer, as do a sender's name, address and recent
+> subjects when the user asks for a rule in their own words (AI on the user's computer, below), and
 > leaves the computer no more than before. Third parties are sent only what finding senders' pictures takes: what the
 > first feature below sends, which is off until the user turns it on, and the sender domains looked up for verified
 > logos (under Other network requests).
@@ -302,7 +306,7 @@ Paste where the verification form asks how the app stores, transmits and protect
 >   never logged.
 > - **Signing out** deletes the account's mail, files, contacts, summaries and search index from the computer and
 >   revokes the refresh token at Google (`oauth2.googleapis.com/revoke`).
-> - **AI on the user's computer**: one feature uses a language model, **Summarise long conversations** (Settings ›
+> - **AI on the user's computer**: two features use a language model. The first is **Summarise long conversations** (Settings ›
 >   On-device AI; off until the user turns it on, with the description "Recent conversations are summarised
 >   ahead of time, and older ones when you open them. Turning it off deletes the summaries.", on a page that says
 >   "Mail’s AI runs on this computer, and your mail isn’t sent anywhere to be read."). The model (by default `gemma4-e4b-q4`) runs in Fornax4j, an open-source model runtime on
@@ -314,6 +318,11 @@ Paste where the verification form asks how the app stores, transmits and protect
 >   it, and deleted when the feature is turned off or the account is signed out. Nothing is sent to a cloud model: Mail
 >   has no cloud model and no setting for one. Mail uses the model as it is, to answer the user; it trains nothing.
 >   Downloading the model (from Settings › On-device AI) is done by Fornax4j and sends nothing of the user's mail.
+>   The second is **Tell Mail what’s wrong…**, a button on a conversation in Quiet, shown only while Fornax4j runs with
+>   that model on the computer. Nothing is sent to the model until the user presses it, types what is wrong and presses
+>   Suggest a rule. Then the same model, in the same way, is sent what they typed, the sender's name and address, and
+>   at most 12 subjects: of that sender's recent messages, and of this conversation; no message's text. It answers with a rule, which Mail
+>   shows with how many conversations it would move, and which is made only if the user says yes. What was typed isn't kept.
 > - **Other network requests**, none of which carry the content of the user's Google mail or anyone's address from it
 >   (but for whatever its sender put in the web address of a picture or link the user loads or clicks):
 >   - Mail servers of non-Google accounts the user adds themselves (Outlook through Microsoft's API, Zoho Mail, iCloud
@@ -378,11 +387,11 @@ From the [Google API Services User Data Policy](https://developers.google.com/te
 
 | Rule | Mail |
 |---|---|
-| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail, sending invitations, and (if the user turns it on) summarising long conversations, those from the last 90 days ahead of time and older ones when opened; nothing else. |
+| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail, sending invitations, (if the user turns it on) summarising long conversations, those from the last 90 days ahead of time and older ones when opened, and suggesting a rule from what the user types when they ask for one; nothing else. |
 | Transfer it only to provide those features, with the user's consent, for security, to comply with law, or in a merger with prior consent | Only for senders' pictures. By default, sender domains are looked up in DNS for verified logos (Look up sender pictures turns it off). Only with the user's opt-in: once they turn on Ask Gravatar and DuckDuckGo for pictures (off by default), Gravatar gets the SHA-256 hash of a sender's address and DuckDuckGo a sender's domain, to show that sender's picture. No other transfer, and none to us: there is no server. |
 | No humans read it, but with the user's explicit consent for specific messages, for security, to comply with law, or aggregated and anonymised for internal operations | No one at Liberation Data can see it: none of it is ever sent to us. |
 | No ads, no sale, no data brokers, no credit or lending decisions | None. |
-| No use to create, train or improve AI or ML models (beyond that user's personalised model for the feature) | None. Summaries use a model as it is, on the user's computer, to answer the user; it trains nothing, and nor will the planned AI. |
+| No use to create, train or improve AI or ML models (beyond that user's personalised model for the feature) | None. Summaries and suggested rules use a model as it is, on the user's computer, to answer the user; it trains nothing, and nor will the planned AI. |
 
 The privacy policy carries Google's Limited Use statement.
 
@@ -414,6 +423,9 @@ liberation-data.github.io#66), and the words a summary is kept with (#736, liber
   you open them. The summary stays on the computer, kept with the words of the mail it rests on, goes to no cloud
   model, trains no model, and is deleted when the setting is turned off. Mail's other AI features come later, off until
   turned on.
+- **AI, rules in your own words** (#428; to be added before the release that has it): if you press Tell Mail what’s wrong…
+  on a conversation in Quiet and say what, your words, the sender's name and address and up to 12 subjects, of
+  their recent messages and of this conversation, go to the same model on the same computer. It suggests a rule, made only if you say yes. Your words aren't kept.
 - **Changes made without you acting each time**: your draft saved to the account's own Drafts, a reply from one of your
   accounts read in the others, and Always keep in Inbox: a rule you make moves that sender's mail in Gmail's
   Promotions, Social, Updates and Forums tabs into its Primary tab, what is there now and what arrives; when no rule

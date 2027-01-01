@@ -76,12 +76,12 @@ function assetPath(root, pathname, exists = fs.existsSync) {
 /**
  * The changes Mail's page may ask of the service, each sent on with the app's secret: sending a message, adding an
  * IMAP account (its address and app password, typed in the page, or one of GNOME's by its id), naming or signing out of an account (its drafts copied
- * to its own Drafts first, #66, and the copies missing from its Sent made, #571), saving or deleting a draft, keeping a file to attach, whether this computer's contacts are read, the smart mailboxes (#7), the rules over Quiet, and what a change of them would do in Gmail (#428), having a conversation's summary written (#12), or all of them again (#739), moving a message to a new conversation and back (#656), Get new mail (the sync run now), and Start Fornax4j or Check again in Settings › On-device AI (either may start Fornax4j), installing Fornax4j or cancelling that (#31), and restarting it to use the one installed, once the person has said yes (#752). Any other write is refused here. (A Google sign-in starts in
+ * to its own Drafts first, #66, and the copies missing from its Sent made, #571), saving or deleting a draft, keeping a file to attach, whether this computer's contacts are read, the smart mailboxes (#7), the rules over Quiet, what a change of them would do in Gmail, and those a local model reads in the person's words (#428), having a conversation's summary written (#12), or all of them again (#739), moving a message to a new conversation and back (#656), Get new mail (the sync run now), and Start Fornax4j or Check again in Settings › On-device AI (either may start Fornax4j), installing Fornax4j or cancelling that (#31), and restarting it to use the one installed, once the person has said yes (#752). Any other write is refused here. (A Google sign-in starts in
  * the app itself, main.cjs, which opens Google's page in the browser.)
  */
 function pageWrite(method, pathname) {
   if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/conversations/split' || pathname === '/api/conversations/rejoin' || pathname === '/api/accounts/imap' || pathname === '/api/accounts/gnome' || pathname === '/api/sync' || pathname === '/api/models/check' || pathname === '/api/models/install' || pathname === '/api/models/restart' || pathname === '/api/keyring/unlock' || pathname === '/api/keyring/remove' || pathname === '/api/outgoing' || /^\/api\/accounts\/[^/]+\/(drafts|copies)$/.test(pathname) || /^\/api\/threads\/[^/]+\/summary$/.test(pathname))) return true;
-  if (method === 'POST' && (pathname === '/api/summaries/again' || pathname === '/api/quiet-rules/change')) return true;
+  if (method === 'POST' && (pathname === '/api/summaries/again' || pathname === '/api/quiet-rules/change' || pathname === '/api/quiet-rules/suggest')) return true;
   if ((method === 'POST' || method === 'DELETE') && /^\/api\/models\/download\/[a-z]+$/.test(pathname)) return true;
   if (method === 'PUT' && (pathname === '/api/preferences' || pathname === '/api/smart-mailboxes' || pathname === '/api/quiet-rules' || pathname === '/api/contacts/computer')) return true;
   if (method === 'DELETE' && pathname === '/api/models/install') return true;
@@ -102,6 +102,8 @@ function patience(method, pathname, body) {
   if (pathname === '/api/keyring/remove') return long;
   // A tile's picture may wait for the files of those before it to be downloaded (#658).
   if (/^\/api\/attachments\/[^/]+\/thumb$/.test(pathname)) return long;
+  // A model that isn't loaded yet is loaded before it reads the person's words, which can take minutes (#428).
+  if (pathname === '/api/quiet-rules/suggest') return long;
   if (pathname !== '/api/send') return 60000;
   try {
     return JSON.parse(new TextDecoder().decode(body)).attachments?.length > 0 ? long : 60000;
