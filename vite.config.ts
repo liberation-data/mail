@@ -1,6 +1,6 @@
 /// <reference types="vitest/config" />
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
@@ -9,12 +9,15 @@ import { colorSchemeScript } from '@liberation-data/desk'
 import protocol from './electron/app-protocol.cjs'
 
 /** The commit this is built from and its day, for a Mail run from source to say (src/version.ts); null without git. */
-function commit(): { hash: string; date: string } | null {
+export function commit(dir = new URL('.', import.meta.url)): { hash: string; date: string } | null {
+  // The source as a zip, perhaps unpacked inside another repository, whose commit git would give.
+  if (!existsSync(new URL('.git', dir))) return null
   try {
-    const [hash, date] = execFileSync('git', ['log', '-1', '--format=%h %cs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(' ')
+    // No signature, which git's log.showSignature prints before the commit.
+    const [hash, date] = execFileSync('git', ['log', '-1', '--no-show-signature', '--format=%h %cs'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(' ')
     return hash && date ? { hash, date } : null
   } catch {
-    return null // no git, or not a checkout (the source as a zip)
+    return null // no git, or no commit it can read
   }
 }
 
