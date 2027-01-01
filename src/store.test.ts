@@ -719,7 +719,7 @@ describe('saving changes to Gmail', () => {
     const asked: string[] = []
     store.setChangeSink(async (ids, _, step) => {
       if (step?.undo) asked.push(...ids)
-      return step?.undo ? ids.filter(id => id === 't-falls').map(id => ({ id, error: 'That conversation is gone.' })) : []
+      return step?.undo ? ids.filter(id => id === 't-falls').map(id => ({ id, error: 'That conversation is gone.', gone: true })) : []
     })
     store.moveTo(['t-falls', 't-ride'], 'archive')
     await settle()
@@ -783,7 +783,7 @@ describe('saving changes to Gmail', () => {
     let asked = 0
     store.setChangeSink(async (ids, _, step) => {
       if (step?.undo) asked++
-      return step?.undo ? ids.map(id => ({ id, error: 'That conversation is gone.' })) : []
+      return step?.undo ? ids.map(id => ({ id, error: 'That conversation is gone.', gone: true })) : []
     })
     store.moveTo(['t-falls', 't-ride'], 'trash')
     await settle()
@@ -792,6 +792,70 @@ describe('saving changes to Gmail', () => {
     await settle()
     expect(asked).toBe(2)
     expect(said).toEqual(['Can’t undo this for 2 conversations moved or deleted since.'])
+    off()
+  })
+
+  // Not junk on a conversation's junk puts it in the conversation again, its own row gone (#856): then Undo.
+  it('Undo not made for a conversation no longer listed gives the service’s reason, once, unless it is gone (#859)', async () => {
+    const offline = { error: 'Mail couldn’t reach Gmail. Try again in a moment.' }
+    const restarted = { error: 'Can’t undo this now: Mail restarted since.', forgotten: true }
+    const gone = { error: 'That conversation is gone.', gone: true }
+    const left = { error: 'A message was moved since, so Undo left it where it is.', left: true }
+    for (const [falls, ride, words] of [
+      [offline, null, 'Can’t undo this for a conversation no longer listed: Mail couldn’t reach Gmail. Try again in a moment.'],
+      [offline, offline, 'Can’t undo this for 2 conversations no longer listed: Mail couldn’t reach Gmail. Try again in a moment.'],
+      [gone, offline, 'Can’t undo this for a conversation moved or deleted since. Can’t undo this for a conversation no longer listed: Mail couldn’t reach Gmail. Try again in a moment.'],
+      [restarted, restarted, restarted.error],
+      [left, null, left.error],
+      // The one left was taken back otherwise: not counted with the one that wasn't.
+      [left, offline, `Can’t undo this for a conversation no longer listed: ${offline.error} ${left.error}`],
+    ] as const) {
+      store.replaceThreads(THREADS)
+      const said: string[] = []
+      const off = store.onChangeFailed(m => said.push(m))
+      store.setChangeSink(async (ids, _, step) => (step?.undo ? ids.flatMap(id => { const f = id === 't-falls' ? falls : ride; return f ? [{ id, ...f }] : [] }) : []))
+      store.moveTo(['t-falls', 't-ride'], 'archive')
+      await settle()
+      store.mergeThreads([], ['t-falls', 't-ride'])
+      store.undo()
+      await settle()
+      expect(said).toEqual([words])
+      off()
+    }
+  })
+
+  it('Undo not made for the same reason for a conversation listed and one that isn’t says it once (#859)', async () => {
+    for (const why of [
+      { error: 'Can’t undo this now: Mail restarted since.', forgotten: true },
+      { error: 'A message was moved since, so Undo left it where it is.', left: true },
+    ]) {
+      store.replaceThreads(THREADS)
+      const said: string[] = []
+      const off = store.onChangeFailed(m => said.push(m))
+      store.setChangeSink(async (ids, _, step) => (step?.undo ? ids.map(id => ({ id, ...why })) : []))
+      store.moveTo(['t-falls', 't-ride'], 'archive')
+      await settle()
+      store.mergeThreads([], ['t-falls'])
+      store.undo()
+      await settle()
+      expect(said).toEqual([why.error])
+      off()
+    }
+  })
+
+  // On an IMAP or Outlook account the step moves the messages still there, and says it failed for the one that isn't.
+  it('Undo of a step made in part, as a message was gone, says so when the service has forgotten it (#859)', async () => {
+    const said: string[] = []
+    const off = store.onChangeFailed(m => said.push(m))
+    const restarted = 'Can’t undo this now: Mail restarted since.'
+    sink(s => s.ids.map(id => (s.undo ? { id, error: restarted, forgotten: true } : { id, error: 'That message isn’t there.', gone: true })))
+    store.moveTo(['t-falls'], 'archive')
+    await settle()
+    store.mergeThreads([{ ...get('t-falls'), mailbox: 'archive' }])
+    store.undo()
+    await settle()
+    expect(said.slice(1)).toEqual([restarted])
+    expect(get('t-falls').mailbox).toBe('archive')
     off()
   })
 
@@ -808,7 +872,7 @@ describe('saving changes to Gmail', () => {
       await settle()
       if (signedOut) store.dropThreadsBefore(store.asking())
       else store.mergeThreads([], ['t-ride'])
-      answer([{ id: 't-ride', error: 'That message isn’t there.' }])
+      answer([{ id: 't-ride', error: 'That message isn’t there.', gone: true }])
       await settle()
       expect(said).toEqual(signedOut ? [] : ['Can’t undo this for a conversation moved or deleted since.'])
       off()

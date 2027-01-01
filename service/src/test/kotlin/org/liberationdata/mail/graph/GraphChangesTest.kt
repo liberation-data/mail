@@ -338,6 +338,7 @@ class GraphChangesTest {
         ms.quietly { ms.delete("m2") }
         val e = assertFailsWith<ChangeFailedException> { apply(ThreadChange(mailbox = "archive")) }
         assertTrue("isn't where Mail last saw it in Outlook" in e.message.orEmpty())
+        assertTrue(e.gone)
         assertTrue(syncs > 0)
         assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
         val quiet = assertFailsWith<ChangeFailedException> { apply(ThreadChange(quiet = "newsletter")) }

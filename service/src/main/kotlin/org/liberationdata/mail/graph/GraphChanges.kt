@@ -87,7 +87,7 @@ class GraphChanges(
     override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
         if (change.isEmpty) return
         if (change.quiet != null && change.quiet != "none") throw ChangeFailedException(NO_QUIET)
-        if (store.thread(threadId) == null) throw ChangeFailedException("That conversation is gone.")
+        if (store.thread(threadId) == null) throw ChangeFailedException("That conversation is gone.", gone = true)
         changing { make(threadId, change, deadline, did) }
     }
 
@@ -130,7 +130,7 @@ class GraphChanges(
 
     private fun make(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
         val messages = store.messagesOf(listOf(threadId)).sortedWith(compareBy({ it.at ?: 0 }, { it.id }))
-        if (messages.isEmpty()) throw ChangeFailedException("That conversation is gone.")
+        if (messages.isEmpty()) throw ChangeFailedException("That conversation is gone.", gone = true)
         val at = messages.map(::At)
         val folders = store.folders(account).mapNotNull { f -> FolderRole.of(f.role)?.let { it to f.name } }.toMap()
         // Where each message goes, worked out first: a folder the account lacks is said before anything is changed.
@@ -179,7 +179,7 @@ class GraphChanges(
 
     private fun notWhereItWas(): Nothing {
         syncSoon()
-        throw ChangeFailedException("That message isn't where Mail last saw it in $SERVICE: it was moved or deleted there. Mail is checking $SERVICE again.")
+        throw ChangeFailedException("That message isn't where Mail last saw it in $SERVICE: it was moved or deleted there. Mail is checking $SERVICE again.", gone = true)
     }
 
     /** [undo]: read and flagged, then its move, if it is still where that took it, as Graph has it now. */

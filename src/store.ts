@@ -97,13 +97,14 @@ export interface Change {
   readonly mailbox?: 'inbox' | 'archive' | 'trash' | 'spam'
   readonly quiet?: 'none' | 'newsletter' | 'notification'
 }
-/** A thread whose change couldn't be saved, and why. `forgotten`: an Undo whose step the service no longer knows, as it restarted since. `left`: an Undo made but for a message moved since. */
+/** A thread whose change couldn't be saved, and why. `forgotten`: an Undo whose step the service no longer knows, as it restarted since. `left`: an Undo made but for a message moved since. `gone`: the conversation or message was moved or deleted since. */
 export interface Failed {
   readonly id: string
   readonly error: string
   readonly waits?: boolean
   readonly forgotten?: boolean
   readonly left?: boolean
+  readonly gone?: boolean
 }
 /** The step a change is of, by its id; [undo]: it is taken back, in what it changed and no more, and the change only says what this shows. */
 export interface StepOf {
@@ -204,7 +205,8 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
   }
   // Undos not made for conversations gone from the window, over every group: said once, as the last is answered.
   let unanswered = groups.size
-  let notUndone = 0
+  const notUndone: Failed[] = []
+  const told = new Set<string>()
   for (const { change, from, to } of groups.values()) {
     const ids = from.map(t => t.id)
     // Undo pressed once its step was said to have failed, not while that was still being asked.
@@ -245,17 +247,24 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
           const shown = failed.filter(f => here.has(f.id) && !f.left)
           // Not "back as it was": the rest was taken back (#353). Once, however many conversations.
           const left = failed.find(f => here.has(f.id) && f.left)
-          if (left) tellFailed(left.error)
+          if (left) {
+            told.add(left.error)
+            tellFailed(left.error)
+          }
           // An Undo not made is said all the same, unless the mail was loaded afresh since (that sign-out).
-          if (step?.undo && loaded === afresh) notUndone += failed.filter(f => !here.has(f.id)).length
+          if (step?.undo && loaded === afresh) notUndone.push(...failed.filter(f => !here.has(f.id)))
           const n = shown.length
           // Named only when every failed thread's account has the same one (a selection can span Gmail and Zoho Mail).
           const places = new Set(shown.map(f => changePlace(from.find(t => t.id === f.id)?.account)))
           const where = places.size === 1 ? [...places][0] : null
           const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed${where ? ` ${where}` : ''}, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${shown[0]?.error}`
-          if (n > 0) for (const l of failureListeners) l(shown.every(f => f.forgotten) ? shown[0]!.error : said)
+          if (n > 0) {
+            const words = shown.every(f => f.forgotten) ? shown[0]!.error : said
+            told.add(words)
+            tellFailed(words)
+          }
         }
-        if (--unanswered === 0) tellGone(notUndone)
+        if (--unanswered === 0) tellNotUndone(notUndone, told)
         const settled = ids.filter(id => inFlight.get(id) === done)
         for (const id of settled) {
           inFlight.delete(id)
@@ -428,9 +437,23 @@ const tellFailed = (message: string) => {
   for (const l of failureListeners) l(message)
 }
 
-/** Tells that an Undo couldn't be made for [n] conversations, gone from the window since its step: nothing for none. */
-const tellGone = (n: number) => {
-  if (n > 0) tellFailed(`Can’t undo this for ${n === 1 ? 'a conversation' : `${n} conversations`} moved or deleted since.`)
+/**
+ * Tells that an Undo couldn't be made for conversations gone from the window since its step ([failed]; nothing for none),
+ * in one message: those the service says were moved or deleted since as that, and the rest with its reason (#859). One
+ * that is about the step, not the conversation (Mail restarted since; a message left where it was moved), is said as it is,
+ * unless [told] already of one still listed.
+ */
+const tellNotUndone = (failed: readonly Failed[], told: ReadonlySet<string>) => {
+  const some = (n: number) => (n === 1 ? 'a conversation' : `${n} conversations`)
+  const gone = failed.filter(f => f.gone).length
+  const why = failed.filter(f => !f.gone && !f.forgotten && !f.left)
+  const ofStep = new Set(failed.filter(f => f.forgotten || f.left).map(f => f.error))
+  const said = [
+    ...(gone > 0 ? [`Can’t undo this for ${some(gone)} moved or deleted since.`] : []),
+    ...(why.length > 0 ? [`Can’t undo this for ${some(why.length)} no longer listed: ${why[0]!.error}`] : []),
+    ...[...ofStep].filter(words => !told.has(words)),
+  ]
+  if (said.length > 0) tellFailed(said.join(' '))
 }
 
 /**

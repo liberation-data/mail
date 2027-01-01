@@ -87,7 +87,7 @@ class ImapChanges(
     override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
         if (change.isEmpty) return
         if (change.quiet != null && change.quiet != "none") throw ChangeFailedException(NO_QUIET.format(service))
-        if (store.thread(threadId) == null) throw ChangeFailedException("That conversation is gone.")
+        if (store.thread(threadId) == null) throw ChangeFailedException("That conversation is gone.", gone = true)
         changing(deadline) { make(threadId, change, deadline, did) }
     }
 
@@ -134,7 +134,7 @@ class ImapChanges(
     private fun make(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
         val messages = store.messagesOf(listOf(threadId)).sortedWith(compareBy({ it.at ?: 0 }, { it.id }))
         val at = messages.mapNotNull { m -> ImapFolders.parse(m.providerId)?.let { (r, v, u) -> At(m, r, v, u) } }
-        if (at.isEmpty()) throw ChangeFailedException("That conversation is gone.")
+        if (at.isEmpty()) throw ChangeFailedException("That conversation is gone.", gone = true)
         val folders = store.folders(account).mapNotNull { f -> FolderRole.of(f.role)?.let { it to f.name } }.toMap()
         // Where each message goes, worked out first: a folder the server lacks is said before anything is changed.
         val drafts = if (change.mailbox == "archive") draftsIn(at.filter { it.role == FolderRole.TRASH }, folders) else emptySet()
@@ -169,7 +169,7 @@ class ImapChanges(
 
     private fun notWhereItWas(): Nothing {
         syncSoon()
-        throw ChangeFailedException("That message isn't where Mail last saw it in $service: it was moved or deleted there. Mail is checking $service again.")
+        throw ChangeFailedException("That message isn't where Mail last saw it in $service: it was moved or deleted there. Mail is checking $service again.", gone = true)
     }
 
     /** [undo], under the lock: read and flagged where the message is now, then its move, if it is still where that took it. */

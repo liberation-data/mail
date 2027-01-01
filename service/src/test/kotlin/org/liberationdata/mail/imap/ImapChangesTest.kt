@@ -655,6 +655,7 @@ class ImapChangesTest {
         folder("INBOX").expunge()
         val e = assertFailsWith<ChangeFailedException> { changes().apply(t.id, ThreadChange(flagged = true)) }
         assertContains(e.message!!, "isn't where Mail last saw it in Zoho Mail")
+        assertTrue(e.gone)
         assertEquals(1, syncAsked)
     }
 
