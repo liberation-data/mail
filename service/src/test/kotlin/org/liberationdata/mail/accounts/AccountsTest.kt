@@ -401,6 +401,29 @@ class AccountsTest {
         assertTrue(logged.none { "bo@" in it }, "$logged")
     }
 
+    /** A Mac's Keychain asks the person before it lets a newer Mail read or delete an entry; their no looks like no entry (#839). */
+    @Test
+    fun `one whose sign-in the keyring still gives after its delete said nothing isn't listed, and is at the next start once it goes`() {
+        val cy = "microsoft:cy@example.com"
+        store.saveAccount(AccountNode(cy, Ids.providerOf(cy), Ids.emailOf(cy)))
+        AccountList(dir.resolve("accounts.json")).save(emptyList())
+        val kept = HashMap(mapOf(cy to json.writeValueAsString(token("cy@example.com"))))
+        var refuses = true
+        val entries = object : Entries {
+            override fun get(name: String) = kept[name]
+            override fun set(name: String, value: String) { kept[name] = value }
+            override fun delete(name: String) = !refuses && kept.remove(name) != null
+        }
+        fun start() = Accounts(
+            store, keyringOf(KeyringSecrets("Mail (test)", null, other = { entries }) { null }), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        ).also { it.migrate(dir.resolve("no-token.json")); it.startAll() }
+        start().let { assertEquals(emptyList(), it.runs().map { r -> r.id }, "started by itself"); assertEquals(emptyList(), it.ids()) }
+        refuses = false
+        assertEquals(listOf("signed-out"), start().all().map { it.state })
+        assertTrue(kept.isEmpty())
+    }
+
     @Test
     fun `a list that can't be written keeps Mail from starting no more than one that can't be read, and it is listed at the next start`() {
         store.saveAccount(AccountNode("imap:bo@example.net", "imap", "bo@example.net"))

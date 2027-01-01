@@ -912,7 +912,8 @@ class Accounts(
         val listed = list.all()
         fun kept(e: AccountEntry) = signIns.peek(e.secretName) != null
         val again = unlistedOf(listed).filter { !keyring.isFile || (kept(it) && listed.any(::kept)) }
-        val (gone, kept) = again.partition { e -> runCatching { signIns.delete(e.secretName, ask = false) }.isSuccess }
+        // Looked for after, as a Keychain or KWallet that refuses says the same as one without it ([Entries.delete]).
+        val (gone, kept) = again.partition { e -> runCatching { signIns.delete(e.secretName, ask = false); !kept(e) }.getOrDefault(false) }
         if (gone.isNotEmpty()) {
             list.update { it + gone }
             log("Listed ${gone.size} account(s) again, signed out: their mail is here")
