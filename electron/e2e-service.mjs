@@ -4,6 +4,7 @@
 // the app finds it as it finds a service started in a terminal (service.cjs findRunning), and leaves it running.
 //
 // MAIL_TEST_LETTERS=<n>: so many more messages in the Inbox, each an HTML letter of some 12 KB, for e2e-memory.mjs.
+// MAIL_TEST_SECOND_ACCOUNT=<address>: a second account, which can be signed out of, for e2e-page-storage.mjs.
 //
 //   GET  /test          what it was asked: { sends, drafts }
 //   POST /test          { hold }: sends are held from now on (true), or let go (false); { holdSaves }: drafts' saves
@@ -44,7 +45,8 @@ const letter = id => {
   return `<h1>${subject}</h1><table width="100%">${Array.from({ length: 18 }, (_, n) => part(n + 1)).join('')}</table>`
 }
 
-const accounts = () => ({ accounts: [{ id: `gmail:${ME}`, email: ME, name: 'Ada', state: 'signed-in', provider: 'gmail' }], canSignIn: true, signIn: null })
+const signedIn = [ME, ...(process.env.MAIL_TEST_SECOND_ACCOUNT ? [process.env.MAIL_TEST_SECOND_ACCOUNT] : [])]
+const accounts = () => ({ accounts: signedIn.map(email => ({ id: `gmail:${email}`, email, name: email === ME ? 'Ada' : null, state: 'signed-in', provider: 'gmail' })), canSignIn: true, signIn: null })
 const page = place => ({ me: ME, mine: [ME], threads: place === 'inbox' ? THREADS : [], next: null, total: place === 'inbox' ? THREADS.length : 0 })
 
 async function send(message) {
@@ -65,6 +67,14 @@ async function answer(method, path, query, body) {
   if (path === '/api/ready') return [200, { service: 'mail', ready: true }]
   if (path === '/api/sync/status') return [200, { running: true, stored: THREADS.length, accounts: [] }]
   if (path === '/api/accounts') return [200, accounts()]
+  // Signing out of the second account: what it would lose is nothing, and it goes.
+  if (/^\/api\/accounts\/[^/]+\/drafts$/.test(path)) return [200, { notCopied: 0 }]
+  if (path.startsWith('/api/accounts/') && method === 'DELETE') {
+    const email = decodeURIComponent(path.slice('/api/accounts/'.length)).replace(/^gmail:/, '')
+    if (email === ME || !signedIn.includes(email)) return [404, { error: 'No such account here' }]
+    signedIn.splice(signedIn.indexOf(email), 1)
+    return [200, { revoked: true }]
+  }
   if (path === '/api/preferences') return [200, { ownRepliesRead: false, downloadAttachments: 'opened', pictureLookups: false }]
   if (path === '/api/threads') return [200, page(query.get('place'))]
   if (path.endsWith('/bodies')) {

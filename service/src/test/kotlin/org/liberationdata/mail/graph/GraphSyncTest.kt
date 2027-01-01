@@ -9,6 +9,7 @@ import org.liberationdata.mail.gmail.TokenStore
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.sync.ForgetMessages
 import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.SyncProblem
@@ -61,7 +62,7 @@ class GraphSyncTest {
         dir.deleteRecursively()
     }
 
-    private fun sync(looks: Looks = Looks.NONE) = GraphSync(graph, store, email, log = { logged += it }).run(looks)
+    private fun sync(looks: Looks = Looks.NONE) = GraphSync(graph, store, email, log = { logged += it }, forget = org.liberationdata.mail.sync.ForgetsBeside(store)).run(looks)
 
     private fun msg(id: String, folder: String = "F-INBOX", minute: Long = id.filter(Char::isDigit).toLong(), read: Boolean = false, conversation: String = "conv-$id") =
         FakeMicrosoft.Msg(id, folder, "Subject $id", Instant.parse("2026-12-01T00:00:00Z").plusSeconds(minute * 60), isRead = read, conversation = conversation)
@@ -96,6 +97,20 @@ class GraphSyncTest {
         assertTrue(ms.requests.all { it.startsWith("GET ") })
         // Only the refresh token was ever kept: never an access token.
         assertTrue(kept.writes.isNotEmpty() && kept.writes.all { !it.has("token") && !it.has("expiry") })
+    }
+
+    @Test
+    fun `a round with nothing new, or only flags changed, doesn't wait for an erase of the search index (#815)`() {
+        ms.deliver(msg("m1"))
+        sync()
+        val waits = object : ForgetMessages {
+            override fun invoke(messageIds: Collection<String>, files: List<String>) = throw AssertionError("nothing is deleted")
+            override fun <T> beside(block: () -> T): T = throw AssertionError("waited with nothing to delete")
+        }
+        GraphSync(graph, store, email, log = { logged += it }, forget = waits).run()
+        ms.read("m1")
+        GraphSync(graph, store, email, log = { logged += it }, forget = waits).run()
+        assertEquals(setOf(Gmail.INBOX), labels("m1"))
     }
 
     @Test

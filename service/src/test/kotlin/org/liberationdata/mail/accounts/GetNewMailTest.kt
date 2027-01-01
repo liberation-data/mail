@@ -333,8 +333,9 @@ class GetNewMailTest {
                 .put("refresh_token", "r").put("token_uri", "http://127.0.0.1:${google.address.port}/$who").put("client_id", "c").put("client_secret", "s")))
             val bob = Ids.account("bob@example.org")
             until("bob turned away") { accounts.all().first { it.id == bob }.state == "refused" }
-            until("the window told") { bob in told }
-            assertEquals(setOf(bob), told.toSet())
+            // Once each as they were signed in to.
+            until("the window told") { told.count { it == bob } > 1 }
+            assertEquals(1, told.count { it != bob })
             assertEquals("signed-in", accounts.all().first { it.id != bob }.state)
             assertEquals(SyncProblem.SIGN_IN, accounts.checkNow(Duration.ofMillis(100))["bob@example.org"])
             var failed: Map<String, SyncProblem>? = null

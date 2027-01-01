@@ -65,7 +65,7 @@ class ImapChangesTest {
         dir.deleteRecursively()
     }
 
-    private fun sync() = ImapSync(connection, store, email, log = {}).run()
+    private fun sync() = ImapSync(connection, store, email, log = {}, forget = org.liberationdata.mail.sync.ForgetsBeside(store)).run()
 
     private fun changes(lacking: Set<String> = emptySet()) =
         ImapChanges(connection, store, acct, log = { logged += it }, syncSoon = { syncAsked++ }, lacking = lacking)

@@ -18,6 +18,8 @@
 //      one service and one window however often it is pressed. On Linux, from source, driven over DevTools, as a run
 //      with MAIL_E2E shows no failure;
 //   5. Mail's page dies, for real, and is loaded again (#167), on Linux from source: e2e-page-dies.mjs;
+//   5b. what the page keeps on the disk, and signing out leaving nothing of the account in localStorage's files (#814):
+//      e2e-page-storage.mjs;
 //   6. Restart to update (#20), with a made-up updater, a message being sent and a draft open: e2e-updates.mjs;
 //   7. how much memory Mail's own processes use, idle and after a session, within its budget (#180): e2e-memory.mjs.
 //
@@ -39,6 +41,7 @@ import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 import { chromium } from '../test/thisComputerOnly.cjs'
 import { pageDies } from './e2e-page-dies.mjs'
+import { pageStorage } from './e2e-page-storage.mjs'
 import { e2eFolder } from './test-temp.mjs'
 import { XVFB_RUN } from './xvfb-run.mjs'
 import { restartsToUpdate } from './e2e-updates.mjs'
@@ -236,6 +239,7 @@ async function owned() {
   assert.equal(r.windowTitle, r.title.replace(/ — Liberation Mail$/, ''), 'the window names only the thing shown (HIG)')
   if (process.platform !== 'darwin') assert.ok(r.menubar, 'off a Mac the page draws Desk’s menu bar')
   assert.equal(r.packaged, !!packaged, packaged ? 'the packaged app runs as packaged' : 'the app runs from source')
+  assert.equal(r.saysPackaged, !!packaged, 'and its page is told so, to say its version or its commit (#845)')
   if (process.env.MAIL_E2E_VERSION) assert.equal(r.version, process.env.MAIL_E2E_VERSION, 'the app says the version it was built as')
   checkSpellcheck(r.spellcheck)
   // The splash first, while the service starts: seconds of a JVM, against a small window's first paint (#51, #57). Mail's
@@ -398,6 +402,7 @@ await bundledClient()
 if (linux && !packaged) {
   await triedAgain()
   await pageDies()
+  await pageStorage()
   await restartsToUpdate()
   await memory()
 }

@@ -58,7 +58,7 @@ class ImapSync(
     private val stop: () -> Boolean = { false },
     private val clock: () -> Long = System::currentTimeMillis,
     /** Deleted messages' files and search entries taken away: see [ForgetMessages]. */
-    private val forget: ForgetMessages = { _, _ -> },
+    private val forget: ForgetMessages = ForgetMessages { _, _ -> },
     /** Told of the messages each round brings, once they are stored: see [org.liberationdata.mail.sync.NewMail]. */
     private val arrived: (List<ParsedMessage>) -> Unit = {},
     /** Done as each round begins, before it asks its server for anything. */

@@ -13,6 +13,8 @@ import org.liberationdata.mail.accounts.FakeOnlineAccounts
 import org.liberationdata.mail.accounts.FakeSecretService
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.accounts.OnlineAccounts
+import org.liberationdata.mail.accounts.SecretNotRemovedException
+import org.liberationdata.mail.accounts.Secrets
 import org.liberationdata.mail.accounts.elsewhere
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.contacts.AddressBooks
@@ -56,7 +58,7 @@ class GnomeAccountsTest {
     private val list = AccountList(dir.resolve("accounts.json"))
     private val logged = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val connections = AtomicInteger()
-    private fun accounts(sync: Boolean, addressBooks: AddressBooks? = null) = Accounts(
+    private fun accounts(sync: Boolean, addressBooks: AddressBooks? = null, secrets: Secrets = this.secrets) = Accounts(
         store, secrets, list, ContentFiles(dir), null, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null,
         sync = sync, everyMillis = 200, log = { logged += it }, addressBooks = addressBooks, gnome = OnlineAccounts { connections.incrementAndGet(); bus.connect() },
     )
@@ -105,6 +107,43 @@ class GnomeAccountsTest {
             offered(),
         )
         assertEquals(403, call("POST", "/api/accounts/gnome", mapOf("id" to "i1"), secret = false).first)
+    }
+
+    @Test
+    fun `one whose servers were lost with the list of accounts (#837) is offered, and goes on with GNOME's`() {
+        addImap()
+        list.update { it + AccountEntry(email, provider = "imap") }
+        // From when it was signed in to by hand.
+        secrets.put(id, "from-before")
+        assertEquals("signed-out", accounts.all().single().state)
+        assertEquals(listOf(row("i1", email, "imap", "127.0.0.1", false)), offered())
+        val (code, view) = call("POST", "/api/accounts/gnome", mapOf("id" to "i1"))
+        assertEquals(listOf(200, id, "signed-in", true), listOf(code, view["id"], view["state"], view["gnome"]))
+        assertEquals(1, accounts.all().size)
+        assertNull(secrets.get(id), "GNOME's is used now, and signing out would leave Mail's own")
+    }
+
+    @Test
+    fun `Mail's own password neither removed nor noted to be, the account isn't GNOME's yet, and adding it again removes it`() {
+        addImap()
+        list.update { it + AccountEntry(email, provider = "imap") }
+        secrets.put(id, "from-before")
+        var locked = true
+        val accounts = accounts(sync = false, secrets = object : Secrets by secrets {
+            override fun delete(name: String, ask: Boolean) = if (locked) throw SecretNotRemovedException(IllegalStateException("locked")) else secrets.delete(name, ask)
+        })
+        try {
+            // Where it would be noted can't be written.
+            val left = Files.createDirectory(dir.resolve("left-in-keyring"))
+            assertFailsWith<java.io.IOException> { accounts.addGnome("i1") }
+            assertEquals(listOf(AccountEntry(email, provider = "imap")), list.all())
+            Files.delete(left)
+            locked = false
+            assertEquals("signed-in", accounts.addGnome("i1")?.state)
+            assertNull(secrets.get(id))
+        } finally {
+            accounts.runs().forEach { it.stop() }
+        }
     }
 
     @Test

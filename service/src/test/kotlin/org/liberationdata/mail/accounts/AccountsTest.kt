@@ -9,6 +9,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
@@ -231,7 +232,7 @@ class AccountsTest {
             accounts.migrate(dir.resolve("no-token.json"))
             val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("expiry", "2999-01-01T00:00:00Z").put("token_uri", "http://127.0.0.1:1/none"))).id
             val told = mutableListOf<Set<String>>()
-            store.changes.listen { kind, ids -> if (kind == org.liberationdata.mail.store.Changes.Kind.ACCOUNTS) told += ids }
+            store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids }
             // Mail waiting to be fetched goes first.
             accounts.run(ada)!!.afterSync!!.invoke { true }
             assertEquals(0, asked)
@@ -302,12 +303,268 @@ class AccountsTest {
         accounts.migrate(file)
         assertEquals("rt-Me@Example.com", json.readTree(secrets.get("me@example.com")).path("refresh_token").asText())
         assertTrue(Files.exists(file))
-        assertEquals(listOf(AccountView(Ids.account("me@example.com"), "me@example.com", null, "signed-in")), accounts.all())
+        assertEquals(listOf(AccountView(Ids.account("me@example.com"), "me@example.com", null, "signed-in")), accounts.all().map { it.copy(signedInAt = null) })
         // Once: a later run with a different file changes nothing.
         Files.writeString(file, json.writeValueAsString(token("other@example.com")))
         accounts.migrate(file)
         assertEquals(1, accounts.all().size)
         assertNull(secrets.get("other@example.com"))
+    }
+
+    /** The list lost (#837): made again from the store, which says whose each account is, but not an IMAP account's servers. */
+    @Test
+    fun `a list made again from the store keeps each account's kind, and one whose servers were in the list is to be signed in to again`() {
+        val gmail = Ids.account("ada@example.org")
+        val imap = Ids.account("bo@example.net", "imap")
+        val microsoft = Ids.account("cy@example.com", "microsoft")
+        for (id in listOf(gmail, imap, microsoft)) store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+        // The keyring still has each one's sign-in, under its kind.
+        secrets.put("ada@example.org", json.writeValueAsString(token("ada@example.org")))
+        secrets.put(imap, "a password")
+        secrets.put(microsoft, json.writeValueAsString(token("cy@example.com")))
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        accounts.startAll()
+        assertEquals(listOf(gmail to "signed-in", imap to "signed-out", microsoft to "signed-in"), accounts.all().map { it.id to it.state })
+        assertEquals("the mail server", accounts.serviceOf(imap))
+        assertNull(accounts.run(imap), "nothing to connect to")
+        assertEquals(emptyList(), logged.filter { "bo@example.net" in it }, "nor tried")
+        // Signing out reaches the account's own mail and sign-in.
+        for (id in listOf(imap, microsoft)) {
+            assertTrue(accounts.remove(id))
+            assertNull(store.account(id))
+            assertNull(secrets.get(id))
+        }
+        assertEquals(listOf(gmail), accounts.ids())
+    }
+
+    @Test
+    fun `a list an older Mail made again as Gmail's is put right, its names kept, and an account with mail of its own as listed is left alone`() {
+        val node = { id: String -> store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id))) }
+        listOf("imap:bo@example.net", "microsoft:cy@example.com", "gmail:ada@example.org").forEach(node)
+        val file = AccountList(dir.resolve("accounts.json"))
+        // Di's is in the store as nothing: signed in to, its account not yet written there.
+        file.save(listOf(AccountEntry("di@example.org"), AccountEntry("bo@example.net", name = "Bo"), AccountEntry("ada@example.org"), AccountEntry("cy@example.com")))
+        accounts().migrate(dir.resolve("no-token.json"))
+        assertEquals(
+            listOf(AccountEntry("di@example.org"), AccountEntry("bo@example.net", name = "Bo", provider = "imap"), AccountEntry("ada@example.org"), AccountEntry("cy@example.com", provider = "microsoft")),
+            file.all(),
+        )
+    }
+
+    @Test
+    fun `with a Gmail and an IMAP account at one address in the store, the Gmail one is listed, and left as it is`() {
+        for (id in listOf("imap:bo@example.net", "gmail:bo@example.net")) store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+        val file = AccountList(dir.resolve("accounts.json"))
+        repeat(2) {
+            // Made again first, then as it was listed.
+            accounts().migrate(dir.resolve("no-token.json"))
+            assertEquals(listOf(AccountEntry("bo@example.net")), file.all())
+        }
+        assertNotNull(store.account("imap:bo@example.net"))
+    }
+
+    /** Signed out of while a list made wrongly had it as Gmail's: its mail and sign-in stayed, with nothing to reach them by (#839). */
+    @Test
+    fun `an account in the store and not on the list is listed again, signed out, and can be signed out of`() {
+        val stray = listOf("imap:bo@example.net", "microsoft:cy@example.com")
+        for (id in stray + "gmail:ada@example.org") store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+        AccountList(dir.resolve("accounts.json")).save(listOf(AccountEntry("ada@example.org", name = "Ada")))
+        secrets.put("ada@example.org", json.writeValueAsString(token("ada@example.org")))
+        secrets.put(stray[0], "a password")
+        secrets.put(stray[1], json.writeValueAsString(token("cy@example.com")))
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        accounts.startAll()
+        assertEquals(mapOf("gmail:ada@example.org" to "signed-in", stray[0] to "signed-out", stray[1] to "signed-out"), accounts.all().associate { it.id to it.state })
+        assertEquals("Ada", accounts.all().first().name)
+        assertEquals(listOf("gmail:ada@example.org"), accounts.runs().map { it.id })
+        for (id in stray) {
+            assertNull(secrets.get(id), "it would be signed in to again by itself")
+            assertNotNull(store.account(id), "never erased")
+            assertTrue(accounts.remove(id))
+            assertNull(store.account(id))
+        }
+        assertEquals(listOf("gmail:ada@example.org"), accounts.ids())
+    }
+
+    @Test
+    fun `one not on the list whose address is there as another kind is left as it is, and counted`() {
+        for (id in listOf("imap:bo@example.net", "gmail:bo@example.net")) store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+        val file = AccountList(dir.resolve("accounts.json"))
+        file.save(listOf(AccountEntry("bo@example.net")))
+        secrets.put("imap:bo@example.net", "a password")
+        accounts().migrate(dir.resolve("no-token.json"))
+        assertEquals(listOf(AccountEntry("bo@example.net")), file.all())
+        assertNotNull(store.account("imap:bo@example.net"))
+        assertEquals("a password", secrets.get("imap:bo@example.net"))
+        assertEquals(1, logged.count { it.startsWith("1 account") }, "$logged")
+        assertTrue(logged.none { "bo@" in it }, "$logged")
+    }
+
+    /** A Mac's Keychain asks the person before it lets a newer Mail read or delete an entry; their no looks like no entry (#839). */
+    @Test
+    fun `one whose sign-in the keyring still gives after its delete said nothing isn't listed, nor asked about at each start, and is once the person has it removed (#843)`() {
+        val cy = "microsoft:cy@example.com"
+        store.saveAccount(AccountNode(cy, Ids.providerOf(cy), Ids.emailOf(cy)))
+        AccountList(dir.resolve("accounts.json")).save(emptyList())
+        val kept = HashMap(mapOf(cy to json.writeValueAsString(token("cy@example.com"))))
+        var refuses = true
+        var asked = 0
+        val entries = object : Entries {
+            override fun get(name: String) = kept[name].also { asked++ }
+            override fun set(name: String, value: String) { kept[name] = value }
+            override fun delete(name: String): Boolean { asked++; return !refuses && kept.remove(name) != null }
+        }
+        fun start() = Accounts(
+            store, keyringOf(KeyringSecrets("Mail (test)", null, other = { entries }) { null }), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        ).also {
+            asked = 0
+            it.migrate(dir.resolve("no-token.json"))
+            assertEquals(0, asked, "the service doesn't answer yet, and the app waits a minute for it")
+            it.startAll()
+        }
+        start().let { assertEquals(emptyList(), it.runs().map { r -> r.id }, "started by itself"); assertEquals(emptyList(), it.ids()) }
+        val next = start()
+        assertEquals(0, asked, "the keyring may ask the person: once was enough")
+        assertEquals(listOf("Liberation Data Mail|$cy"), next.leftSignIns())
+        assertEquals(listOf("Liberation Data Mail|$cy"), next.removeLeftNow())
+        assertEquals(emptyList(), next.ids())
+        refuses = false
+        assertEquals(emptyList(), next.removeLeftNow())
+        assertEquals(listOf("signed-out"), next.all().map { it.state })
+        assertEquals(emptyList(), next.runs().map { it.id })
+        assertTrue(kept.isEmpty())
+    }
+
+    /** Nothing tells of the keyring opening off Linux, where it is open from the start: what was left was never tried again (#843). */
+    @Test
+    fun `a sign-in signing out left is removed at the next start where that asks nobody, and only as the person asks where it may`() {
+        for (windows in listOf(true, false)) {
+            val kept = HashMap<String, String>()
+            var refuses = false
+            var deletes = 0
+            val entries = object : Entries {
+                override fun get(name: String) = kept[name]
+                override fun set(name: String, value: String) { kept[name] = value }
+                override fun delete(name: String): Boolean {
+                    deletes++
+                    if (refuses) throw com.github.javakeyring.PasswordAccessException("refused")
+                    return kept.remove(name) != null
+                }
+            }
+            fun start() = Accounts(
+                store, keyringOf(KeyringSecrets("Mail (test)", if (windows) KeyringSecrets.WINDOWS_MAX_BYTES else null, other = { entries }) { null }), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+            ).also { it.migrate(dir.resolve("no-token.json")); it.startAll() }
+            val first = start()
+            first.add(SignedIn("ada@example.org", token("ada@example.org")))
+            assertEquals(emptyList(), first.leftSignIns())
+            refuses = true
+            val left = "Liberation Data Mail|ada@example.org"
+            assertEquals(left, first.signOut(Ids.account("ada@example.org"))?.left)
+            assertEquals(listOf(left), first.leftSignIns())
+            refuses = false
+            deletes = 0
+            val next = start()
+            if (windows) assertTrue(kept.isEmpty(), "$kept") else {
+                assertEquals(0, deletes, "the Keychain may ask at every start")
+                assertEquals(listOf(left), next.leftSignIns())
+                // Signed in to again, it isn't an old one, and isn't removed.
+                next.add(SignedIn("ada@example.org", token("ada@example.org")))
+                assertEquals(emptyList(), next.leftSignIns())
+                assertEquals(emptyList(), next.removeLeftNow())
+                assertTrue("ada@example.org" in kept)
+                refuses = true
+                assertEquals(left, next.signOut(Ids.account("ada@example.org"))?.left)
+                refuses = false
+                assertEquals(emptyList(), next.removeLeftNow())
+                // Signed in to again and out of, its sign-in gone this time: none is left from the time before.
+                next.add(SignedIn("ada@example.org", token("ada@example.org")))
+                refuses = true
+                assertEquals(left, next.signOut(Ids.account("ada@example.org"))?.left)
+                refuses = false
+                next.add(SignedIn("ada@example.org", token("ada@example.org")))
+                assertNull(next.signOut(Ids.account("ada@example.org"))?.left)
+            }
+            assertTrue(kept.isEmpty(), "$kept")
+            assertEquals(emptyList(), next.leftSignIns())
+            assertFalse(Files.exists(dir.resolve(Accounts.LEFT_IN_KEYRING)))
+        }
+    }
+
+    @Test
+    fun `of several sign-ins left, those the keyring lets go of are removed, and the others stay left (#843)`() {
+        val (ada, cy) = listOf("ada@example.org", "cy@example.com")
+        val kept = HashMap<String, String>()
+        var refused = setOf(ada, cy)
+        val entries = object : Entries {
+            override fun get(name: String) = kept[name]
+            override fun set(name: String, value: String) { kept[name] = value }
+            override fun delete(name: String): Boolean = if (name in refused) throw com.github.javakeyring.PasswordAccessException("refused") else kept.remove(name) != null
+        }
+        val accounts = Accounts(
+            store, keyringOf(KeyringSecrets("Mail (test)", null, other = { entries }) { null }), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        for (email in listOf(ada, cy)) {
+            accounts.add(SignedIn(email, token(email)))
+            accounts.signOut(Ids.account(email))
+        }
+        assertEquals(listOf("Liberation Data Mail|$ada", "Liberation Data Mail|$cy"), accounts.leftSignIns())
+        refused = setOf(cy)
+        assertEquals(listOf("Liberation Data Mail|$cy"), accounts.removeLeftNow())
+        assertEquals(setOf(cy), kept.keys.toSet())
+        assertEquals(listOf("Liberation Data Mail|$cy"), accounts.leftSignIns())
+    }
+
+    @Test
+    fun `a list that can't be written keeps Mail from starting no more than one that can't be read, and it is listed at the next start`() {
+        store.saveAccount(AccountNode("imap:bo@example.net", "imap", "bo@example.net"))
+        val file = dir.resolve("accounts.json")
+        AccountList(file).save(emptyList())
+        // As it is to be listed, a folder is in the list's way.
+        val full = object : Secrets by secrets {
+            override fun delete(name: String, ask: Boolean) {
+                Files.delete(file)
+                Files.createFile(Files.createDirectory(file).resolve("full"))
+            }
+        }
+        Accounts(
+            store, keyringOf(full), AccountList(file), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        ).also { it.migrate(dir.resolve("no-token.json")) }.startAll()
+        assertEquals(1, logged.size, "$logged")
+        file.toFile().deleteRecursively()
+        AccountList(file).save(emptyList())
+        accounts().also { it.migrate(dir.resolve("no-token.json")); it.startAll() }.let { assertEquals(listOf("imap:bo@example.net"), it.ids()) }
+    }
+
+    @Test
+    fun `a list that can't be read is left as it is`() {
+        store.saveAccount(AccountNode("imap:bo@example.net", "imap", "bo@example.net"))
+        Files.writeString(dir.resolve("accounts.json"), "[{")
+        accounts().migrate(dir.resolve("no-token.json"))
+        assertEquals("[{", Files.readString(dir.resolve("accounts.json")))
+    }
+
+    @Test
+    fun `a token from before is a Gmail account's, never another kind's in the store`() {
+        val imap = Ids.account("bo@example.net", "imap")
+        store.saveAccount(AccountNode(imap, "imap", "bo@example.net"))
+        val file = dir.resolve("token.json")
+        Files.writeString(file, json.writeValueAsString(token("bo@example.net").apply { remove("account") }))
+        val accounts = accounts()
+        accounts.migrate(file)
+        assertEquals(listOf(imap), accounts.ids())
+        assertNull(secrets.get("bo@example.net"))
+        // Nor when it names that address itself.
+        Files.delete(dir.resolve("accounts.json"))
+        Files.writeString(file, json.writeValueAsString(token("bo@example.net")))
+        accounts.migrate(file)
+        assertEquals(listOf(imap), accounts.ids())
+        assertNull(secrets.get("bo@example.net"))
     }
 
     @Test
@@ -323,7 +580,7 @@ class AccountsTest {
         val accounts = accounts()
         accounts.migrate(dir.resolve("no-token.json"))
         val view = accounts.add(SignedIn("Ada@Example.org", token("ada@example.org")))
-        assertEquals(AccountView(Ids.account("ada@example.org"), "ada@example.org", null, "signed-in"), view)
+        assertEquals(AccountView(Ids.account("ada@example.org"), "ada@example.org", null, "signed-in"), view.copy(signedInAt = null))
         assertNotNull(secrets.get("ada@example.org"))
         assertNotNull(store.account(Ids.account("ada@example.org")))
         assertNotNull(accounts.run(Ids.account("ada@example.org"))?.outbox)
@@ -406,6 +663,57 @@ class AccountsTest {
         assertNull(prefs.get().name)
         assertEquals(listOf(null, null), accounts.all().map { it.name })
         assertTrue(prefs.get().oneNameAdopted)
+    }
+
+    /** What the app tells a sign-in after a sign-out from one before it by, however late it hears of either (#844). */
+    @Test
+    fun `a sign-out is later than every list with the account before it, and a sign-in to it after is later again`() {
+        fun later(a: RunTime?, b: RunTime?) = a!!.run == b!!.run && a.n > b.n
+        fun at(a: Accounts) = a.all().single().signedInAt
+        val ada = Ids.account("ada@example.org")
+        val accounts = accounts()
+        val told = mutableListOf<Pair<Set<String>, Boolean>>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids to (accounts.run(ada) != null) }
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        val first = at(accounts)
+        assertEquals(listOf(setOf(ada) to true), told, "a window that gave up waiting for it asks again, and is told how its new work is")
+        told.clear()
+        val out = accounts.signOut(ada)!!.at
+        assertEquals(listOf(setOf(ada) to false), told, "a window that had no answer, or is a new one, asks who is listed once it is done")
+        assertTrue(later(out, first))
+        assertEquals(out, accounts.now(), "a list without it is no earlier than its sign-out")
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        assertTrue(later(at(accounts), out))
+        // Mail started again: signed in to since that run's start, which is another.
+        val next = accounts().also { it.startAll() }
+        assertEquals(0, at(next)!!.n)
+        assertTrue(at(next)!!.run != out!!.run && at(next)!!.started >= out.started)
+        // Signed out, as its sign-in is gone: none.
+        secrets.delete("ada@example.org")
+        assertEquals(null, at(next))
+    }
+
+    /** Listed again signed out (#839), say, in a run after its sign-out: a locked keyring is no word of a sign-in since. */
+    @Test
+    fun `an account whose sign-in can't be read says no time it was signed in to, but that of a sign-in in this run (#844)`() {
+        val locked = object : Secrets by secrets {
+            @Volatile var on = true
+            override fun get(name: String) = if (on) throw KeyringNotOpenException(KeyringState.LOCKED) else secrets.get(name)
+            override fun peek(name: String) = get(name)
+        }
+        AccountList(dir.resolve("accounts.json")).save(listOf(AccountEntry("ada@example.org")))
+        val accounts = Accounts(
+            store, keyringOf(locked), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        fun ada() = accounts.all().single().let { it.state to it.signedInAt?.n }
+        assertEquals("signed-in" to null, ada())
+        locked.on = false
+        assertEquals("signed-out" to null, ada())
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        assertEquals("signed-in" to 1L, ada())
+        locked.on = true
+        assertEquals("signed-in" to 1L, ada())
     }
 
     @Test
@@ -536,7 +844,10 @@ class AccountsTest {
         accounts.migrate(dir.resolve("no-token.json"))
         val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
         val adas = bodiesOf(ada, 3)
+        val told = mutableListOf<Set<String>>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids }
         assertTrue(runCatching { accounts.remove(ada) }.isFailure)
+        assertEquals(listOf(setOf(ada)), told, "a window told it was on its way out asks again (#844)")
         assertTrue(adas.none(Files::exists))
         // Its words may be in the index still: it stays in the list, to sign out of again.
         assertEquals(listOf(ada), accounts.ids())
@@ -554,16 +865,20 @@ class AccountsTest {
         var asked = false
         var listed: List<String>? = null
         var between: List<Pair<String, String>>? = null
+        var leaving: Set<String>? = null
         store.arriving = {
             if (!asked && secrets.get("ada@example.org") == null) {
                 asked = true
                 listed = accounts.ids()
                 between = accounts.all().map { it.id to it.state }
+                leaving = accounts.listed().leaving
             }
         }
         assertTrue(accounts.remove(ada))
         assertEquals(listOf(ada, bob), listed)
         assertEquals(listOf(bob to "signed-in"), between)
+        assertEquals(setOf(ada), leaving, "the app is told it may still be listed again (#844)")
+        assertEquals(emptySet(), accounts.listed().leaving)
         assertEquals(listOf(bob to "signed-in"), accounts.all().map { it.id to it.state })
     }
 
@@ -878,7 +1193,7 @@ class AccountsTest {
         held.go.countDown()
         out.join(5000)
         again.join(5000)
-        assertEquals(listOf(AccountView(ada, "ada@example.org", null, "signed-in")), accounts.all())
+        assertEquals(listOf(AccountView(ada, "ada@example.org", null, "signed-in")), accounts.all().map { it.copy(signedInAt = null) })
         assertNotNull(store.account(ada))
         assertNotNull(accounts.run(ada))
     }

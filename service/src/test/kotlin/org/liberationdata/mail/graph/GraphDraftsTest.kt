@@ -66,10 +66,10 @@ class GraphDraftsTest {
         dir.deleteRecursively()
     }
 
-    private fun sync() = GraphSync(graph, store, email, log = { logged += it }).run()
+    private fun sync() = GraphSync(graph, store, email, log = { logged += it }, forget = org.liberationdata.mail.sync.ForgetsBeside(store)).run()
 
     /** Checks every round (rule 3), not every 5 minutes. */
-    private fun uploader() = DraftUploader(acct, store, GraphDrafts(graph, store, acct), nameFor = { "Ada Lovelace" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0)
+    private fun uploader() = DraftUploader(acct, store, GraphDrafts(graph, store, acct), forget = org.liberationdata.mail.sync.ForgetsBeside(store), nameFor = { "Ada Lovelace" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0)
 
     private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, inReplyTo: String? = null, adopt: String? = null, to: String = "Tess <tess@example.com>, half-typed") = store.saveDraftIfNewer(
         DraftNode(

@@ -58,7 +58,7 @@ class DraftUploader(
     private val server: DraftServer,
     /** The name set in Mail for an address, if any: the copy's From, as a send's. */
     private val nameFor: (String) -> String? = { null },
-    private val forget: ForgetMessages = { _, _ -> },
+    private val forget: ForgetMessages = ForgetMessages { _, _ -> },
     private val log: (String) -> Unit = ::println,
     private val quietMillis: Long = 15_000,
     private val maxWaitMillis: Long = 60_000,
@@ -387,7 +387,7 @@ class DraftUploader(
      * [theirs]: what [before] is now, changed elsewhere, stored as the server's own draft ([DraftServer.changed]).
      */
     private fun create(d: DraftNode, before: DraftCopyNode?, messageId: String, theirs: ParsedMessage? = null) {
-        val c = store.transaction {
+        val c = storing(theirs) {
             if (copied(d.id) == null || store.draftCopy(d.id, account) != before) null
             else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId, madeAt = clock())).also { keepTheirs(theirs) }
         } ?: return
@@ -533,7 +533,7 @@ class DraftUploader(
                 val theirs = if (state == CopyState.CHANGED) server.changed(h) else null
                 noteAdopted(id, h, state)
                 // Passed over by the sync as Mail's copy (Outlook's keeps its id): stored now, so it can be opened, the copy let go.
-                if (theirs != null) store.transaction { if (store.updateDraftCopy(c) { it.unlinked() }) keepTheirs(theirs) }
+                if (theirs != null) storing(theirs) { if (store.updateDraftCopy(c) { it.unlinked() }) keepTheirs(theirs) }
             }
             val d = store.draft(id)
             when (d?.adopted) {
@@ -590,7 +590,7 @@ class DraftUploader(
         }
         // Left there if it was changed elsewhere: the server's own draft from now on.
         val theirs = c.handle()?.let { server.remove(it); server.changed(it) }
-        store.transaction {
+        storing(theirs) {
             // Still a draft here (with files), it keeps its node: the one made elsewhere it may have taken isn't looked for again.
             if (store.updateDraftCopy(c) { if (mine(id)?.attachments.isNullOrEmpty()) null else it.unlinked(DraftCopyNode.NONE) }) keepTheirs(theirs)
         }
@@ -772,14 +772,14 @@ class DraftUploader(
     }
 
     /** Copy [c] was changed or sent elsewhere, its draft unchanged here when it was looked at: rule 3. [sent] is noted too: the page may list it a while yet, to be deleted and undone. [theirs]: what it is now, stored as the server's own draft ([DraftServer.changed]). */
-    private fun finishedElsewhere(c: DraftCopyNode, sent: Boolean, theirs: ParsedMessage? = null): Unit = store.transaction {
+    private fun finishedElsewhere(c: DraftCopyNode, sent: Boolean, theirs: ParsedMessage? = null): Unit = storing(theirs) {
         val d = mine(c.draftId)
         // Changed or opened here meanwhile: kept, and copied anew once it changes.
         val same = d != null && !d.open && (!due(d, c) || c.says == d.says())
         // A recipient half typed is only here, the copy without it: both are kept, this one copied anew at once (#341).
         val more = same && !sent && listOf(d!!.to, d.cc, d.bcc).any(Addresses::halfTyped)
         val goes = same && !more
-        if (!store.updateDraftCopy(c) { if (goes) null else if (more) it.unlinked(DraftCopyNode.NONE) else it.unlinked() }) return@transaction
+        if (!store.updateDraftCopy(c) { if (goes) null else if (more) it.unlinked(DraftCopyNode.NONE) else it.unlinked() }) return@storing
         keepTheirs(theirs)
         if (more) copyAgain = true
         if (goes) {
@@ -788,6 +788,10 @@ class DraftUploader(
             log("Drafts: draft ${c.draftId} was changed or sent in the account's Drafts elsewhere, so it is removed here")
         }
     }
+
+    /** [block] in one transaction, which may store [theirs] ([keepTheirs]) in place of an older version of it. */
+    private fun <T> storing(theirs: ParsedMessage?, block: () -> T): T =
+        if (theirs == null) store.transaction(block) else forget.beside { store.transaction(block) }
 
     /**
      * Stores [theirs], what a copy let go in this transaction is now ([DraftServer.changed]): a message of its own,

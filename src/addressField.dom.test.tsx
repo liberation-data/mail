@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AddressField, detailOf, NOT_AN_ADDRESS } from './addressField'
 import { tokenNamed, tokensOf } from './addressTesting'
 import { readField } from './addresses'
 import { App, desk } from './app'
 import { drafts } from './drafts'
+import { addPeople, ME, setOwnAddresses } from './data'
 import type { Suggested } from './people'
+import { Avatar, personTint } from './ui'
 
 /** To as tokens (#671), driven as a person does: typed in, by key and by click. The safe rule is desk#461's. */
 
@@ -56,6 +59,34 @@ const key = (key: string, more: object = {}) => {
   act(() => void fireEvent(field(), e))
   return !e.defaultPrevented
 }
+
+describe("a token has its person's colour (#704)", () => {
+  afterEach(cleanup)
+
+  const tints = () => [...document.querySelectorAll<HTMLElement>('.desk-token[data-token-id]')].map(t => (t.hasAttribute('data-tint') ? t.style.getPropertyValue('--desk-tint') : null))
+  const circle = (id: string) => `hsl(${/--hue:(\d+)/.exec(renderToStaticMarkup(<Avatar id={id} />))![1]} 55% 50%)`
+
+  it('the one of their circle: someone in the mail, whatever case their address is in, and someone who isn’t yet', () => {
+    render(<Form start="Tess Calder <Tess@Harbourside.example>, new@example.net, New@Example.net" />)
+    expect(tints()).toEqual([circle('tess'), circle('new@example.net'), circle('new@example.net')])
+    expect(new Set(tints()).size).toBe(2)
+  })
+
+  it('yours at any address of yours', () => {
+    setOwnAddresses(['me.too@example.com'])
+    try {
+      render(<Form start="Me.Too@example.com" />)
+      expect(tints()).toEqual([circle(ME)])
+    } finally {
+      setOwnAddresses([])
+    }
+  })
+
+  it('never a bad entry’s, which keeps its own look', () => {
+    render(<Form start="ada@example.org, not an address" />)
+    expect(tints()).toEqual([circle('ada@example.org'), null])
+  })
+})
 
 describe('To, Cc and Bcc as tokens (#671)', () => {
   afterEach(() => {
@@ -365,6 +396,48 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     act(() => void fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Cc' })))
     expect(value()).toBe('')
   })
+})
+
+it('a token turns your colour as an address of it is known to be yours, with nothing typed (#704)', () => {
+  render(<Form start="ines@example.com" />)
+  const tint = () => document.querySelector<HTMLElement>('.desk-token[data-token-id]')!.style.getPropertyValue('--desk-tint')
+  expect(tint()).toBe(personTint('ines@example.com'))
+  try {
+    act(() => {
+      setOwnAddresses(['ines@example.com'])
+      addPeople([{ id: 'zed@example.org', name: 'Zed', email: 'zed@example.org', hue: 1 }])
+    })
+    expect(tint()).toBe(personTint(ME))
+  } finally {
+    setOwnAddresses([])
+    cleanup()
+  }
+})
+
+it('people read while you type or edit leave the text, the selection and the open list as they are (#704)', async () => {
+  const read = (n: number) => act(() => addPeople([{ id: `read${n}@example.org`, name: 'Read', email: `read${n}@example.org`, hue: n }]))
+  render(<Form start="ines@example.com" />)
+  act(() => field().focus())
+  await type('ad')
+  await waitFor(() => expect(options()).toHaveLength(3))
+  key('ArrowDown')
+  act(() => field().setSelectionRange(0, 1))
+  read(1)
+  expect([field().value, field().selectionStart, field().selectionEnd]).toEqual(['ad', 0, 1])
+  expect(options()).toHaveLength(3)
+  expect(highlighted()).toBe(options()[0])
+  key('Escape')
+  await type('')
+
+  act(() => void fireEvent.doubleClick(tokenNamed(field(), 'ines@example.com')))
+  const edit = document.querySelector<HTMLInputElement>('.desk-token-edit')!
+  fireEvent.change(edit, { target: { value: 'ines@example.co' } })
+  act(() => edit.setSelectionRange(1, 3))
+  read(2)
+  expect(document.querySelector('.desk-token-edit')).toBe(edit)
+  expect(document.activeElement).toBe(edit)
+  expect([edit.value, edit.selectionStart, edit.selectionEnd]).toEqual(['ines@example.co', 1, 3])
+  cleanup()
 })
 
 it('in Compose, someone taken is in the draft kept', async () => {

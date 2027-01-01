@@ -213,7 +213,7 @@ class GmailDraftsTest {
 
     private val logged = Collections.synchronizedList(mutableListOf<String>())
     /** Checks every round (rule 3), not every 5 minutes. */
-    private fun uploader() = DraftUploader(acct, store, GmailDrafts(gmail), nameFor = { "Alex Morgan" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0)
+    private fun uploader() = DraftUploader(acct, store, GmailDrafts(gmail), forget = org.liberationdata.mail.sync.ForgetsBeside(store), nameFor = { "Alex Morgan" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0)
 
     private fun outbox(): OnceOutbox {
         val g = GmailOutbox(gmail, store)

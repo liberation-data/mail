@@ -5,8 +5,8 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import { addressText, shownAs, suggestPeople } from './people'
 import type { Suggested } from './people'
 import { enteredOf, entriesOf, entryParts, fieldOf, notAddress, open, whyNot } from './addresses'
-import { knownPeople } from './data'
-import { Avatar } from './ui'
+import { personAt } from './data'
+import { Avatar, personTint, usePeopleKnown } from './ui'
 
 /*
  * A field of addresses (To, Cc, Bcc, an invitation's Guests) as tokens (#671), on Desk's TokenField: each address
@@ -64,6 +64,8 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
   readonly moveTo?: readonly MoveTo[]
 }) {
   const wrap = useRef<HTMLDivElement>(null)
+  // A token's colour is its person's as they are known now (#704), mail read while the field is open included.
+  usePeopleKnown()
   /** The text typed and not yet a token, as the field last said it. */
   const typed = useRef('')
   /** What this field last gave as its value, and the entries it gave it from: the value come back is those entries again. */
@@ -195,6 +197,8 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
         suggest={suggestFor}
         suggestionDetail={entry => { const p = named.current.get(entry); return p ? detailOf(p) : undefined }}
         suggestionIcon={entry => { const p = named.current.get(entry); return p && <Avatar id={personAt(p.email)} size={24} name={p.name ?? p.email} photo={p.photo} /> }}
+        // The colour of their circle (#704), so someone looks the same here as in the list. Desk makes it pale, and leaves it off a bad entry.
+        tokenTint={entry => { const { email } = entryParts(entry); return email ? personTint(personAt(email)) : undefined }}
         markMatch
         tokenMenu={tokenMenu}
         placeholder={placeholder}
@@ -211,6 +215,3 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
  */
 export const detailOf = ({ name, email, foundBy }: Suggested): string =>
   !name ? '' : `${foundBy ? `(\u2068${foundBy}\u2069) ` : ''}\u2066${email}\u2069`
-
-/** Whose circle a suggestion has: the one the mail knows at the address (the made-up mail's people have ids of their own), else the address. */
-export const personAt = (email: string): string => knownPeople().find(p => p.email.toLowerCase() === email.toLowerCase())?.id ?? email
