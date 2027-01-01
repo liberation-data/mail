@@ -313,10 +313,10 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     expect(invoked).toEqual([])
   })
 
-  it('tells the app which accounts are signed in to, lowercased, so it keeps copies of one signed in to again', () => {
+  it('tells the app of a sign-in completed, its id and address lowercased, so it keeps that account’s copies again', () => {
     const { native, sent } = load()
-    native.signedIn(['Ada@Example.org', 'bob@example.org', 7, ''])
+    native.signedIn(['gmail:Ada@Example.org', 'Ada@Example.org', 7, ''])
     native.signedIn('nothing')
-    expect(sent).toEqual([['mail:signed-in', ['ada@example.org', 'bob@example.org']], ['mail:signed-in', []]])
+    expect(sent).toEqual([['mail:signed-in', ['gmail:ada@example.org', 'ada@example.org']], ['mail:signed-in', []]])
   })
 })

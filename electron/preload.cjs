@@ -50,8 +50,8 @@
 //                   so nothing of it reads or writes the storage in between: true once cleared
 //   signedOut(accounts)  an account was signed out of: the app deletes the copies kept under each of [accounts] (its id,
 //                   and its address when no other account has that) and its cache
-//   signedIn(accounts)  the ids and addresses of the accounts signed in to, as that changes: the app keeps copies of one
-//                   signed out of again
+//   signedIn(accounts)  a sign-in completed: [the account's id, its address]. The app keeps copies under them again, the
+//                   only thing that does after signedOut (src/accounts.ts signedInTo)
 //   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
 //                   app's log (src/swipe.tsx), as console lines the app picks out
 const { contextBridge, ipcRenderer } = require('electron');

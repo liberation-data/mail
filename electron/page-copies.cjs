@@ -13,8 +13,8 @@
  * no other account has that (src/accounts.ts). <kind>: draft, removal or outbox.
  * Written whole or not at all: to a temp file, synced, renamed over the copy, and the folder synced; a crash at any step
  * leaves the old copy or the new one. A temp file left by a crash, and a folder left being erased, go at the next start.
- * An account erased (an id or an address) is refused any copy from then on, until the page says it is signed in to again, or Mail starts again:
- * a put the page makes late, after the sign-out, can't make its folder again.
+ * An account erased (an id or an address) is refused any copy from then on, until the page says a sign-in to it
+ * completed (`signedIn`), or Mail starts again: a put the page makes late, after the sign-out, can't make its folder again.
  */
 const crypto = require('crypto');
 const path = require('path');
@@ -46,7 +46,7 @@ const valid = (kind, id) => KINDS.has(kind) && typeof id === 'string' && ID.test
  * each written unless one of its kind and id is kept already, true once all are (one of an account erased is dropped;
  * when one can't be, none written by it stays);
  * `get(kind, id)`: the value kept, or null; `remove(kind, id)`; `eraseAccount(account)`: every copy kept under that
- * account (an id or an address), and none kept under it again until `signedIn(accounts)` names it.
+ * account (an id or an address), and none kept under it again until `signedIn(accounts)`, a sign-in completed, names it.
  */
 function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {}) {
   /** Where each copy is, by `<kind>-<id>`: its account's folder. Read from the disk at the first use. */

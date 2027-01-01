@@ -120,36 +120,48 @@ interface Native {
   /**
    * An account was signed out of, and the page has dropped what it kept of it: the desktop app deletes the copies' files
    * (electron/page-copies.cjs) kept under each of [accounts] (its id, and its address when no other account has that,
-   * [SignedOut]) and drops its cache, and keeps none of them until it is told they are signed in to again ([signedIn]).
+   * [SignedOut]) and drops its cache, and keeps none of them until a sign-in to it completes ([signedIn]).
    */
   readonly signedOut?: (accounts: readonly string[]) => void
-  /** The ids and addresses of the accounts signed in to, lowercased, as that changes: the app keeps their copies again. */
+  /**
+   * A sign-in completed ([signedInTo]): the account's id and address, lowercased. The app keeps copies under them again.
+   * Only this lifts what [signedOut] refuses: never an answer listing the accounts, which may have been asked before the
+   * sign-out.
+   */
   readonly signedIn?: (accounts: readonly string[]) => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
 
 /** What is known: null until the service has answered. */
 let known: AccountsJson | null = null
-/** The accounts signed in to as the desktop app was last told ([Native.signedIn]). */
-let toldSignedIn: string | null = null
 const listeners = new Set<() => void>()
 const keyringListeners = new Set<() => void>()
 const set = (next: AccountsJson) => {
   const opens = known !== null && keyringOpen(next) && !keyringOpen(known)
   known = next
-  for (const a of next.accounts) if (hasSignIn(a)) signedOutOf.delete(a.id.toLowerCase())
-  const signedInTo = [...new Set(next.accounts.filter(hasSignIn).flatMap(a => [a.id.toLowerCase(), a.email.toLowerCase()]))].sort()
-  if (signedInTo.join('\n') !== toldSignedIn) {
-    toldSignedIn = signedInTo.join('\n')
-    native()?.signedIn?.(signedInTo)
-  }
   heldWith ??= aliasesIn(next)
   listeners.forEach(l => l())
   if (opens) keyringListeners.forEach(l => l())
 }
 
-/** The ids of the accounts signed out of from this page, lowercased, until one is signed in to again. */
+/**
+ * The ids of the accounts signed out of from this page, lowercased, until a sign-in to one completes here
+ * ([signedInTo]). An answer listing the accounts never takes one out, whenever it was asked: one asked before the
+ * sign-out may list it still. Mail starting again starts with none.
+ */
 const signedOutOf = new Set<string>()
+
+/**
+ * A sign-in to [a] completed (Google's, Microsoft's, an IMAP account's, one of GNOME's): what is kept of it is kept
+ * again, in the page's storage and in the desktop app's files, under its id and its address (a listed account has that
+ * now, so a copy naming only the address is kept, as [isSignedOutOf] has it). Another account of that address signed out
+ * of stays so, by its id.
+ */
+function signedInTo(a: Pick<AccountJson, 'id' | 'email'>): void {
+  const id = a.id.toLowerCase()
+  signedOutOf.delete(id)
+  native()?.signedIn?.([id, a.email.toLowerCase()])
+}
 const signOutListeners = new Set<(out: SignedOut) => void>()
 
 /**
@@ -330,6 +342,10 @@ export async function signIn(
     // Another one since took this one's place, which ended it: what it says isn't about this one.
     if (s && (s.contacts ?? null) !== (contacts ?? null)) return { cancelled: true }
     if (s?.state === 'signed-in') {
+      // Its account, as this answer lists it: a sign-in for contacts is to an account signed in to already.
+      const email = s.email?.toLowerCase()
+      const mine = !contacts && email ? now!.accounts.find(a => a.email.toLowerCase() === email && (a.provider ?? 'gmail') === (microsoft ? 'microsoft' : 'gmail')) : undefined
+      if (mine) signedInTo(mine)
       await changed(fetcher)
       return { email: s.email ?? undefined }
     }
@@ -453,6 +469,9 @@ export async function gnomeAccounts(fetcher: typeof fetch = fetch): Promise<read
 export async function addGnomeAccount(id: string, fetcher: typeof fetch = fetch): Promise<string | null> {
   const res = await write(fetcher, 'POST', '/api/accounts/gnome', { id })
   if (typeof res === 'string') return res
+  // Answered as an IMAP account's sign-in is: the account.
+  const added = (await res.json().catch(() => null)) as AccountJson | null
+  if (typeof added?.id === 'string' && typeof added.email === 'string') signedInTo(added)
   await changed(fetcher)
   return null
 }
@@ -533,9 +552,6 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   // `revoked` false: Mail couldn't withdraw its access at Google, so the user can remove it there. `left`: the keyring
   // entry that may still be there.
   const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
-  // An answer to a question asked before now may still list it, signed in: it would undo [isSignedOutOf] and tell the
-  // app it is signed in to again, so its copies were kept once more. Only later answers count.
-  knownFrom = asked
   forgetWhereLeft(id)
   forgetFold(id)
   // What the page keeps of it in its own storage goes now, and none is kept again ([isSignedOutOf]): by its id, and by
@@ -553,9 +569,6 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
     }
   }
   native()?.signedOut?.(out.wholeAddress ? [account, address] : [account])
-  // Told again at the next answer, changed or not: the app refuses the account's copies from now on, and a refresh may
-  // have told the list without it already.
-  toldSignedIn = null
   // Then the page's localStorage is written anew, without the bytes of what was removed of it (where Mail was left, the
   // account's fold), which Chromium's files would keep until they next compact (#814). Nothing else there names it.
   // Its fold's key, exactly: another account's address may hold this one's (nada@…, ada@….au).
@@ -949,6 +962,7 @@ export async function addImapAccount(
     const error = said?.error ?? `The Mail service said no (HTTP ${res.status}).`
     return { error, field: fieldOf(res.status, error) }
   }
+  if (typeof said?.id === 'string' && typeof said.email === 'string') signedInTo(said)
   await changed(fetcher)
   return { account: said ?? undefined }
 }

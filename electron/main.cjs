@@ -901,8 +901,8 @@ ipcMain.on('mail:clear-page-storage', event => {
     },
   ).finally(() => clearTimeout(late));
 });
-// The accounts signed in to, as the page knows them (ids and addresses): one signed out of and signed in to again has its
-// copies kept again.
+// A sign-in the page saw complete (Google's, Microsoft's, IMAP's, GNOME's): the account's id and address, whose copies
+// are kept again. Only this lifts a sign-out's refusal, never the accounts the page lists (src/accounts.ts signedInTo).
 ipcMain.on('mail:signed-in', (event, addresses) => fromPage(event) && pageCopies.signedIn(addresses));
 // An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. Its copies'
 // files go, and Chromium's cache, which keeps the pictures of mail shown with its pictures loaded, with the cookies those
@@ -910,7 +910,7 @@ ipcMain.on('mail:signed-in', (event, addresses) => fromPage(event) && pageCopies
 ipcMain.on('mail:signed-out', (event, accounts) => {
   if (!fromPage(event)) return;
   // The copies kept under its id, and under its address when no other account has that (the page tells): none kept
-  // under them again until it is signed in to again ('mail:signed-in'), or Mail starts again.
+  // under them again until a sign-in to it completes ('mail:signed-in'), or Mail starts again.
   for (const account of Array.isArray(accounts) ? accounts : []) if (typeof account === 'string') pageCopies.eraseAccount(account);
   const ses = session.defaultSession;
   void ses.clearCache().catch(() => {});
