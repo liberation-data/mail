@@ -171,7 +171,7 @@ describe('Settings › On-device AI', () => {
   it('says where Fornax4j’s fornax command is when no install record names it, to update Studio, and else to start it by that path (#805)', () => {
     const { text, html } = render({ ...notRunning, stuck: 'all-users', launcher: '/usr/local/bin/fornax' })
     expect(text).toContain('Fornax4j isn’t running')
-    expect(text).toContain('Fornax4j’s fornax command is at /usr/local/bin/fornax, from a Fornax4j Studio that doesn’t say where it is, so Mail can’t start it. Update Fornax4j Studio, and Mail starts it by itself. Until then, start it in a terminal, and Mail finds it:')
+    expect(text).toContain('Fornax4j’s fornax command is at /usr/local/bin/fornax, from an older Fornax4j Studio, so Mail can’t start it. Update Fornax4j Studio, and Mail starts it by itself. Until then, start it in a terminal, and Mail finds it:')
     // By the launcher's own path, as fornax-api never looks on PATH.
     expect(code(html)).toBe('/usr/local/bin/fornax server')
     expect(text).not.toMatch(/isn’t installed|fornax4j\.org|all users/)
@@ -182,10 +182,11 @@ describe('Settings › On-device AI', () => {
   it('says Fornax4j Studio has moved, where it was, and to open it once, with no command to run (#805)', () => {
     const { text, html } = render({ ...notRunning, stuck: 'install-moved', app: '/Applications/Fornax4j Studio.app' })
     expect(text).toContain('Fornax4j Studio has moved')
-    expect(text).toContain('Fornax4j Studio has moved or been removed since it was last opened (it was at /Applications/Fornax4j Studio.app), so Mail can’t start Fornax4j. Open Fornax4j Studio once, where it is now, and Mail starts Fornax4j by itself.')
-    // No terminal command, no install offer, no Start button: opening Studio is the fix.
+    expect(text).toContain('Fornax4j Studio has moved or been removed since it was last opened (it was at /Applications/Fornax4j Studio.app), so Mail can’t start Fornax4j. Open Fornax4j Studio once, where it is now, and Mail starts Fornax4j by itself. If you removed it, you can get it again at')
+    // No terminal command, no install offer, no Start button: opening Studio is the fix, or getting it again where it is gone.
     expect(html).not.toContain('<code')
-    expect(text).not.toMatch(/isn’t installed|fornax4j\.org|terminal/)
+    expect(html).toContain('href="https://fornax4j.org/"')
+    expect(text).not.toMatch(/isn’t installed|terminal/)
     expect(html).toContain('Check again</button>')
     expect(html).not.toContain('Start Fornax4j</button>')
     // Where the service doesn't say where it was: the same, without it.

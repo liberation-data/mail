@@ -135,11 +135,17 @@ function absent({ stuck, version, needs, restart, launcher, app }: ModelsStatus)
     case 'all-users':
       // A Fornax4j Studio package from before it wrote the machine's install record: no record names the launcher, so
       // fornax-api doesn't start it (fornax4j#1457). A Studio that writes one is started by Mail itself.
-      return ['Fornax4j isn’t running', `Fornax4j’s fornax command is ${launcher ? `at ${launcher}` : 'installed for all users'}, from a Fornax4j Studio that doesn’t say where it is, so Mail can’t start it. Update Fornax4j Studio, and Mail starts it by itself. Until then, start it in a terminal, and Mail finds it:`]
+      return ['Fornax4j isn’t running', `Fornax4j’s fornax command is ${launcher ? `at ${launcher}` : 'installed for all users'}, from an older Fornax4j Studio, so Mail can’t start it. Update Fornax4j Studio, and Mail starts it by itself. Until then, start it in a terminal, and Mail finds it:`]
     case 'install-moved':
       // Studio writes its install record each time it opens: opened once where it is now, Mail starts Fornax4j itself.
-      // Mail has no way to open Studio, so the fix is said, not offered as a button.
-      return ['Fornax4j Studio has moved', `Fornax4j Studio has moved or been removed since it was last opened${app ? ` (it was at ${app})` : ''}, so Mail can’t start Fornax4j. Open Fornax4j Studio once, where it is now, and Mail starts Fornax4j by itself.`]
+      // Mail has no way to open Studio, so the fix is said, not offered as a button; one removed is got again.
+      return [
+        'Fornax4j Studio has moved',
+        <>
+          Fornax4j Studio has moved or been removed since it was last opened{app ? ` (it was at ${app})` : ''}, so Mail can’t start Fornax4j. Open Fornax4j Studio once, where it is now, and Mail starts Fornax4j by itself. If you removed it, you can get it again at{' '}
+          <a href="https://fornax4j.org/" target="_blank" rel="noreferrer">fornax4j.org</a>.
+        </>,
+      ]
     case 'not-here':
       return ['Fornax4j isn’t running', 'Mail can’t start it on Windows yet. Start it in a terminal, and Mail finds it by itself.']
     default:

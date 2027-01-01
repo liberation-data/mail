@@ -124,8 +124,8 @@ data class ModelsStatus(
             RUNNING -> "Fornax4j ${version ?: ""} is running on this computer$newer"
             NEEDS_UPDATE -> "Mail needs an update for this Fornax4j"
             // By the launcher's own path, as fornax-api never looks on PATH, where another fornax could come first.
-            else -> if (stuck == Stuck.ALL_USERS.json) "Fornax4j's fornax command is ${launcher?.let { "at $it" } ?: "installed for all users"}, from a Fornax4j Studio that doesn't say where it is, so Mail can't start it: update Fornax4j Studio, or run ${launcher ?: "fornax"} server"
-                else if (stuck == Stuck.MOVED.json) "Fornax4j Studio has moved or been removed since it was last opened${app?.let { " (it was at $it)" } ?: ""}: open Fornax4j Studio once, and Mail starts Fornax4j by itself"
+            else -> if (stuck == Stuck.ALL_USERS.json) "Fornax4j's fornax command is ${launcher?.let { "at $it" } ?: "installed for all users"}, from an older Fornax4j Studio, so Mail can't start it: update Fornax4j Studio, or run ${launcher ?: "fornax"} server"
+                else if (stuck == Stuck.MOVED.json) "Fornax4j Studio has moved or been removed since it was last opened${app?.let { " (it was at $it)" } ?: ""}: open Fornax4j Studio once, or get it again at fornax4j.org if you removed it, and Mail starts Fornax4j by itself"
                 else if (version != null) "Fornax4j $version is running on this computer, and Mail needs $needs or newer$newer"
                 else "No Fornax4j running on this computer: Mail starts it as it opens, or run fornax server"
         }
