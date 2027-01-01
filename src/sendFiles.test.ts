@@ -135,6 +135,64 @@ it('one removed while it is looked for, or as it couldn’t be, is put back, and
   expect(list.remove(list.rows[0]!.key)).toBeNull()
 })
 
+describe('a draft’s files, which may have gone with its account (#864)', () => {
+  /** A list with plan.pdf attached; its service then loses what it had, and answers each look as it is told to. */
+  const lost = async () => {
+    const backend = memoryFiles()
+    const keep = vi.spyOn(backend, 'keep')
+    const list = createSendFiles({ backend, drafts: createDrafts({ backend: memoryBackend() }) })
+    const files = list.open('d1', [])
+    files.add([{ file: new File(['abc'], 'plan.pdf'), name: 'plan.pdf' }])
+    await vi.waitFor(() => expect(files.kept()).toHaveLength(1))
+    const id = files.kept()[0]!
+    const looks: (() => void)[] = []
+    const read = vi.spyOn(backend, 'read').mockImplementation(ids => new Promise(ok => void looks.push(() => ok({ files: [], missing: [...ids] }))))
+    return { list, files, id, keep, read, looks }
+  }
+  const quietly = () => new Promise(r => setTimeout(r, 20))
+
+  it('are on their way from the start, looked for once the draft is saved, and uploaded again', async () => {
+    const { files, id, read, looks } = await lost()
+    let saved = () => {}
+    files.lookAgain(new Promise<void>(ok => (saved = ok)))
+    expect([files.coming, files.ids(), files.kept()]).toEqual([true, [id], []])
+    await quietly()
+    expect(read).not.toHaveBeenCalled()
+    saved()
+    await vi.waitFor(() => expect(looks).toHaveLength(1))
+    // Signed out of again meanwhile: looked for again, though this look hasn't ended.
+    files.lookAgain(Promise.resolve())
+    await vi.waitFor(() => expect(looks).toHaveLength(2))
+    looks.forEach(answer => answer())
+    await vi.waitFor(() => expect(files.kept()).toHaveLength(1))
+    expect(files.kept()).not.toEqual([id])
+  })
+
+  it('one taken off before is looked for as it is put back', async () => {
+    const { files, id, looks } = await lost()
+    const putBack = files.remove(files.rows[0]!.key)!
+    files.lookAgain(Promise.resolve())
+    putBack()
+    expect(files.coming).toBe(true)
+    looks[0]!()
+    await vi.waitFor(() => expect(files.kept()).toHaveLength(1))
+    expect(files.kept()).not.toEqual([id])
+  })
+
+  it('dropped as they are looked for, none is uploaded, and nothing is told of them', async () => {
+    const { list, files, keep, looks } = await lost()
+    const told = vi.fn()
+    files.watch(told)
+    files.lookAgain(Promise.resolve())
+    await vi.waitFor(() => expect(looks).toHaveLength(1))
+    list.drop('d1')
+    looks[0]!()
+    await quietly()
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(told).not.toHaveBeenCalled()
+  })
+})
+
 it('a received file dragged on a forward whose files aren’t known yet is on it once, when they are; no more are taken than fit (#158)', async () => {
   const file = { id: 'gmail:me@example.org:m:1:a:1', name: 'falls.jpg', kind: 'photo' as const, size: '3 KB', tags: [] }
   const other = { ...file, id: 'a-2', name: 'form.pdf' }

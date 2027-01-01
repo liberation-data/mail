@@ -14,8 +14,10 @@ import { draftAsOpened, draftBcc, draftSentElsewhere, loadBodies, loadDraft, loa
 import type { NoText, SentElsewhere } from './source'
 import { openComposer, originalRoute, outbox, takenBack } from './outbox'
 import { composeWait } from './outboxLog'
-import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, overLimit, serverDraftOf, serverDraftRoute, triesBefore, useTooLarge } from './drafts'
+import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, overLimit, serverDraftOf, serverDraftRoute, triesBefore } from './drafts'
 import { guardClose } from './closeGuard'
+import { useKeeping } from './keeping'
+import type { Unkept } from './keeping'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { accountName, accountNamed, accountShown, addressOf, canSendFrom, refreshAccounts, useAccounts } from './accounts'
@@ -844,7 +846,7 @@ export function Compose() {
           return sendFiles.drop(draftId.current)
         }
         // Not with its account signed out of (#864): it isn't kept, as the person was told before closing it.
-        if ((waits.current || asksVersion.current) && !noAccountNow.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
+        if ((waits.current || asksVersion.current) && !keeping.signedOut()) toast.show({ message: 'Not sent. The message is in Drafts.' })
         const last = now()
         if (isBlank(last)) void drafts.remove(last.id)
         else {
@@ -910,44 +912,30 @@ export function Compose() {
       came.current = []
     })
   /*
-   * Too large to keep (#445): said below what is written, until a change fits. Closing the window then would lose what
-   * isn't saved, so it asks first, Cancel the default, as closing Mail with messages in the Outbox does.
+   * Too large to keep (#445), or its account signed out of (#864): said below what is written, until it is kept. Closing
+   * the window then would lose what isn't, so it asks first, Cancel the default, as closing Mail with messages in the
+   * Outbox does.
    */
-  const tooLarge = useTooLarge(drafts, draftId.current)
+  const keeping = useKeeping({
+    drafts,
+    id: draftId.current,
+    from,
+    noAccount,
+    accounts,
+    wanted: () => !finished.current && (changed.current || (!elsewhere && files.rows.length > 0)),
+    now,
+    keep: nameFiles,
+    files,
+  })
+  const { tooLarge } = keeping
   const [closeAsked, setCloseAsked] = useState(false)
   const closeAnyway = useRef(false)
-  // Nor is one whose account is signed out of (#864): asked about too. Signed in to again, it is saved as it is then.
-  const noAccountNow = useRef(noAccount)
-  // So is one no account was chosen for, which goes from another once its own is gone: what was saved of it went with that.
-  // Every account it went from: it may have moved before, as its own was refused, and that one be signed out of later.
-  const wentFrom = useRef(new Set<string>())
-  const unkept = useRef(false)
-  useEffect(() => {
-    noAccountNow.current = noAccount
-    if (from) wentFrom.current.add(from)
-    for (const was of wentFrom.current) {
-      if (!accounts || accountNamed(was, accounts.accounts)) continue
-      wentFrom.current.delete(was)
-      unkept.current = true
-    }
-    if (!unkept.current || !from || noAccount) return
-    unkept.current = false
-    if (finished.current || !(changed.current || (!elsewhere && files.rows.length))) return
-    // Its files went with what was saved of it, unless this save came first: looked for once it is answered, and kept again.
-    void nameFiles().then(() => {
-      if (!finished.current) files.lookAgain(true)
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [noAccount, from, accounts])
   /** Why closing the window asks: what it was as it did, as the account may come back meanwhile. */
-  const [closeWhy, setCloseWhy] = useState<'large' | 'account'>('large')
+  const [closeWhy, setCloseWhy] = useState<Unkept>('large')
   useEffect(() => {
     if (!id) return
-    // Measured as closing saves it, so one written just now, not yet tried, asks too.
     return guardClose(id, () => {
-      if (finished.current || closeAnyway.current || !changed.current) return true
-      const last = now()
-      const why = noAccountNow.current && !isBlank(last) ? 'account' : drafts.tooLargeToSave(draftId.current, { ...last, open: false }) ? 'large' : null
+      const why = finished.current || closeAnyway.current || !changed.current ? null : keeping.lost()
       if (!why) return true
       setCloseWhy(why)
       setCloseAsked(true)

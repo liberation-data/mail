@@ -230,9 +230,10 @@ export interface MessageFiles {
   /**
    * Looks again for the files made of received ones, and fetches any the service has let go of since: it does a day after
    * nothing names them, as when the window of a draft made elsewhere stays open as it opened (#157). Each is on its way meanwhile.
-   * [all]: for every file kept, as signing out of a draft's account removes them all (#864); one chosen here is uploaded again.
+   * [saved]: for every file, once that save is answered, as signing out of a draft's account removes them all (#864); one
+   * chosen here is uploaded again. On their way from now, so Send waits, and a window closed meanwhile still gets them.
    */
-  lookAgain(all?: boolean): void
+  lookAgain(saved?: Promise<unknown>): void
   /** Fetches and looks for what a draft opened again named. Asked twice, it does it once. */
   start(): void
   readonly coming: boolean
@@ -275,6 +276,9 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
     const asks = new Map<string, (signal: AbortSignal) => Promise<Kept>>()
     const stops = new Map<string, AbortController>()
     let started = false
+    let dropped = false
+    /** How many times every file may have gone with an account (`lookAgain`): one taken off before isn't known to be there. */
+    let lost = 0
 
     const opened = (value: string): Row => {
       const key = crypto.randomUUID()
@@ -319,7 +323,8 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
     }
     /** Looks for the files a draft named: the service may have let one go, or have more to say of it than its id. */
     const look = async (ids: readonly string[]) => {
-      const row = (id: string) => rows.find(r => r.id === id)
+      // Dropped meanwhile: fetched and told of, a file would make the draft again.
+      const row = (id: string) => (dropped ? undefined : rows.find(r => r.id === id))
       try {
         const { files, missing } = await backend.read(ids)
         for (const k of files) if (row(k.id)) patch(row(k.id)!.key, { ...arrived(k), error: undefined, again: undefined })
@@ -400,6 +405,7 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
         if (!row) return null
         const before = rows.slice(0, at)
         const had = new Set(rows.map(r => r.key))
+        const lostThen = lost
         stop(key)
         set(rows.filter(r => r.key !== key))
         told('changed')
@@ -412,10 +418,11 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
           // Where it was: after the nearest file before it that is still there.
           const after = before.findLast(r => rows.some(x => x.key === r.key))
           const to = after ? rows.findIndex(r => r.key === after.key) + 1 : 0
-          set([...rows.slice(0, to), row, ...rows.slice(to)])
-          told('changed')
           // What was found of it while it was off went nowhere.
-          if (row.state === 'coming') void look([row.id!])
+          const unsure = row.state === 'coming' || (row.state === 'kept' && lost !== lostThen)
+          set([...rows.slice(0, to), unsure ? { ...row, state: 'coming' } : row, ...rows.slice(to)])
+          told('changed')
+          if (unsure) void look([row.id!])
         }
       },
       again(key) {
@@ -425,11 +432,14 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
         if (row.id) void look([row.id])
         else run(key)
       },
-      lookAgain(all = false) {
-        const ids = rows.flatMap(r => (r.state === 'kept' && r.id && (all || (r.received && asks.has(r.key))) ? [r.id] : []))
+      lookAgain(saved) {
+        if (saved) lost++
+        // One being looked for too: it may be found just before it goes.
+        const ids = rows.flatMap(r => (r.id && (saved ? r.state === 'kept' || r.state === 'coming' : r.state === 'kept' && r.received && asks.has(r.key)) ? [r.id] : []))
         if (!ids.length) return
         set(rows.map(r => (r.id && ids.includes(r.id) ? { ...r, state: 'coming' as const } : r)))
-        void look(ids)
+        if (saved) void saved.then(() => look(ids))
+        else void look(ids)
       },
       start() {
         if (started) return
@@ -446,7 +456,10 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
       watch(next) {
         told = next
       },
-      drop: () => [...stops.keys()].forEach(stop),
+      drop() {
+        dropped = true
+        ;[...stops.keys()].forEach(stop)
+      },
     }
     return list
   }

@@ -325,6 +325,90 @@ describe('From, with aliases', () => {
       expect(form.textContent).toContain('This file isn’t on this computer any more')
     })
 
+    describe('while it is saved from another, its files gone with its account', () => {
+      let held: Map<string, string>
+      let answer: () => void
+      /** A message with plan.pdf on it, moved to Kit's account as Ada's goes, that save not answered until [answer]. */
+      const moved = async () => {
+        const others = globalThis.fetch
+        held = new Map()
+        let made = 0
+        const waits = new Promise<void>(ok => (answer = ok))
+        const json = (id: string) => ({ id, name: held.get(id), type: 'application/pdf', size: 3, kind: 'pdf' })
+        vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+          const url = new URL(input, 'http://mail')
+          if (init?.method === 'PUT' && url.pathname.startsWith('/api/drafts/') && JSON.parse(init.body as string).account === KIT) await waits
+          if (url.pathname !== '/api/outgoing') return others(input, init)
+          if (init?.method === 'POST') {
+            const id = `f${++made}`
+            held.set(id, url.searchParams.get('name')!)
+            return Response.json(json(id))
+          }
+          const ids = url.searchParams.get('ids')!.split(',')
+          return Response.json({ files: ids.filter(i => held.has(i)).map(json), missing: ids.filter(i => !held.has(i)) })
+        }))
+        await compose('new=tess%40example.com')
+        const { drafts } = await import('./drafts')
+        const form = document.querySelector<HTMLElement>('form.compose')!
+        fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: 'Plans' } })
+        await write('Here it is.')
+        fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['abc'], 'plan.pdf')] } })
+        await waitFor(() => expect(drafts.items[0]?.attachments).toEqual(['f1']), { timeout: 3000 })
+        held.clear()
+        await now([gmail(KIT)])
+        return { drafts, form }
+      }
+
+      it('Send waits for them, and it goes with them as they are kept again', async () => {
+        const { form } = await moved()
+        const { outbox } = await import('./outbox')
+        fireEvent.click(within(form).getByRole('button', { name: 'Send' }))
+        expect(outbox.items).toEqual([])
+        await act(async () => answer())
+        await waitFor(() => expect(outbox.items.map(i => [i.message.account, i.message.attachments])).toEqual([[KIT, ['f2']]]), { timeout: 3000 })
+      })
+
+      it('its window closed then, they are kept again in its draft', async () => {
+        const { drafts } = await moved()
+        expect(await close()).toBeNull()
+        await waitFor(() => expect(windows()).toBe(0))
+        await act(() => new Promise(r => setTimeout(r, 50)))
+        await act(async () => answer())
+        await waitFor(() => expect(drafts.items).toMatchObject([{ account: KIT, open: false, attachments: ['f2'] }]), { timeout: 3000 })
+      })
+    })
+
+    it('a forward left as it opened is no draft still, closed as its file is looked for once its account is back', async () => {
+      const others = globalThis.fetch
+      let found = () => {}
+      let fetched = 0
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = decodeURIComponent(input)
+        if (url.startsWith('/api/outgoing?attachment=')) return Response.json({ id: `f${++fetched}`, name: 'lease.pdf', type: 'application/pdf', size: 3, kind: 'pdf' })
+        if (url.startsWith('/api/outgoing?ids=')) return new Promise<Response>(ok => (found = () => ok(Response.json({ files: [], missing: ['f1'] }))))
+        const res = await others(input, init)
+        if (!url.startsWith('/api/threads') || url.endsWith('/bodies')) return res
+        const page = await res.json()
+        for (const t of page.threads) for (const m of t.messages) m.attachments = [{ id: 'att:1', name: 'lease.pdf', mimeType: 'application/pdf', size: 3, inline: false, local: false, kind: 'pdf' }]
+        return Response.json(page)
+      }))
+      await compose(`forward:${THREAD}`)
+      const { drafts } = await import('./drafts')
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.attachments])).toEqual([[ADA, ['f1']]]), { timeout: 3000 })
+      await now([gmail(KIT)])
+      await now([gmail(ADA), gmail(KIT)])
+      await waitFor(() => expect(vi.mocked(globalThis.fetch).mock.calls.some(([url]) => String(url).startsWith('/api/outgoing?ids='))).toBe(true))
+      expect(await close()).toBeNull()
+      await waitFor(() => expect(windows()).toBe(0))
+      await waitFor(() => expect(drafts.items).toEqual([]))
+      await act(async () => {
+        found()
+        await new Promise(r => setTimeout(r, 1300))
+      })
+      expect(drafts.items).toEqual([])
+      expect(fetched).toBe(1)
+    })
+
     it('one with nothing written closes without asking', async () => {
       const { from } = await compose('new')
       await fromKit(from)
