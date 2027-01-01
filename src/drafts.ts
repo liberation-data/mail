@@ -35,7 +35,7 @@ import { COPY_PREFIXES, copyStorage } from './pageStorage'
 import { useSyncExternalStore } from 'react'
 import { answerRoute, newMessageRoute } from './compose'
 import type { ComposeMode } from './compose'
-import { addressesKept, isCopyOf, isSignedOutOf, whenSignedOut } from './accounts'
+import { accountsKept, isCopyOf, isSignedOutOf, whenSignedOut } from './accounts'
 import type { SignedOut } from './accounts'
 import { SOURCE } from './source'
 import { threadById } from './store'
@@ -1043,7 +1043,7 @@ export async function reopenDrafts(drafts: Drafts, open: (route: string) => void
 /** The app's drafts: the service's with real mail; the made-up mail's are kept only while the page is open. */
 export const drafts = createDrafts(
   SOURCE === 'service'
-    ? { backend: serviceBackend(), copies: pageCopies(), accounts: addressesKept }
+    ? { backend: serviceBackend(), copies: pageCopies(), accounts: accountsKept }
     : { backend: memoryBackend() },
 )
 whenSignedOut(out => drafts.forgetAccount(out))

@@ -170,13 +170,13 @@ class MicrosoftAccountsTest {
     }
 
     @Test
-    fun `an address Mail has as another kind of account isn't added again as Microsoft's`() {
+    fun `an address Mail has as another kind of account is added as Microsoft's too, beside it (#840)`() {
         // No sync: the Gmail account's would reach for Google.
         val accounts = accounts(sync = false)
         accounts.add(SignedIn(ms.email, json.createObjectNode().put("refresh_token", "rt-g").put("token", "at").put("account", ms.email)))
         signIn(accounts)
-        assertEquals("failed", accounts.signInState?.state)
-        assertTrue("already has ${ms.email} from Gmail" in accounts.signInState?.error.orEmpty())
-        assertEquals(listOf("gmail"), accounts.all().map { it.provider })
+        assertEquals("signed-in", accounts.signInState?.state)
+        assertEquals(listOf("gmail" to ms.email, "microsoft" to "${ms.email}/microsoft"), accounts.all().map { it.provider to it.handle })
+        assertEquals("microsoft:${ms.email}", accounts.idOf("${ms.email}/microsoft"))
     }
 }

@@ -343,6 +343,63 @@ describe('signing out drops what the page keeps of the account', () => {
       expect(Object.keys(localStorage).sort()).toEqual([FOLD('ada@example.org.au'), FOLD(BOB), FOLD('nada@example.org'), 'mail.newestFirst'])
     })
 
+    it('of two accounts at one address, each called its own name, signing out of either drops its copies alone (#840)', async () => {
+      const named: Record<string, string> = { [`gmail:${ADA}`]: ADA, [`imap:${ADA}`]: `${ADA}/imap`, [`gmail:${BOB}`]: BOB }
+      let listed = Object.keys(named)
+      const others = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = decodeURIComponent(input)
+        if (url === '/api/accounts') return Response.json({ accounts: listed.map(id => ({ id, email: id.slice(id.indexOf(':') + 1), handle: named[id], name: null, state: 'signed-in', provider: id.slice(0, id.indexOf(':')), contacts: null })), canSignIn: true, signIn: null })
+        if (init?.method === 'DELETE' && url.startsWith('/api/accounts/')) {
+          listed = listed.filter(id => `/api/accounts/${id}` !== url)
+          return Response.json({ revoked: true })
+        }
+        return others(input, init)
+      }))
+      const cancelling = { message: { to: 'kai@example.org', subject: 'Cancelled: Planning', text: '', html: '', sendId: 'send-00000000imap', cancel: { event: `imap:${ADA}:o:0123456789abcdef0123456789abcdef`, sequence: 0 } }, route: 'invite', toShown: 'Kai Lund', tries: 1, state: { k: 'failed', error: 'No.' } }
+      localStorage.setItem('mail.draftCopy:d-00000000000000a7', JSON.stringify(draft('d-00000000000000a7', `${ADA}/imap`)))
+      localStorage.setItem('mail.outbox:send-00000000imap', JSON.stringify(cancelling))
+      await import('./drafts')
+      await import('./outbox')
+      const { refreshAccounts, signOut } = await import('./accounts')
+      await refreshAccounts()
+      // The Gmail one: what names the address is its, and the IMAP one's stays.
+      expect((await signOut(`gmail:${ADA}`)).error).toBe(null)
+      expect(told).toEqual([[`gmail:${ADA}`, ADA]])
+      expect(fileKeys()).toEqual(['draft:d-00000000000000a7', 'draft:d-00000000000000b1', 'outbox:send-0000000000b1', 'outbox:send-00000000imap'])
+      expect((await signOut(`imap:${ADA}`)).error).toBe(null)
+      expect(told.at(-1)).toEqual([`imap:${ADA}`, `${ADA}/imap`])
+      expect(fileKeys()).toEqual(['draft:d-00000000000000b1', 'outbox:send-0000000000b1'])
+    })
+
+    it('a sign-in that completes as another account of its name is signed out of counts at once, before a list has it (#840)', async () => {
+      // The service had the Gmail account gone when the IMAP one was added, which is so called by the address; no list says so yet.
+      let listed = [`gmail:${ADA}`, `gmail:${BOB}`]
+      const row = (id: string) => ({ id, email: id.slice(id.indexOf(':') + 1), handle: id.slice(id.indexOf(':') + 1), name: null, state: 'signed-in', provider: id.slice(0, id.indexOf(':')), contacts: null })
+      let gone: (r: Response) => void = () => {}
+      const others = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = decodeURIComponent(input)
+        if (init?.method === 'DELETE' && url.startsWith('/api/accounts/')) return new Promise<Response>(r => (gone = r))
+        if (url === '/api/accounts/gnome' && init?.method === 'POST') return Response.json(row(`imap:${ADA}`))
+        if (url === '/api/accounts') return Response.json({ accounts: listed.map(row), canSignIn: true, signIn: null })
+        return others(input, init)
+      }))
+      await import('./drafts')
+      await import('./outbox')
+      const { addGnomeAccount, isSignedOutOf, refreshAccounts, signOut } = await import('./accounts')
+      await refreshAccounts()
+      const out = signOut(`gmail:${ADA}`)
+      await waitFor(() => expect(gone.length).toBe(1))
+      await addGnomeAccount('gnome-1')
+      listed = [`gmail:${BOB}`]
+      gone(Response.json({ revoked: true }))
+      expect((await out).error).toBe(null)
+      expect(told).toEqual([[`gmail:${ADA}`]])
+      expect(fileKeys()).toContain('draft:d-00000000000000a1')
+      expect([isSignedOutOf(ADA), isSignedOutOf(ADA, `gmail:${ADA}`)]).toEqual([false, true])
+    })
+
     it('signing out of one of two accounts of one address keeps the other’s draft and Outbox message', async () => {
       // Made-up: an IMAP and a Microsoft account of Ada's address, and Bob's.
       let listed = [`imap:${ADA}`, `microsoft:${ADA}`, `gmail:${BOB}`]

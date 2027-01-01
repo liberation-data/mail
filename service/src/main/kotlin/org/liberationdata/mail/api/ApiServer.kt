@@ -109,7 +109,7 @@ import java.util.concurrent.TimeUnit
  *
  *   GET /api/threads?place=inbox|quiet|flagged|sent|drafts|archive|trash|spam|media&limit=100&before=<cursor>
  *       { me, mine, threads: [ThreadJson], next: <before for the next page> | null, total: <threads in the place>,
- *         totals: { <account address>: <its threads in the place> } }. Of one time, by id; a page's `next` names its last
+ *         totals: { <what the app calls the account (its address, as a rule)>: <its threads in the place> } }. Of one time, by id; a page's `next` names its last
  *         thread's time and id ([PageCursor]), so none of one time is skipped at its end; a time alone is taken too
  *   GET /api/threads?place=…&through=<id>,<id>…
  *                                       the first page, made as long as it takes to hold the newest of those threads and
@@ -339,7 +339,7 @@ data class ThreadJson(
     val messageCount: Long,
     val latest: LatestJson,
     val messages: List<MessageJson>,
-    /** The address of the account it is in. */
+    /** What the app calls the account it is in: its address, as a rule ([org.liberationdata.mail.accounts.named]). */
     val account: String? = null,
     /** The conversation it is part of (the store's ThreadNode.conversation, or its own id): the app shows one row for each. */
     val conversation: String? = null,
@@ -363,7 +363,7 @@ data class BodyJson(
     val apart: Boolean = false,
 )
 /**
- * A message being written (#42), as Compose saves it and opens it again: [DraftNode] with its account as an address.
+ * A message being written (#42), as Compose saves it and opens it again: [DraftNode] with its account as the app calls it.
  * `modifiedAt` is set by the service when it is kept.
  */
 data class DraftJson(
@@ -482,7 +482,9 @@ class ApiServer(
     private fun serviceOf(account: String?): String = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
     private fun outboxOf(account: String): Outbox? = if (accounts != null) accounts.run(account)?.outbox else outbox
     private fun engineOf(account: String?): MailSync? = if (accounts != null) account?.let { accounts.run(it)?.engine } else sync
-    /** The account with the address [email]: of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
+    /** What the app calls [account] ([Accounts.handles]). */
+    private fun nameOf(account: String): String = accounts?.handles()?.get(account) ?: Ids.emailOf(account)
+    /** The account the app calls [email], or at that address ([Accounts.idOf]): of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
     private fun accountByAddress(email: String): String =
         accounts?.idOf(email) ?: shown().firstOrNull { Ids.emailOf(it) == email.trim().lowercase() } ?: Ids.account(email)
     /** The addresses of the accounts shown, then their aliases (#275): each is "me". */
@@ -743,7 +745,7 @@ class ApiServer(
         // Each account's own count too, by address, for its mailboxes in the sidebar (Inbox under each account), and how
         // many of them are down to [at].
         val counts = shown.map { if (at == null) store.placeCount(it, place) to 0L else store.placeCountTo(it, place, at) }
-        val totals = shown.map(Ids::emailOf).zip(counts) { email, n -> email to n.first }.toMap()
+        val totals = shown.map(::nameOf).zip(counts) { email, n -> email to n.first }.toMap()
         val rows = counts.sumOf { it.second }
         val reached = at != null && rows <= THROUGH_MOST
         val size = if (reached) maxOf(limit, rows.toInt() + THROUGH_AFTER) else limit
@@ -1389,7 +1391,7 @@ class ApiServer(
         given?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != Ids.emailOf(account).lowercase() }
 
     private fun DraftNode.json() = DraftJson(
-        id = id, rev = rev, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
+        id = id, rev = rev, account = account?.let(::nameOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
         bccFrom = bccFrom ?: adopt.orEmpty(), fromAddress = fromAddress,
         adopt = adopt?.takeIf { account != null && adopted != DraftNode.APART && store.draftCopy(id, account) == null }, openedFrom = adopt, apart = adopted == DraftNode.APART,
@@ -1557,7 +1559,7 @@ class ApiServer(
         val version = asked.change!!
         val from = store.organisedEvent(version.event)?.account?.takeIf { it in shown() } ?: return send(400, notSent(asked, null, "This invitation is no longer in Mail, so nothing more was sent."))
         val split = try {
-            invites.organised.split(asked, asked.event!!, from, accounts?.nameOf(Ids.emailOf(from)), ownAddresses(from))
+            invites.organised.split(asked, asked.event!!, from, accounts?.nameOf(Ids.emailOf(from), from), ownAddresses(from))
         } catch (e: SendRefusedException) {
             return send(400, notSent(asked, from, e.message))
         }
@@ -1638,7 +1640,7 @@ class ApiServer(
                 ?: return refused(null, "Mail isn't signed in to any account.", 503)
             if (from !in shown()) return refused(from, "Mail isn't signed in to ${Ids.emailOf(from)}.")
             try {
-                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), ownAddresses(from))
+                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from), from), ownAddresses(from))
             } catch (e: SendRefusedException) {
                 return refused(from, e.message)
             }
@@ -1653,9 +1655,11 @@ class ApiServer(
         }
         val given = answering?.first ?: inviting?.send?.copy(fromAddress = null) ?: asked
         val sendId = given.sendId ?: return send(400, mapOf("error" to "Not a message Mail can send."))
-        // From the account asked for; a reply from the account its message is in; else the first.
+        // From the event's own account, or the invitation's; the one asked for; a reply from the account its message is in; else the first.
         val shown = shown()
-        val account = given.account?.let(::accountByAddress)
+        val account = inviting?.event?.account
+            ?: asked.invite?.let { Ids.accountOf(it.message) }
+            ?: given.account?.let(::accountByAddress)
             ?: given.inReplyTo?.let(Ids::accountOf)
             ?: shown.firstOrNull()
             ?: return send(503, mapOf("error" to "Mail isn't signed in to any account."))
@@ -1823,7 +1827,7 @@ class ApiServer(
             val ms = shown[t.id].orEmpty()
             ThreadJson(
                 id = t.id,
-                account = Ids.emailOf(t.account),
+                account = nameOf(t.account),
                 conversation = t.conversationOf,
                 split = t.split,
                 subject = t.subject,

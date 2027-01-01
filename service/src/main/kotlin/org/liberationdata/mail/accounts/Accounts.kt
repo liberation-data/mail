@@ -114,10 +114,25 @@ data class AccountEntry(
     /** GNOME's own id for an IMAP account added from its Online Accounts (#308): its password is asked of GNOME at each sign-in, and never kept here. Written only when set, as a Mail from before can't read a list that has it. */
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val gnome: String? = null,
+    /** What the app calls it ([named]), where another account had its address as it was added ([with]); null: its address. Written only when set, as [gnome] is. */
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val handle: String? = null,
 )
 
 /** The account's id in the store: `gmail:<address>`, `imap:<address>` or `microsoft:<address>`. */
 val AccountEntry.id: String get() = Ids.account(email, provider)
+
+/**
+ * What the app and the service call the account between them, in a draft, the Outbox, a route and the sidebar (#840): its
+ * address, unless another account of that address has that; then `<address>/<provider>`, which no address is, as a domain
+ * has no slash. It stays the same for as long as the account is listed, whatever others come and go, and never says another's.
+ */
+val AccountEntry.named: String get() = handle ?: email
+
+/** The list with [entry] added, under a name no other on it has ([named]); as it is when it has that account already. */
+internal fun List<AccountEntry>.with(entry: AccountEntry): List<AccountEntry> =
+    if (any { it.id == entry.id }) this
+    else this + entry.copy(handle = if (any { it.named == entry.email }) "${entry.email}/${entry.provider}" else null)
 
 /**
  * An IMAP account listed again from the store, which doesn't have its servers ([Accounts.migrate]): there is nothing to
@@ -147,15 +162,24 @@ class AccountList(private val file: Path) {
     @Volatile var known: List<String> = emptyList()
         private set
 
+    /** What the app calls each ([AccountEntry.named]), by its id, as last read or saved: asked for with every thread sent to it. */
+    @Volatile var handles: Map<String, String> = emptyMap()
+        private set
+
+    private fun noted(entries: List<AccountEntry>) {
+        known = entries.map { it.id }
+        handles = entries.associate { it.id to it.named }
+    }
+
     @Synchronized
-    fun all(): List<AccountEntry> = (if (Files.isRegularFile(file)) json.readValue<List<AccountEntry>>(file.toFile()) else expected).also { them -> known = them.map { it.id } }
+    fun all(): List<AccountEntry> = (if (Files.isRegularFile(file)) json.readValue<List<AccountEntry>>(file.toFile()) else expected).also(::noted)
 
     fun exists() = Files.isRegularFile(file)
 
     @Synchronized
     fun save(entries: List<AccountEntry>) {
         writeOwnerOnly(file, json.writerWithDefaultPrettyPrinter().writeValueAsBytes(entries))
-        known = entries.map { it.id }
+        noted(entries)
     }
 
     @Synchronized
@@ -489,6 +513,8 @@ data class AccountView(
     val gnome: Boolean = false,
     /** When a sign-in to it last completed: as the service started, when that was before; null while it is signed out, or while its sign-in from before can't be read, as it may be (#844). */
     val signedInAt: RunTime? = null,
+    /** What a draft, a message to send and a thread call it ([AccountEntry.named]). */
+    val handle: String = email,
 )
 
 /**
@@ -856,7 +882,7 @@ class Accounts(
         val old = FileTokenStore(tokenFile).takeIf { Files.isRegularFile(tokenFile) }?.read()
         val oldEmail = old?.path("account")?.asText("")?.ifEmpty { null } ?: stored.singleOrNull()?.takeIf { it.provider == "gmail" }?.email
         // The store's first: a token's address it has as another kind stays that.
-        list.expected = (stored + listOfNotNull(oldEmail?.let { AccountEntry(it.lowercase()) })).distinctBy { it.email }
+        list.expected = stored + listOfNotNull(oldEmail?.lowercase()?.takeIf { e -> stored.none { it.email == e } }?.let { AccountEntry(it) })
         if (old == null || oldEmail == null || !old.hasNonNull("refresh_token")) return list.save(list.all())
         moving = move@{
             try {
@@ -879,10 +905,10 @@ class Accounts(
         if (keyring.state == KeyringState.OPEN) moving?.invoke()
     }
 
-    /** The store's accounts as the list has them, one to an address: the Gmail one, should it have another there too. */
+    /** The store's accounts as the list has them: of those at one address, the Gmail one first, which then has the address as its name. */
     private fun stored(): List<AccountEntry> =
         store.accounts().map { AccountEntry(it.email.lowercase(), provider = Ids.providerOf(it.id)) }
-            .groupBy { it.email }.values.map { its -> its.firstOrNull { it.provider == "gmail" } ?: its.first() }
+            .sortedBy { it.provider != "gmail" }.fold(emptyList()) { all, e -> all.with(e) }
 
     /**
      * A list [migrate] made again before #837 has every account as a Gmail one: one the store has only as another kind
@@ -890,30 +916,32 @@ class Accounts(
      */
     private fun putRight() {
         try {
-            val kinds = stored().associate { it.email to it.provider }
+            val stored = stored()
             val now = list.all()
-            val right = now.map { if (it.provider == "gmail") it.copy(provider = kinds[it.email] ?: it.provider) else it }
+            val right = now.map { e ->
+                // Not one the list has as the kind it is too, at the same address.
+                val kind = if (e.provider != "gmail" || stored.any { it.id == e.id }) null else stored.firstOrNull { s -> s.email == e.email && now.none { it.id == s.id } }?.provider
+                if (kind == null) e else e.copy(provider = kind)
+            }
             if (right != now) list.save(right)
         } catch (e: Exception) {
             log("The list of accounts couldn't be checked against the mail here (${e.javaClass.simpleName})")
         }
     }
 
-    /** The store's accounts not on the list, whose address isn't there either: the list has one to an address (#840). */
-    private fun unlistedOf(listed: List<AccountEntry>): List<AccountEntry> = listed.mapTo(HashSet()) { it.email }.let { there -> stored().filter { it.email !in there } }
+    /** The store's accounts not on the list. */
+    private fun unlistedOf(listed: List<AccountEntry>): List<AccountEntry> = listed.mapTo(HashSet()) { it.id }.let { there -> stored().filter { it.id !in there } }
 
     /**
      * An account in the store and not on the list has mail that nothing shows, nor removes: one signed out of while a list
-     * made wrongly had it as a Gmail account (#837) is left so. It is listed again ([listAgain]), never erased. One whose
-     * address the list has as another kind is left as it is, and only counted (#840). Only looked for here: a Keychain may
+     * made wrongly had it as a Gmail account (#837) is left so. It is listed again ([listAgain]), never erased,
+     * also where another has its address (#840). Only looked for here: a Keychain may
      * ask the person about its sign-in, and the service doesn't answer yet, which the app waits for a minute at most.
      */
     private fun findUnlisted() {
         try {
             val listed = list.all()
             val again = unlistedOf(listed)
-            val ids = (listed + again).mapTo(HashSet()) { it.id }
-            store.accounts().count { it.id !in ids }.takeIf { it > 0 }?.let { log("$it account(s) in the store not listed: another is, at the same address") }
             unlisted = again.isNotEmpty()
         } catch (e: Exception) {
             log("The accounts here couldn't be checked against the list (${e.javaClass.simpleName})")
@@ -938,7 +966,7 @@ class Accounts(
         // Looked for after, as a Keychain or KWallet that refuses says the same as one without it ([Entries.delete]).
         val (gone, kept) = again.partition { e -> runCatching { signIns.delete(e.secretName, ask = false); !kept(e) }.getOrDefault(false) }
         if (gone.isNotEmpty()) {
-            list.update { it + gone }
+            list.update { now -> gone.fold(now) { all, e -> all.with(e.copy(handle = null)) } }
             log("Listed ${gone.size} account(s) again, signed out: their mail is here")
             store.changes.publish(Changes.Kind.ACCOUNTS, gone.mapTo(HashSet()) { it.id })
         }
@@ -1256,7 +1284,7 @@ class Accounts(
             val asked = peek(it, inGnome)
             val signIn = asked.getOrNull()
             val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null, signedInAt = if (state == "signed-out") null else signedInAt[it.id] ?: clock.start.takeIf { signIn != null })
+            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null, handle = it.named, signedInAt = if (state == "signed-out") null else signedInAt[it.id] ?: clock.start.takeIf { signIn != null })
         }
         if (views.none { it.state == "signed-out" }) return Listed(views)
         // Looked at after the keyring, in this order: one not leaving now either was never signed out of, or its sign-out
@@ -1276,8 +1304,18 @@ class Accounts(
      */
     fun kept(): Set<String> = store.accounts().mapTo(HashSet()) { it.id } + ids()
 
-    /** The id of the account with the address [email], whatever its provider; null when Mail has none. */
-    fun idOf(email: String): String? = list.all().firstOrNull { it.email == email.trim().lowercase() }?.id
+    /**
+     * The id of the account called [name] ([AccountEntry.named]), or whose id it is; with none, of the first at that address, as
+     * something written before may name one that is gone. Null when Mail has none.
+     */
+    fun idOf(name: String): String? {
+        val of = name.trim().lowercase()
+        val all = list.all()
+        return (all.firstOrNull { it.named == of } ?: all.firstOrNull { it.id == of } ?: all.firstOrNull { it.email == of })?.id
+    }
+
+    /** What the app calls each account listed ([AccountEntry.named]), by its id. */
+    fun handles(): Map<String, String> = list.handles.ifEmpty { list.all().associate { it.id to it.named } }
 
     fun run(id: String): AccountRun? = runs[id]
 
@@ -1356,7 +1394,7 @@ class Accounts(
     /**
      * Get new mail: every signed-in account's sync at once, waited for up to [within] (a first sync looks for what is
      * new meanwhile; an IMAP account's takes longer, and goes on). With the keyring locked, the person is asked to unlock it
-     * first, once for all of them. Gives the accounts not checked, by address, and why; empty when all is well.
+     * first, once for all of them. Gives the accounts not checked, by what the app calls each ([AccountEntry.named]), and why; empty when all is well.
      */
     fun checkNow(within: Duration = Duration.ofSeconds(45)): Map<String, SyncProblem> {
         // Not one being signed out of: it has no work to start, which would wait for all of that, a minute or more (#678).
@@ -1367,14 +1405,14 @@ class Accounts(
         // One whose sign-in couldn't be read before and can be now: nothing else would start it. Left to the next time while
         // an account is signed out of, as that would be waited for too.
         if (leaving.isEmpty() && entries.any { !runs.containsKey(it.id) }) startAll(idle = true)
-        val asked = entries.mapNotNull { e -> runs[e.id]?.let { run -> run.checkNow(open)?.let { e.email to (run to it) } } }.toMap()
+        val asked = entries.mapNotNull { e -> runs[e.id]?.let { run -> run.checkNow(open)?.let { e.id to (run to it) } } }.toMap()
         while (asked.values.any { (run, round) -> !run.checked(round) } && System.nanoTime() < until) Thread.sleep(50)
         return entries.mapNotNull { e ->
-            val problem = asked[e.email].let { run ->
+            val problem = asked[e.id].let { run ->
                 if (run != null) run.first.problemOf(run.second)
                 else peek(e).let { if (it.exceptionOrNull() is KeyringNotOpenException) SyncProblem.LOCKED else SyncProblem.SIGN_IN.takeIf { _ -> it.getOrNull() == null } }
             }
-            problem?.let { e.email to it }
+            problem?.let { e.named to it }
         }.toMap()
     }
 
@@ -1443,9 +1481,6 @@ class Accounts(
     @Synchronized
     private fun keepMicrosoft(signed: SignedIn): AccountView {
         val email = signed.email.lowercase()
-        list.all().firstOrNull { it.email == email && it.provider != "microsoft" }?.let {
-            throw SignInFailed("Mail already has $email from ${serviceOf(it.id)}. Sign out of it first to add it as a Microsoft account.")
-        }
         checkFits(signed)
         val entry = AccountEntry(email, provider = "microsoft")
         try {
@@ -1453,9 +1488,9 @@ class Accounts(
         } catch (e: SecretNotKeptException) {
             throw SignInFailed(notKept(e, "sign-in"), e)
         }
-        list.update { now -> if (now.any { it.email == email }) now else now + entry }
+        list.update { it.with(entry) }
         if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "microsoft", email = email, subjectsJoined = true))
-        startKept(list.all().first { it.email == email })
+        startKept(list.all().first { it.id == entry.id })
         log("Signed in as $email (Microsoft)")
         return all().first { it.id == entry.id }
     }
@@ -1570,9 +1605,6 @@ class Accounts(
         // A sign-out of this address still withdrawing its access at Google finishes first: GoogleRevoke gives up within
         // about 15 s, so 30 s is ample. Past that the sign-in goes ahead anyway (a revoke still running might then end it).
         withdrawing[email]?.await(30, TimeUnit.SECONDS)
-        list.all().firstOrNull { it.email == email && it.provider != "gmail" }?.let {
-            throw SignInFailed("Mail already has $email from ${serviceOf(it.id)}. Sign out of it first to add it as Gmail.")
-        }
         checkFits(signed)
         // From here on a refresh by the work before can't replace it (SignIns).
         try {
@@ -1580,10 +1612,10 @@ class Accounts(
         } catch (e: SecretNotKeptException) {
             throw SignInFailed(notKept(e, "sign-in"), e)
         }
-        list.update { now -> if (now.any { it.email == email }) now else now + AccountEntry(email) }
+        list.update { it.with(AccountEntry(email)) }
         val id = Ids.account(email)
         if (store.account(id) == null) store.saveAccount(AccountNode(id = id, provider = "gmail", email = email, subjectsJoined = true))
-        startKept(list.all().first { it.email == email })
+        startKept(list.all().first { it.id == id })
         log("Signed in as $email")
         return all().first { it.id == id }
     }
@@ -1606,7 +1638,6 @@ class Accounts(
         } catch (e: SecretTooLargeException) {
             throw ImapSettingsException("Mail can't keep this password: ${e.message}")
         }
-        refuseOtherProvider(email)
         // Outside the lock: a server can take seconds to answer, and other accounts' changes needn't wait.
         val settings = ImapConnection.check(candidates, password)
         keyring.settle()
@@ -1623,7 +1654,7 @@ class Accounts(
                 else -> return@mapNotNull null
             }
             // One removed in GNOME and added there again has another id: offered, to go on with that.
-            GnomeAccountView(a.id, a.email, if (a.imap == null) "google" else "imap", service, mine.any { it.email == a.email && !(a.imap != null && it.serversLost) && (it.gnome == null || it.gnome == a.id) })
+            GnomeAccountView(a.id, a.email, if (a.imap == null) "google" else "imap", service, mine.any { it.email == a.email && it.provider == (if (a.imap == null) "gmail" else "imap") && !(a.imap != null && it.serversLost) && (it.gnome == null || it.gnome == a.id) })
         }.sortedBy { it.email }
     }
 
@@ -1639,7 +1670,6 @@ class Accounts(
         val settings = Presets.found(request)
         val email = Presets.checkEmail(request.email)
         refuseOwnPassword(email)
-        refuseOtherProvider(email)
         try {
             ImapConnection.check(listOf(settings), password)
         } catch (e: ImapSignInException) {
@@ -1658,17 +1688,10 @@ class Accounts(
         if (list.all().any { it.email == email && it.provider == "imap" && it.gnome == null && !it.serversLost }) throw ImapSettingsException("Mail already has $email.")
     }
 
-    private fun refuseOtherProvider(email: String) {
-        list.all().firstOrNull { it.email == email && it.provider != "imap" }?.let {
-            throw ImapSettingsException("Mail already has $email as ${if (it.provider == "microsoft") "a Microsoft" else "a Gmail"} account. Sign out of it first to add it this way.")
-        }
-    }
-
     @Synchronized
     private fun addCheckedImap(entry: AccountEntry, password: String): AccountView {
         val email = entry.email
         val settings = entry.imap!!
-        refuseOtherProvider(email)
         // Again, as it may have been signed in to by hand while its server was asked.
         if (entry.gnome != null) refuseOwnPassword(email)
         // In [add]'s order: whatever fails leaves the account's mail going on as it was.
@@ -1680,10 +1703,10 @@ class Accounts(
         addressBooks?.signedIn(entry.id)
         // The password it had from before its servers were lost: with GNOME's in use, signing out would leave it in the keyring.
         // Before the list says GNOME's: nothing uses it, and stopped or failing here, adding it again removes it.
-        if (entry.gnome != null) list.all().firstOrNull { it.email == email && it.serversLost }?.let(::removeSignIn)
-        list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings, gnome = entry.gnome) else it } else now + entry }
+        if (entry.gnome != null) list.all().firstOrNull { it.id == entry.id && it.serversLost }?.let(::removeSignIn)
+        list.update { now -> now.with(entry).map { if (it.id == entry.id) it.copy(imap = settings, gnome = entry.gnome) else it } }
         if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true, siblingsJoined = true))
-        startKept(list.all().first { it.email == email })
+        startKept(list.all().first { it.id == entry.id })
         log("Signed in as $email (${Presets.label(settings)})")
         return all().first { it.id == entry.id }
     }
@@ -1733,7 +1756,7 @@ class Accounts(
                 kept = store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { nameSignedOut(gone) } } }
                 store.forgetUnwritten(entry.id)
                 index?.removeAccount(entry.id)
-                list.update { now -> now.filterNot { it.email == entry.email } }
+                list.update { now -> now.filterNot { it.id == entry.id } }
             }
             // Off the list: what else is kept of it goes, outside the store's lock (the AI's passages are written apart).
             runCatching { forgetQuietMoves() }.onFailure { log("What Mail noted of its changes in Gmail couldn't be removed (${it.javaClass.simpleName}): removed at the next start") }

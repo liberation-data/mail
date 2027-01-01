@@ -922,7 +922,7 @@ ipcMain.on('mail:signing-out', event => {
 // page then has its localStorage cleared and written again ('mail:clear-page-storage').
 ipcMain.on('mail:signed-out', (event, account, copies, at) => {
   if (!fromPage(event)) return;
-  // The copies kept under its id, and under its address when no other account has that (the page tells): none kept
+  // The copies kept under its id, and under what it is called when no other account is called that (the page tells): none kept
   // under them again until a sign-in to it completes ('mail:signed-in'), or Mail starts again.
   for (const c of Array.isArray(copies) ? copies : []) if (typeof c === 'string') pageCopies.eraseAccount(c, at ?? null);
   // The account's id as the service has it: the note of sign-outs under way and the opened files name it so.

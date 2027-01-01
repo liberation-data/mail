@@ -4,11 +4,12 @@
  */
 import { useSyncExternalStore } from 'react'
 import { openSettings, useDesk, useToast, type Pull } from '@liberation-data/desk/react'
-import { hasSignIn, KEYRING_LOCKED, refreshAccounts, unlockKeyring, useAccounts } from './accounts'
+import { hasSignIn, KEYRING_LOCKED, nameShown, refreshAccounts, unlockKeyring, useAccounts } from './accounts'
 import { SOURCE } from './source'
 
 /** An account that wasn't checked: the service's POST /api/sync names each. */
 export interface NotChecked {
+  /** What it is called (accounts.ts `accountName`). */
   readonly account: string
   /** locked: the keyring with its sign-in, which the person was asked to unlock once, for every account. */
   readonly problem: 'unreachable' | 'sign-in' | 'locked' | 'limited' | 'failed'
@@ -24,7 +25,7 @@ export async function getMail(fetcher: typeof fetch = fetch): Promise<readonly N
   }
 }
 
-const names = (failed: readonly NotChecked[]) => new Intl.ListFormat('en', { type: 'conjunction' }).format(failed.map(f => f.account))
+const names = (failed: readonly NotChecked[]) => new Intl.ListFormat('en', { type: 'conjunction' }).format(failed.map(f => nameShown(f.account)))
 
 /** One message for all of [failed]: each kind of trouble with its accounts and what to do about it. */
 export function notChecked(failed: readonly NotChecked[]): string {

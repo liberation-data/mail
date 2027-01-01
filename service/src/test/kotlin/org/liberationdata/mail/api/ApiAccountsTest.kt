@@ -3,6 +3,8 @@ package org.liberationdata.mail.api
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.accounts.with
 import org.liberationdata.mail.accounts.AccountEntry
 import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.Accounts
@@ -577,6 +579,35 @@ class ApiAccountsTest {
         assertTrue("nothing was sent" !in body["error"].toString(), body.toString())
         // Exchange may put the main address in its place (#317).
         assertEquals(emptySet(), accounts.sendsFrom("microsoft:mo@example.net"))
+    }
+
+    @Test
+    fun `of two accounts at one address, each thread, count, draft and send is its own account's, by what each is called (#840)`() {
+        val imap = "imap:ada@example.org"
+        AccountList(dir.resolve("accounts.json")).update { it.with(AccountEntry("ada@example.org", provider = "imap")) }
+        store.saveAccount(AccountNode(id = imap, provider = "imap", email = "ada@example.org"))
+        for (n in 1..2) store.saveFetched(imap, listOf(Mapping.parse(imap, GmailMessage("i$n", "it$n", listOf("INBOX"), "hi", 3000L + n, 100, "text/plain", mapOf("from" to "Kai <kai@example.com>", "to" to "ada@example.org", "subject" to "Plans $n")))))
+        val name = "ada@example.org/imap"
+        @Suppress("UNCHECKED_CAST") val listed = call("GET", "/api/accounts").second["accounts"] as List<Map<String, Any?>>
+        assertEquals(mapOf<Any?, Any?>(ada to "ada@example.org", bob to "bob@example.org", imap to name), listed.associate { it["id"] to it["handle"] })
+        assertEquals("ada@example.org", listed.first { it["id"] == imap }["email"])
+        val page = call("GET", "/api/threads?place=inbox&limit=10").second
+        assertEquals<Any?>(mapOf("ada@example.org" to 1, "bob@example.org" to 1, name to 2), page["totals"])
+        @Suppress("UNCHECKED_CAST") val threads = page["threads"] as List<Map<String, Any?>>
+        assertEquals(listOf(name, name), threads.filter { it["id"].toString().startsWith(imap) }.map { it["account"] })
+        // A draft is kept in the account it names, and says so again.
+        val id = "d0000000-0000-4000-8000-000000000001"
+        fun keep(rev: Int, account: String) = call("PUT", "/api/drafts/$id", json.writeValueAsString(mapOf("id" to id, "rev" to rev, "kind" to "new", "route" to "new", "account" to account, "to" to "", "cc" to "", "bcc" to "", "subject" to "Plans", "html" to "", "open" to true, "modifiedAt" to 1)))
+        assertEquals(name, keep(1, name).second["account"])
+        assertEquals(imap, store.draft(id)!!.account)
+        assertEquals("ada@example.org", keep(2, "ada@example.org").second["account"])
+        assertEquals(ada, store.draft(id)!!.account)
+        // Sent from the one named: never from the other at the address, here as that one has no work to send with.
+        fun send(account: String, sendId: String) = call("POST", "/api/send", json.writeValueAsString(mapOf("account" to account, "to" to "tess@example.com", "subject" to "Plans", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to sendId)))
+        assertEquals(503, send(name, "0b5b1a52-6c6e-4c1f-imap").first)
+        assertEquals(emptyList(), sent.map { it.first })
+        assertEquals(200, send("ada@example.org", "0b5b1a52-6c6e-4c1f-gmail").first)
+        assertEquals(listOf(ada), sent.map { it.first })
     }
 
     @Test

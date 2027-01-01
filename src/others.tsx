@@ -18,7 +18,7 @@ import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank,
 import { guardClose } from './closeGuard'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
-import { canSendFrom, refreshAccounts, useAccounts } from './accounts'
+import { accountName, accountNamed, accountShown, addressOf, canSendFrom, refreshAccounts, useAccounts } from './accounts'
 import type { EditorHandle } from '@liberation-data/desk/editor'
 import { modelDoes } from './models'
 import { askForThread, Avatar, BCC_KEY, bccKeyNamed, Commands, FileThumb, fullDate, ModelNote, SEND_KEY, sendKeyNamed, SHOW_THREAD, When } from './ui'
@@ -655,7 +655,7 @@ export function Compose() {
     // The prototype's own threads have written drafts; real mail gets the stand-in, in the account's own name.
     const text =
       (SOURCE === 'fake' && thread && DRAFTS[thread.id]) ||
-      standInDraft(answered ? (SOURCE === 'fake' ? person(answered.from).name : answered.fromName) : null, SOURCE === 'fake' ? 'Alex' : senders.find(a => a.email === from)?.name)
+      standInDraft(answered ? (SOURCE === 'fake' ? person(answered.from).name : answered.fromName) : null, SOURCE === 'fake' ? 'Alex' : accountNamed(from, senders)?.name)
     // Only the draft's own place changes (streamDraft: what is typed above the quote, and the quote, stay), and
     // one Undo takes the whole draft back.
     const editor = body.current
@@ -695,7 +695,7 @@ export function Compose() {
   // and never one in another account than it goes from, which couldn't send it.
   const answers = (opened.current?.account ?? null) === threadAccount ? opened.current?.answers : null
   const inReplyTo = replying ? asWritten(restored?.message.inReplyTo ?? kept?.inReplyTo ?? elsewhere?.inReplyTo, answers) : null
-  const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(a => a.email) })
+  const from = fromAccount({ replying, threadAccount, chosen, startFrom, senders: senders.map(accountName) })
   const fromMenu = fromChoices(senders, replying ? from : null, accounts?.accounts)
   /*
    * The address it goes from: the one chosen, or kept with it as it was written, while the account still has it; a new
@@ -708,18 +708,27 @@ export function Compose() {
   const wanted = chosenAddress ?? (replying && !wrote ? answersFrom(opened.current?.answered, fromChoices(accounts?.accounts ?? [], from)) : null)
   const fromChoice = fromMenu.find(c => c.account === from && c.address === wanted) ?? fromMenu.find(c => c.account === from)
   const address = fromChoice ? fromChoice.address : wanted
-  const fromAddress = from && address !== from ? address : null
+  const fromAddress = from && address !== addressOf(from) ? address : null
+  const shownAs = (name: string) => {
+    const a = accountNamed(name, accounts?.accounts)
+    return a ? accountShown(a, accounts?.accounts) : addressOf(name)
+  }
   /** Whose an address is when it's someone else's; and which account sends it, when two have it, as they'd look the same. */
   const fromHelp = (c: { readonly account: string; readonly address: string; readonly theirs: boolean }) =>
-    c.theirs ? { description: `Someone else’s address. ${c.account} can send as it.` }
-    : fromMenu.filter(x => x.address === c.address).length > 1 ? { description: `Sent by ${c.account}.` }
+    c.theirs ? { description: `Someone else’s address. ${shownAs(c.account)} can send as it.` }
+    // Two accounts at one address: the label says whose each is.
+    : c.address === addressOf(c.account) && shownAs(c.account) !== c.address ? {}
+    : fromMenu.filter(x => x.address === c.address).length > 1 ? { description: `Sent by ${shownAs(c.account)}.` }
     : {}
   const fromLabel = (c: { readonly account: string; readonly address: string; readonly theirs?: boolean }) => {
     // Whose it is, as the service names it (Accounts.nameOf): the account it goes from, else another that has it.
     const all = accounts?.accounts ?? []
     const has = (a: (typeof all)[number]) => a.email === c.address || Boolean(a.aliases?.includes(c.address))
-    const name = c.theirs ? null : (all.find(a => a.email === c.account && has(a)) ?? all.find(a => a.email === c.address) ?? all.find(has))?.name
-    return name ? `${name} <${c.address}>` : c.address
+    const name = c.theirs ? null : (all.find(a => accountName(a) === c.account && has(a)) ?? all.find(a => a.email === c.address) ?? all.find(has))?.name
+    // Two accounts at one address (#840): whose this one is.
+    const its = accountNamed(c.account, all)
+    const whose = its?.email === c.address ? accountShown(its, all).slice(c.address.length) : ''
+    return (name ? `${name} <${c.address}>` : c.address) + whose
   }
 
   // This message's send id, kept through Undo and every retry, so the service sends it once (OnceOutbox).
@@ -942,7 +951,7 @@ export function Compose() {
       live = false
     }
   }, [any, from])
-  const room = limitWords(rows, limit, from)
+  const room = limitWords(rows, limit, from && shownAs(from))
   // "See attached" with no file on it: asked before it goes. Send anyway answers it for this message, taken back too.
   const [asking, setAsking] = useState(false)
   const [blankAsked, setBlankAsked] = useState<Blank | null>(null)
@@ -1312,7 +1321,7 @@ export function Compose() {
             // Fixed, so shown as text rather than a field that looks as if it could be typed in.
             <div className="desk-field" role="group" aria-label="From">
               <span className="desk-label" aria-hidden="true">From</span>
-              <span>{fromLabel({ account: from, address: address ?? from })}</span>
+              <span>{fromLabel({ account: from, address: address ?? addressOf(from) })}</span>
               <span className="desk-help">A reply goes from the account its conversation is in.</span>
             </div>
           ) : (

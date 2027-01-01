@@ -16,7 +16,6 @@ import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.accounts.SecretNotKeptException
 import org.liberationdata.mail.accounts.Secrets
-import org.liberationdata.mail.accounts.SignInFailed
 import org.liberationdata.mail.accounts.SignedIn
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.GmailClient
@@ -463,16 +462,20 @@ class ImapAccountsTest {
     }
 
     @Test
-    fun `one address is one account, never both Gmail and IMAP`() {
+    fun `one address is a Gmail account and an IMAP one, whichever came first, each found by its own name (#840)`() {
         accounts.addImap(request(), password)
-        assertFailsWith<SignInFailed> { accounts.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt"))) }
-        val other = Accounts(
-            store, MemorySecrets(), AccountList(dir.resolve("other.json")), ContentFiles(dir), null,
-            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
-        )
-        other.migrate(dir.resolve("no-token.json"))
-        other.add(SignedIn("bob@example.org", json.createObjectNode().put("refresh_token", "rt")))
-        assertFailsWith<ImapSettingsException> { other.addImap(request().copy(email = "bob@example.org"), password) }
+        accounts.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt")))
+        assertEquals(listOf(acct to email, "gmail:$email" to "$email/gmail"), accounts.all().map { it.id to it.handle })
+        assertEquals(listOf(acct, "gmail:$email"), listOf(email, "$email/gmail").map(accounts::idOf))
+        // Signed in to again, neither is added twice, nor takes the other's place.
+        accounts.addImap(request(), password)
+        accounts.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt2")))
+        assertEquals(listOf(acct, "gmail:$email"), accounts.ids())
+        accounts.remove("gmail:$email")
+        assertEquals(listOf(acct), accounts.ids())
+        // The other's mail and password are left: it goes on as it was.
+        assertEquals("signed-in", accounts.all().single().state)
+        accounts.run(acct)!!.engine.run()
     }
 
     @Test

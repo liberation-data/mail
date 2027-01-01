@@ -16,7 +16,7 @@
  * the next start, not sent, for the person to send again or not (#512).
  */
 import { useSyncExternalStore } from 'react'
-import { addressesKept, isCopyOf, isSignedOutOf, keyringOpen, knownAccounts, refreshAccounts, whenKeyringOpens, whenSignedOut } from './accounts'
+import { accountsKept, isCopyOf, isSignedOutOf, keyringOpen, knownAccounts, nameOfId, refreshAccounts, whenKeyringOpens, whenSignedOut } from './accounts'
 import { accountLabel, duration, filesWords, kindOf, logRef, seconds, toAppLog } from './outboxLog'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
@@ -140,20 +140,20 @@ function isKept(v: unknown, sendId: string): v is Kept {
 }
 
 /**
- * The address a message goes from, lowercased, as the service chooses it: for a change or cancellation, the account that
+ * What the account a message goes from is called (accounts.ts `accountName`), lowercased, as the service chooses it: for a change or cancellation, the account that
  * organised the event (its id begins with the account's, whatever the message names); for an answer to an invitation, the
  * account the invitation is in (the same); else the one it names. Null when it can't tell: only a new invitation naming
  * none ([needsFrom]), which the service would send from whichever account is first.
  */
 export function accountOfMessage(message: Pick<Outgoing, 'account' | 'invite' | 'change' | 'cancel'>): string | null {
   const id = accountIdOfMessage(message)
-  if (id) return id.slice(id.indexOf(':') + 1)
+  if (id) return nameOfId(id).toLowerCase()
   return message.account ? message.account.toLowerCase() : null
 }
 
 /**
  * The account a message goes from, by its id, lowercased, when the message names that: a change's, a cancellation's or an
- * answer's event or invitation id begins with it. Null for one that names only an address ([accountOfMessage]).
+ * answer's event or invitation id begins with it. Null for one that says only what it is called ([accountOfMessage]).
  */
 export function accountIdOfMessage(message: Pick<Outgoing, 'invite' | 'change' | 'cancel'>): string | null {
   const id = (message.change ?? message.cancel)?.event ?? message.invite?.message
@@ -480,7 +480,7 @@ const pretend: Send = async () => ({ sent: true, id: 'prototype' })
 /** The app's Outbox: every window of the app shares the page, so this one queue. */
 export const outbox = createOutbox(
   SOURCE === 'service'
-    ? { send: sendMessage, kept: pageMessages(), log: toAppLog, accounts: addressesKept }
+    ? { send: sendMessage, kept: pageMessages(), log: toAppLog, accounts: accountsKept }
     : { send: pretend },
 )
 whenKeyringOpens(() => outbox.release())

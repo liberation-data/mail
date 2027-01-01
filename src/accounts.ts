@@ -17,6 +17,12 @@ export interface AccountJson {
   /** When a sign-in to it last completed (#844); none while it is signed out, or can't be told to be signed in to (its keyring locked), or from a service from before. */
   readonly signedInAt?: RunTime | null
   readonly email: string
+  /**
+   * What everything here that names an account calls it ([accountName]): a draft, the Outbox, a route, a thread, the sidebar. Its
+   * address, or `<address>/<provider>` where another account had the address first (#840); the same for as long as it is
+   * listed. A service from before gives none: its address.
+   */
+  readonly handle?: string
   readonly name: string | null
   /**
    * refused: the IMAP server turned down the password Mail has, or Google or Microsoft its sign-in, so no new mail comes in until it is signed in to again.
@@ -64,12 +70,31 @@ export interface AccountJson {
 export const hasSignIn = (a: Pick<AccountJson, 'state'>): boolean => a.state !== 'signed-out'
 
 /** The name an account's section of the sidebar remembers its fold under (#734): Desk keeps it in Mail's storage scope. */
-export const accountFold = (email: string): string => `mail.account.${email}`
+export const accountFold = (name: string): string => `mail.account.${name}`
+
+/** What a draft, the Outbox, a route, a thread and the sidebar call [a] (`handle`). */
+export const accountName = (a: Pick<AccountJson, 'email' | 'handle'>): string => a.handle ?? a.email
+
+/** The address of the account called [name]: no domain has a slash, so what follows one is its provider. */
+export const addressOf = (name: string): string => {
+  const slash = name.indexOf('/', name.lastIndexOf('@'))
+  return slash < 0 ? name : name.slice(0, slash)
+}
+
+/** The account called [name] among [accounts]; with none, the first at that address, as the service has it (Accounts.idOf). */
+export const accountNamed = <A extends Pick<AccountJson, 'email' | 'handle'>>(name: string | null | undefined, accounts: readonly A[] | null | undefined): A | undefined => {
+  const of = name?.toLowerCase()
+  return of ? (accounts?.find(a => accountName(a).toLowerCase() === of) ?? accounts?.find(a => a.email.toLowerCase() === of)) : undefined
+}
+
+/** An account as a person is shown it: its address, and whose it is where another of [accounts] has the same (#840). */
+export const accountShown = (a: Pick<AccountJson, 'email' | 'provider' | 'service'>, accounts: readonly Pick<AccountJson, 'email'>[] | null | undefined): string =>
+  (accounts ?? []).filter(x => x.email.toLowerCase() === a.email.toLowerCase()).length > 1 ? `${a.email} (${providerName(a)})` : a.email
 
 /** Forgets the fold of the account [id] (`gmail:ada@example.org`) as it signs out: signed in again, it opens as a new one. */
 function forgetFold(id: string): void {
   try {
-    localStorage.removeItem(deskStorageKey('mail', 'sidebar', accountFold(id.slice(id.indexOf(':') + 1))))
+    localStorage.removeItem(deskStorageKey('mail', 'sidebar', accountFold(nameOfId(id))))
   } catch {
     // Storage refused: nothing is kept.
   }
@@ -145,11 +170,19 @@ const native = (): Native | undefined => (globalThis as { mailNative?: Native })
 
 /** What is known: null until the service has answered. */
 let known: AccountsJson | null = null
+/** What each account listed since the page started is called ([accountName]), by its id, lowercased: one on its way out is known by its id alone. */
+const names = new Map<string, string>()
+/** What the account [id] is called; one never listed here, its address. */
+export const nameOfId = (id: string): string => names.get(id.toLowerCase()) ?? addressIn(id)
 const listeners = new Set<() => void>()
 const keyringListeners = new Set<() => void>()
 const set = (next: AccountsJson) => {
   const opens = known !== null && keyringOpen(next) && !keyringOpen(known)
   known = next
+  for (const a of next?.accounts ?? []) {
+    names.set(a.id.toLowerCase(), accountName(a))
+    arrived.delete(a.id.toLowerCase())
+  }
   heldWith ??= aliasesIn(next)
   listeners.forEach(l => l())
   if (opens) keyringListeners.forEach(l => l())
@@ -194,67 +227,71 @@ const signedInHeard = new Map<string, RunTime>()
  * time once: it may hold a sign-out from before the page loaded again, and goes by its own.
  */
 function heardOf(now: AccountsJson): void {
-  for (const { id: as, email, signedInAt: at } of now.accounts) {
+  for (const { id: as, signedInAt: at, ...a } of now.accounts) {
     if (!at) continue
     const id = as.toLowerCase()
     if (later(at, signedOutOf.get(id))) signedOutOf.delete(id)
     const heard = signedInHeard.get(id)
     if (heard?.run === at.run && heard.n >= at.n) continue
     signedInHeard.set(id, at)
-    native()?.signedIn?.([id, email.toLowerCase()], at)
+    native()?.signedIn?.([id, accountName(a).toLowerCase()], at)
   }
 }
 
 /**
  * A sign-in to [a] completed (Google's, Microsoft's, an IMAP account's, one of GNOME's): what is kept of it is kept
- * again, in the page's storage and in the desktop app's files, under its id and its address (a listed account has that
- * now, so a copy naming only the address is kept, as [isSignedOutOf] has it). Another account of that address signed out
- * of stays so, by its id.
+ * again, in the page's storage and in the desktop app's files, under its id and what it is called (a listed account is
+ * now, so a copy naming only that is kept, as [isSignedOutOf] has it). Another account called that, signed out
+ * of, stays so, by its id.
  */
-function signedInTo(a: Pick<AccountJson, 'id' | 'email' | 'signedInAt'>): void {
+function signedInTo(a: Pick<AccountJson, 'id' | 'email' | 'handle' | 'signedInAt'>): void {
   const id = a.id.toLowerCase()
+  names.set(id, accountName(a))
   // Signed out of again since: the answer that says so came late (#844).
   if (later(signedOutOf.get(id), a.signedInAt)) return
   signedOutOf.delete(id)
+  arrived.add(id)
   // Without a time, there is none to tell a list from before it by.
   if (!a.signedInAt) unanswered.delete(id)
   else if (!later(signedInHeard.get(id), a.signedInAt)) signedInHeard.set(id, a.signedInAt)
-  native()?.signedIn?.([id, a.email.toLowerCase()])
+  native()?.signedIn?.([id, accountName(a).toLowerCase()])
 }
+/** Accounts signed in to here that no list says yet, by id: one counts as having its name at once ([listedAs]). */
+const arrived = new Set<string>()
 const signOutListeners = new Set<(out: SignedOut) => void>()
 
 /**
- * An account signed out of: its id and address, lowercased, and whether no other account Mail lists has that address
- * (`wholeAddress`). A copy naming its id is of it; one naming only its address (a draft, a new invitation) is only when
- * no other account has the address: an IMAP and a Microsoft account may share one, and a copy that can't be told apart
- * is kept, never erased on doubt.
+ * An account signed out of: its id and what it is called ([accountName]), lowercased, and whether no other account Mail lists is
+ * called that (`wholeName`), as one signed in to since may be. A copy naming its id is of it; one naming it as it is called (a
+ * draft, a new invitation) is only when no other account is: a copy that can't be told apart is kept, never erased on doubt.
+ * Another account at its address is called something else (#840), and its copies are its own.
  */
 export interface SignedOut {
   readonly id: string
-  readonly address: string
-  readonly wholeAddress: boolean
+  readonly name: string
+  readonly wholeName: boolean
 }
 
-/** Whether a copy naming the account [id] (its id: null when it names only [address]) is of [out]. */
-export const isCopyOf = (out: SignedOut, address: string | null | undefined, id: string | null = null): boolean =>
-  id ? id.toLowerCase() === out.id : out.wholeAddress && address?.toLowerCase() === out.address
+/** Whether a copy naming the account [id] (its id: null when it says only what it is called, [name]) is of [out]. */
+export const isCopyOf = (out: SignedOut, name: string | null | undefined, id: string | null = null): boolean =>
+  id ? id.toLowerCase() === out.id : out.wholeName && name?.toLowerCase() === out.name
 
-/** Whether an account other than those signed out of here is listed at [address] (lowercased), or on its way out, as that may fail yet. */
-const listedAt = (address: string, but: string | null = null): boolean =>
-  [...(known?.accounts ?? []), ...(known?.leaving ?? []).map(id => ({ id, email: addressIn(id) }))].some(a => a.email.toLowerCase() === address && a.id.toLowerCase() !== but && !signedOutOf.has(a.id.toLowerCase()))
+/** Whether an account other than those signed out of here is listed as [name] (lowercased), signed in to and not listed yet, or on its way out, as that may fail yet. */
+const listedAs = (name: string, but: string | null = null): boolean =>
+  [...(known?.accounts ?? []).map(a => ({ id: a.id, name: accountName(a) })), ...[...(known?.leaving ?? []), ...arrived].map(id => ({ id, name: nameOfId(id) }))].some(a => a.name.toLowerCase() === name && a.id.toLowerCase() !== but && !signedOutOf.has(a.id.toLowerCase()))
 /** The address in an account's id (`imap:ada@example.org`). */
 const addressIn = (id: string): string => id.slice(id.indexOf(':') + 1)
 
 /**
- * Whether what names the account [id] (null: only [address]) is of an account signed out of since the page started, and
+ * Whether what names the account [id] (null: only what it is called, [name]) is of an account signed out of since the page started, and
  * not signed in to again: nothing of it is kept in the page's storage (a draft's copy, a message of the Outbox), as
- * signing out erases the account's data from disk, not only from Mail's view. Named only by its address, it is when no
- * other account has that address.
+ * signing out erases the account's data from disk, not only from Mail's view. Named only as it is called, it is when no
+ * other account is called that.
  */
-export const isSignedOutOf = (address: string | null | undefined, id: string | null = null): boolean => {
+export const isSignedOutOf = (name: string | null | undefined, id: string | null = null): boolean => {
   if (id) return signedOutOf.has(id.toLowerCase())
-  const at = address?.toLowerCase()
-  return !!at && [...signedOutOf.keys()].some(s => s.slice(s.indexOf(':') + 1) === at) && !listedAt(at)
+  const of = name?.toLowerCase()
+  return !!of && [...signedOutOf.keys()].some(s => nameOfId(s).toLowerCase() === of) && !listedAs(of)
 }
 
 /** Told each account signed out of, once it is: to drop what is kept of it in the page's storage at once. */
@@ -366,14 +403,14 @@ export async function refreshAccounts(fetcher: typeof fetch = fetch): Promise<Ac
 }
 
 /**
- * The addresses whose copies kept here stay as the page starts: of the accounts listed, and of those on their way out, as
+ * What the accounts whose copies kept here stay as the page starts are called: those listed, and those on their way out, as
  * that may fail yet (once it is done, theirs are dropped: `unanswered`). Null: not known.
  */
-export async function addressesKept(): Promise<readonly string[] | null> {
+export async function accountsKept(): Promise<readonly string[] | null> {
   const now = await refreshAccounts()
   // Also one the desktop app didn't name as the page loaded: else its copies would stay until the next start.
   for (const id of now?.leaving ?? []) unanswered.set(id.toLowerCase(), id)
-  return now && [...now.accounts.map(a => a.email), ...(now.leaving ?? []).map(addressIn)]
+  return now && [...now.accounts.map(accountName), ...(now.leaving ?? []).flatMap(id => [addressIn(id), `${addressIn(id)}/${id.slice(0, id.indexOf(':'))}`])]
 }
 
 export function useAccounts(): AccountsJson | null {
@@ -654,14 +691,13 @@ function dropKept(id: string, at: RunTime | null): void {
   unanswered.delete(id.toLowerCase())
   // A sign-in since, heard of already, is to be told again after this.
   signedInHeard.delete(id.toLowerCase())
-  forgetWhereLeft(id)
+  forgetWhereLeft(id, nameOfId(id))
   forgetFold(id)
   // What the page keeps of it in its own storage goes now, and none is kept again ([isSignedOutOf]): by its id, and by
-  // its address only when no other account has that (an IMAP and a Microsoft one may), as a copy naming only the
-  // address can't be told apart then, and is kept.
+  // what it is called only when no other account is called that, as a copy can't be told apart then, and is kept.
   const account = id.toLowerCase()
-  const address = id.slice(id.indexOf(':') + 1).toLowerCase()
-  const out: SignedOut = { id: account, address, wholeAddress: !listedAt(address, account) }
+  const name = nameOfId(id).toLowerCase()
+  const out: SignedOut = { id: account, name, wholeName: !listedAs(name, account) }
   signedOutOf.set(account, at)
   for (const l of signOutListeners) {
     try {
@@ -670,11 +706,11 @@ function dropKept(id: string, at: RunTime | null): void {
       // Storage refused: what is left is dropped at the next start, as its account is gone.
     }
   }
-  native()?.signedOut?.(id, out.wholeAddress ? [account, address] : [account], at)
+  native()?.signedOut?.(id, out.wholeName ? [account, name] : [account], at)
   // Then the page's localStorage is written anew, without the bytes of what was removed of it (where Mail was left, the
   // account's fold), which Chromium's files would keep until they next compact (#814). Nothing else there names it.
   // Its fold's key, exactly: another account's address may hold this one's (nada@…, ada@….au).
-  const fold = deskStorageKey('mail', 'sidebar', accountFold(address))
+  const fold = deskStorageKey('mail', 'sidebar', accountFold(name))
   rewritePageStorage(undefined, key => key.toLowerCase() === fold)
   forgetSavedPeople()
   dropPhotos()
@@ -791,9 +827,12 @@ const GMAIL_DOMAINS = new Set(['gmail.com', 'googlemail.com'])
  * its domain, as Apple Mail names accounts: "Gmail" for Gmail's own domains, else the domain's first part,
  * capitalised ("northwind.example" is Northwind). Two accounts that would share a name are told apart by the address's
  * own part ("Gmail · ada.lovelace"); two that still would (the same name at example.com and example.org), or an
- * address with no domain, by the whole address. Keyed by address.
+ * address with no domain, by the whole address. Those at one address (#840) are told apart by whose each is, [service]
+ * ("Northwind · Outlook"). Keyed by what each is called ([accountName]).
  */
-export function accountLabels(emails: readonly string[]): ReadonlyMap<string, string> {
+export function accountLabels(names: readonly string[], service: (name: string) => string = () => ''): ReadonlyMap<string, string> {
+  const emails = names.map(addressOf)
+  const twice = (e: string) => emails.filter(x => x.toLowerCase() === e.toLowerCase()).length > 1
   const base = (email: string) => {
     const at = email.lastIndexOf('@')
     const domain = at < 0 ? '' : email.slice(at + 1).toLowerCase()
@@ -808,9 +847,9 @@ export function accountLabels(emails: readonly string[]): ReadonlyMap<string, st
   }
   const bases = emails.map(base)
   const shared = tally(bases)
-  const named = emails.map((e, i) => (shared(bases[i]!) ? `${bases[i]} · ${e.slice(0, e.lastIndexOf('@'))}` : bases[i]!))
+  const named = emails.map((e, i) => (twice(e) ? `${bases[i]} · ${service(names[i]!)}` : shared(bases[i]!) ? `${bases[i]} · ${e.slice(0, e.lastIndexOf('@'))}` : bases[i]!))
   const still = tally(named)
-  return new Map(emails.map((e, i) => [e, still(named[i]!) ? e : named[i]!]))
+  return new Map(emails.map((e, i) => [names[i]!, !still(named[i]!) ? named[i]! : twice(e) ? `${e} · ${service(names[i]!)}` : e]))
 }
 
 /** The IMAP accounts Mail can add: Zoho Mail and iCloud Mail with their servers filled in, or any other by its names. */
@@ -948,9 +987,15 @@ export const providerName = (a: Pick<AccountJson, 'provider' | 'service'>): stri
 export const changePlace = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
   a.provider === 'imap' ? (a.service === 'zoho' || a.service === 'icloud' ? `in ${providerName(a)}` : 'on the mail server') : `in ${providerName(a)}`
 
-/** [changePlace] of the account with the address [email], as last listed; null for one not listed. */
-export const changePlaceOf = (email: string | undefined): string | null => {
-  const a = email ? known?.accounts.find(x => x.email.toLowerCase() === email.toLowerCase()) : undefined
+/** [accountShown] of the account called [name], as last listed; one not listed, its address. */
+export const nameShown = (name: string): string => {
+  const a = accountNamed(name, known?.accounts)
+  return a ? accountShown(a, known?.accounts) : addressOf(name)
+}
+
+/** [changePlace] of the account called [name], as last listed; null for one not listed. */
+export const changePlaceOf = (name: string | undefined): string | null => {
+  const a = accountNamed(name, known?.accounts)
   return a ? changePlace(a) : null
 }
 setChangePlace(changePlaceOf)

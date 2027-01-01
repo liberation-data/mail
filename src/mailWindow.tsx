@@ -61,7 +61,7 @@ import type { SmartMailbox } from './smartMailboxes'
 import { OutboxList } from './outboxView'
 import { closedDrafts, drafts as savedDrafts, serverDraftRoute, useDrafts } from './drafts'
 import { DRAFTS_EMPTY, ELSEWHERE_TITLE, SavedDrafts } from './draftsView'
-import { accountFold, accountLabels, hasSignIn, useAccounts } from './accounts'
+import { accountFold, accountLabels, accountName, accountNamed, hasSignIn, providerName, useAccounts } from './accounts'
 import { scrollBarWidth } from './scrollBar'
 import type { Anchor } from './selection'
 
@@ -189,11 +189,11 @@ export function MailWindow({
   const opened = route?.startsWith('search:') ? route.slice(7) : ''
   const threads = useThreads()
   const accounts = useAccounts()
-  const signedIn = (accounts?.accounts ?? []).filter(hasSignIn).map(a => a.email)
+  const signedIn = (accounts?.accounts ?? []).filter(hasSignIn).map(accountName)
   const desk = useDesk()
   const toast = useToast()
   const { pull } = useGetMail()
-  const labels = useMemo(() => accountLabels(signedIn), [signedIn.join(',')])
+  const labels = useMemo(() => accountLabels(signedIn, name => providerName(accountNamed(name, accounts?.accounts)!)), [signedIn.join(',')])
   // A change Gmail refused is already back as it was: say so.
   useEffect(() => onChangeFailed(message => toast.show({ message, tone: 'bad' })), [toast])
   // Mail opens where it was left (#74); a search window neither opens there nor changes it.
@@ -203,7 +203,7 @@ export function MailWindow({
     const t = opened ? undefined : threadById(peekPendingThread())
     return t ? placeOf(t) : 'inbox'
   })
-  // One account's mailbox (its address), chosen under that account in the sidebar; null: every account's together.
+  // One account's mailbox (what it is called: accounts.ts `accountName`), chosen under that account in the sidebar; null: every account's together.
   const [account, setAccount] = useState<string | null>(left?.account ?? null)
   // Its section goes when it signs out, or when it is the only one left: back to every account's (below).
   const accountShown = account !== null && signedIn.length > 1 && signedIn.includes(account)
@@ -1195,7 +1195,7 @@ export function MailWindow({
   }
 
   // What empties Junk (#850): with Gmail's among what is listed, Gmail's rule, the one that is known.
-  const junkOfGmail = SOURCE !== 'service' || (accounts?.accounts ?? []).some(a => hasSignIn(a) && (a.provider ?? 'gmail') === 'gmail' && (account === null || a.email === account))
+  const junkOfGmail = SOURCE !== 'service' || (accounts?.accounts ?? []).some(a => hasSignIn(a) && (a.provider ?? 'gmail') === 'gmail' && (account === null || accountName(a) === account))
 
   const header = (
     <div className="list-head">

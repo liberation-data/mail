@@ -49,8 +49,8 @@
 //                   writes its files anew, without the values removed (src/pageStorage.ts). The page waits (sendSync),
 //                   so nothing of it reads or writes the storage in between: true once cleared
 //   signedOut(id, copies, at)  an account was signed out of, at that time of the service's (null: not known): the app drops its cache and the files opened from [id]'s mail
-//                   (#819), and deletes the copies kept under each of [copies] (its id, and its address when no other
-//                   account has that)
+//                   (#819), and deletes the copies kept under each of [copies] (its id, and what it is called when no other
+//                   account is called that)
 //   signingOut()    the accounts asked to be signed out of in this run that no page said were (signedOut): one may have
 //                   loaded again before the answer
 //   signedIn(accounts, at)  a sign-in completed: [the account's id, its address]. The app keeps copies under them again, the
@@ -165,7 +165,7 @@ contextBridge.exposeInMainWorld('mailNative', {
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
   // An account was signed out of, and the page has dropped what it kept of it: the app drops its cache and the files
   // opened from the account's mail ([id], as the service has it), and deletes the copies' files of each of [copies] (its
-  // id, and its address when no other account has that). The copies are read from the app again at the next use, as it
+  // id, and what it is called when no other account is called that). The copies are read from the app again at the next use, as it
   // has them after (those read from its files name no account here).
   signedOut: (id, copies, at) => {
     ipcRenderer.send('mail:signed-out', String(id), accountsOf(copies), timeOf(at));

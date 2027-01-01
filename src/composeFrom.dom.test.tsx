@@ -79,6 +79,23 @@ describe('From, with aliases', () => {
     expect(outbox.items[0]!.message).toMatchObject({ account: ADA, fromAddress: SHOP, to: 'tess@example.com' })
   })
 
+  it('of two accounts at one address, says whose each is, and sends from the one chosen, as no one else (#840)', async () => {
+    accounts = [{ ...accounts![0], aliases: [], sendsAs: [] }, { id: `microsoft:${ADA}`, email: ADA, handle: `${ADA}/microsoft`, name: null, state: 'signed-in', provider: 'microsoft' }]
+    const { outbox, form, from } = await compose('new')
+    await waitFor(() => expect(from().textContent).toContain(`Ada <${ADA}> (Gmail)`))
+    fireEvent.click(from())
+    expect(options()).toEqual([`Ada <${ADA}> (Gmail)`, `${ADA} (Outlook)`])
+    fireEvent.click([...document.querySelectorAll('.desk-popup-list [role=option]')][1]!)
+    await waitFor(() => expect(from().textContent).toContain('(Outlook)'))
+    const to = form.getByRole('combobox', { name: 'To' })
+    fireEvent.change(to, { target: { value: 'tess@example.com' } })
+    fireEvent.change(form.getByRole('textbox', { name: 'Subject' }), { target: { value: 'Plans' } })
+    await send()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ account: `${ADA}/microsoft`, to: 'tess@example.com' })
+    expect(outbox.items[0]!.message.fromAddress).toBeUndefined()
+  })
+
   it('a new reply isn’t sent before the accounts are known, as it would go from another address than its message was sent to', async () => {
     let answer = () => {}
     const asked = globalThis.fetch

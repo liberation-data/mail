@@ -38,12 +38,11 @@ export function keepWhereLeft(left: WhereLeft): void {
   }
 }
 
-/** Forgets where Mail was left when it names the account [id] (`gmail:ada@example.org`), or whatever it names. */
-export function forgetWhereLeft(id?: string): void {
+/** Forgets where Mail was left when it names the account [id] (`gmail:ada@example.org`), called [name], or whatever it names. */
+export function forgetWhereLeft(id?: string, name = id?.slice(id.indexOf(':') + 1)): void {
   const left = whereLeft()
   if (id !== undefined && left) {
-    const address = id.slice(id.indexOf(':') + 1).toLowerCase()
-    if (placeOfId(left.place).account?.toLowerCase() !== address && !left.threads.some(t => t.startsWith(`${id}:`))) return
+    if (placeOfId(left.place).account?.toLowerCase() !== name?.toLowerCase() && !left.threads.some(t => t.startsWith(`${id}:`))) return
   }
   try {
     localStorage.removeItem(KEY)

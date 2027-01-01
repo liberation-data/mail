@@ -353,15 +353,14 @@ class AccountsTest {
     }
 
     @Test
-    fun `with a Gmail and an IMAP account at one address in the store, the Gmail one is listed, and left as it is`() {
+    fun `with a Gmail and an IMAP account at one address in the store, both are listed, the Gmail one by the address (#840)`() {
         for (id in listOf("imap:bo@example.net", "gmail:bo@example.net")) store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
         val file = AccountList(dir.resolve("accounts.json"))
         repeat(2) {
             // Made again first, then as it was listed.
             accounts().migrate(dir.resolve("no-token.json"))
-            assertEquals(listOf(AccountEntry("bo@example.net")), file.all())
+            assertEquals(listOf(AccountEntry("bo@example.net"), AccountEntry("bo@example.net", provider = "imap", handle = "bo@example.net/imap")), file.all())
         }
-        assertNotNull(store.account("imap:bo@example.net"))
     }
 
     /** Signed out of while a list made wrongly had it as Gmail's: its mail and sign-in stayed, with nothing to reach them by (#839). */
@@ -388,18 +387,54 @@ class AccountsTest {
         assertEquals(listOf("gmail:ada@example.org"), accounts.ids())
     }
 
+    /** #840's own words: each opens, is named, and is signed out of as itself. */
     @Test
-    fun `one not on the list whose address is there as another kind is left as it is, and counted`() {
-        for (id in listOf("imap:bo@example.net", "gmail:bo@example.net")) store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+    fun `one not on the list whose address is there as another kind is listed again too, and signing out of either leaves the other whole`() {
+        val gmail = "gmail:bo@example.net"
+        val imap = "imap:bo@example.net"
+        for (first in listOf(gmail, imap)) {
+            for (id in listOf(imap, gmail)) store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+            val file = AccountList(dir.resolve("accounts.json"))
+            file.save(listOf(AccountEntry("bo@example.net", name = "Bo")))
+            secrets.put("bo@example.net", json.writeValueAsString(token("bo@example.net")))
+            val accounts = accounts()
+            accounts.migrate(dir.resolve("no-token.json"))
+            accounts.startAll()
+            assertEquals(listOf(AccountEntry("bo@example.net", name = "Bo"), AccountEntry("bo@example.net", provider = "imap", handle = "bo@example.net/imap")), file.all())
+            assertEquals(mapOf(gmail to "signed-in", imap to "signed-out"), accounts.all().associate { it.id to it.state })
+            assertEquals(mapOf(gmail to "bo@example.net", imap to "bo@example.net/imap"), accounts.all().associate { it.id to it.handle })
+            // By what each is called, by its id, and any case.
+            assertEquals(listOf(gmail, imap, gmail, imap), listOf("Bo@example.net", "bo@example.net/IMAP", gmail, imap).map(accounts::idOf))
+            val other = if (first == gmail) imap else gmail
+            assertTrue(accounts.remove(first))
+            assertNull(store.account(first))
+            assertNotNull(store.account(other))
+            assertEquals(listOf(other), accounts.ids())
+            // Its name stays, whoever has gone: a draft that names it still does. What names the other finds the one left.
+            assertEquals(if (other == imap) "bo@example.net/imap" else "bo@example.net", accounts.handles()[other])
+            assertEquals(listOf(other, other), listOf("bo@example.net", other).map(accounts::idOf))
+            if (other == gmail) assertNotNull(secrets.get("bo@example.net"))
+            assertTrue(accounts.remove(other))
+            assertEquals(emptyList(), accounts.ids())
+        }
+    }
+
+    @Test
+    fun `an account's name is its address but where another has it, stays as others come and go, and is never given twice (#840)`() {
+        val a = emptyList<AccountEntry>().with(AccountEntry("bo@example.net", provider = "imap"))
+        assertEquals(listOf("bo@example.net"), a.map { it.named })
+        val b = a.with(AccountEntry("bo@example.net", provider = "microsoft")).with(AccountEntry("bo@example.net", provider = "microsoft"))
+        assertEquals(listOf("bo@example.net", "bo@example.net/microsoft"), b.map { it.named })
+        // The first signs out, and a third comes: the address is free again, and the one left keeps its name.
+        val c = b.drop(1).with(AccountEntry("bo@example.net"))
+        assertEquals(listOf("bo@example.net/microsoft", "bo@example.net"), c.map { it.named })
+        assertEquals(listOf("microsoft:bo@example.net", "gmail:bo@example.net"), c.map { it.id })
+        // Written only where it is set, as an older Mail can't read a field it doesn't know.
         val file = AccountList(dir.resolve("accounts.json"))
         file.save(listOf(AccountEntry("bo@example.net")))
-        secrets.put("imap:bo@example.net", "a password")
-        accounts().migrate(dir.resolve("no-token.json"))
-        assertEquals(listOf(AccountEntry("bo@example.net")), file.all())
-        assertNotNull(store.account("imap:bo@example.net"))
-        assertEquals("a password", secrets.get("imap:bo@example.net"))
-        assertEquals(1, logged.count { it.startsWith("1 account") }, "$logged")
-        assertTrue(logged.none { "bo@" in it }, "$logged")
+        assertFalse("handle" in Files.readString(dir.resolve("accounts.json")))
+        file.save(c)
+        assertEquals(c, AccountList(dir.resolve("accounts.json")).all())
     }
 
     /** A Mac's Keychain asks the person before it lets a newer Mail read or delete an entry; their no looks like no entry (#839). */
