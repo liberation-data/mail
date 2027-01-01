@@ -126,6 +126,102 @@ describe('From, with aliases', () => {
     expect(outbox.items[0]!.message).toMatchObject({ account: `${ADA}/microsoft`, to: 'tess@example.com' })
   })
 
+  describe('one whose account is signed out of with it open (#864)', () => {
+    const KIT = 'kit@example.net'
+    const gmail = (email: string) => ({ id: `gmail:${email}`, email, name: null, state: 'signed-in', provider: 'gmail' })
+    beforeEach(() => {
+      accounts = [gmail(ADA), gmail(KIT)]
+      const others = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        if (init?.method !== 'PUT' || !input.startsWith('/api/drafts/')) return others(input, init)
+        const { account } = JSON.parse(init.body as string)
+        return (accounts as { email: string }[]).some(a => a.email === account) ? others(input, init) : Response.json({ error: 'Not signed in.' }, { status: 422 })
+      }))
+    })
+    const write = (text: string) => act(async () => {
+      document.querySelector('form.compose .ProseMirror p')!.textContent = text
+      await new Promise(r => setTimeout(r, 50))
+    })
+    const now = async (list: object[]) => {
+      accounts = list
+      const { refreshAccounts } = await import('./accounts')
+      await act(async () => void (await refreshAccounts()))
+    }
+    const note = () => [...document.querySelectorAll('.compose-note [role=status]')].map(s => s.textContent)
+    const close = async () => {
+      const { desk } = await import('./app')
+      act(() => desk.close(desk.getState().windows.find(w => w.id.startsWith('compose'))!.id))
+      return within(document.body).queryByRole('dialog', { name: 'This draft isn’t saved' })
+    }
+    const windows = () => document.querySelectorAll('form.compose').length
+
+    /** Kit's account chosen in From: a message no one chose it for goes from an account there is. */
+    const fromKit = async (from: () => HTMLElement) => {
+      fireEvent.click(from())
+      fireEvent.click([...document.querySelectorAll('.desk-popup-list [role=option]')].find(o => o.textContent!.includes(KIT))!)
+      await waitFor(() => expect(from().textContent).toContain(KIT))
+    }
+
+    it('says it isn’t being saved, asks before its window closes, and keeps it once another From is chosen', async () => {
+      const { noAccountWords, CLOSE_NO_ACCOUNT } = await import('./others')
+      const { from } = await compose('new')
+      await fromKit(from)
+      await write('The long answer.')
+      expect(note()).toEqual([])
+      await now([gmail(ADA)])
+      expect(note()).toEqual([noAccountWords(true)])
+      const asked = await close()
+      expect(asked?.textContent).toContain(CLOSE_NO_ACCOUNT)
+      const cancel = within(asked!).getByRole('button', { name: 'Cancel' })
+      expect(document.activeElement).toBe(cancel)
+      fireEvent.click(cancel)
+      expect(windows()).toBe(1)
+      fireEvent.click(from())
+      fireEvent.click(document.querySelector('.desk-popup-list [role=option]')!)
+      await waitFor(() => expect(note()).toEqual([]))
+      const { drafts } = await import('./drafts')
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.html.includes('The long answer.')])).toEqual([[ADA, true]]), { timeout: 3000 })
+      await close()
+      await waitFor(() => expect(windows()).toBe(0))
+      expect(drafts.items.map(d => d.open)).toEqual([false])
+    })
+
+    it('signed in to again, is saved as it is then, with no more written', async () => {
+      const { from } = await compose('new')
+      const { drafts } = await import('./drafts')
+      await fromKit(from)
+      await now([gmail(ADA)])
+      await write('While signed out.')
+      await waitFor(() => expect(drafts.items).toEqual([]), { timeout: 3000 })
+      await now([gmail(ADA), gmail(KIT)])
+      expect(note()).toEqual([])
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.html.includes('While signed out.')])).toEqual([[KIT, true]]), { timeout: 3000 })
+    })
+
+    it('a reply says to sign in again, as From can’t be another; Close anyway closes it, and nothing is kept', async () => {
+      const { noAccountWords } = await import('./others')
+      await compose(`reply:${THREAD}`)
+      const { drafts } = await import('./drafts')
+      await write('My answer.')
+      await now([gmail(KIT)])
+      expect(note()).toEqual([noAccountWords(false)])
+      const asked = await close()
+      const anyway = within(asked!).getByRole('button', { name: 'Close anyway' })
+      expect(anyway.dataset.intent).toBe('destructive')
+      fireEvent.click(anyway)
+      await waitFor(() => expect(windows()).toBe(0))
+      await waitFor(() => expect(drafts.items).toEqual([]), { timeout: 3000 })
+    })
+
+    it('one with nothing written closes without asking', async () => {
+      const { from } = await compose('new')
+      await fromKit(from)
+      await now([gmail(ADA)])
+      await close()
+      await waitFor(() => expect(windows()).toBe(0))
+    })
+  })
+
   it('with one account, From isn’t shown before the accounts are known, nor after, nor as its sign-in ends (#840)', async () => {
     accounts = null
     const { form } = await compose('new')

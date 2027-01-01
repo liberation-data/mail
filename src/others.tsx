@@ -351,6 +351,13 @@ export const TOO_LARGE = 'This draft is too large to save: it has over 10 MB of 
 export const TOO_LARGE_TO_SEND = 'Not sent. This message has too much text to send. Shorten it, or attach the long part as a file.'
 /** Asked as its window closes then. */
 export const CLOSE_TOO_LARGE = 'Mail can’t keep a draft with over 10 MB of text. If you close this window, what wasn’t saved will be lost.'
+/**
+ * Said below what is written while the account it goes from is signed out of (#864): nothing of it is kept, here or by the
+ * service. [chooses]: whether From offers another account.
+ */
+export const noAccountWords = (chooses: boolean) => `This draft isn’t being saved: Mail is signed out of its account. ${chooses ? 'Choose another account in From to keep it.' : 'To keep it, sign in to that account again in Settings.'}`
+/** Asked as its window closes then. */
+export const CLOSE_NO_ACCOUNT = 'Mail is signed out of its account. If you close this window, what you wrote will be lost.'
 
 export function Compose() {
   const [route] = useWindowRoute()
@@ -699,7 +706,8 @@ export function Compose() {
   const fromMenu = fromChoices(senders, replying ? from : null, accounts?.accounts)
   // The account it was to go from is signed out of: another is the person's to choose, though only one is left (#840). Shown from then on.
   const chooses = useRef(false)
-  if (!replying && from && senders.length && !accountNamed(from, accounts?.accounts)) chooses.current = true
+  const noAccount = Boolean(from && accounts && !accountNamed(from, accounts.accounts))
+  if (!replying && senders.length && noAccount) chooses.current = true
   /*
    * The address it goes from: the one chosen, or kept with it as it was written, while the account still has it; a new
    * reply starts from the one its message was sent to, though its account can't send now (it goes once it can); else the
@@ -907,11 +915,24 @@ export function Compose() {
   const tooLarge = useTooLarge(drafts, draftId.current)
   const [closeAsked, setCloseAsked] = useState(false)
   const closeAnyway = useRef(false)
+  // Nor is one whose account is signed out of (#864): asked about too. Signed in to again, it is saved as it is then.
+  const noAccountNow = useRef(noAccount)
+  useEffect(() => {
+    if (noAccountNow.current && !noAccount && changed.current && !finished.current) save()
+    noAccountNow.current = noAccount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noAccount])
+  /** Why closing the window asks: what it was as it did, as the account may come back meanwhile. */
+  const [closeWhy, setCloseWhy] = useState<'large' | 'account'>('large')
   useEffect(() => {
     if (!id) return
     // Measured as closing saves it, so one written just now, not yet tried, asks too.
     return guardClose(id, () => {
-      if (finished.current || closeAnyway.current || !changed.current || !drafts.tooLargeToSave(draftId.current, { ...now(), open: false })) return true
+      if (finished.current || closeAnyway.current || !changed.current) return true
+      const last = now()
+      const why = noAccountNow.current && !isBlank(last) ? 'account' : drafts.tooLargeToSave(draftId.current, { ...last, open: false }) ? 'large' : null
+      if (!why) return true
+      setCloseWhy(why)
       setCloseAsked(true)
       return false
     })
@@ -1430,7 +1451,7 @@ export function Compose() {
         autoFocus={Boolean(thread || restored || kept || elsewhere)}
         className="compose-body"
       />
-      {editorBox && (!textIn || leftOut || tooLarge) && createPortal(
+      {editorBox && (!textIn || leftOut || tooLarge || noAccount) && createPortal(
         <div className="compose-note" data-missing={!textIn || undefined}>
           {!textIn && (
             <ForwardedText
@@ -1447,6 +1468,7 @@ export function Compose() {
           )}
           {leftOut && <span role="status">{leftOut}</span>}
           {tooLarge && <span role="status">{TOO_LARGE}</span>}
+          {noAccount && <span role="status">{noAccountWords(!replying && senders.length > 0)}</span>}
           {pictures.length > 0 && !apart && (
             <Button
               size="small"
@@ -1581,8 +1603,8 @@ export function Compose() {
       <Sheet
         open={closeAsked}
         onDismiss={() => setCloseAsked(false)}
-        title="This draft is too large to save"
-        description={CLOSE_TOO_LARGE}
+        title={closeWhy === 'large' ? 'This draft is too large to save' : 'This draft isn’t saved'}
+        description={closeWhy === 'large' ? CLOSE_TOO_LARGE : CLOSE_NO_ACCOUNT}
         actions={
           <>
             {/* First, so focus starts on it, and the default: Return never loses what is written. */}
