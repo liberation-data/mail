@@ -169,6 +169,9 @@ function adoptFromStorage(copies: PageCopiesNative, kinds: readonly CopyKind[], 
 export function rewritePageStorage(storage: () => Storage | undefined = () => globalThis.localStorage, drop: (key: string) => boolean = () => false): boolean {
   const clear = native()?.clearPageStorage
   if (!clear) return false
+  // What an earlier rewrite kept, should a clear it gave up waiting for be done yet, is older than what the storage
+  // holds now, and may hold what was removed since (an account signed out of): never written back, this one tried.
+  stopHearingLate()
   let s: Storage | undefined
   let kept: [string, string][]
   try {
@@ -191,14 +194,23 @@ export function rewritePageStorage(storage: () => Storage | undefined = () => gl
   } catch {
     return false
   }
-  // A clear the app gave up waiting for may still be done: what was kept is written back then, but what the page has
-  // set since, which that clear didn't reach. Only the latest rewrite's, as it read the storage last.
-  stopHearingLate()
+  // A clear the app gave up waiting for may still be done: written back then. This page's cache of the storage may not
+  // have heard of it yet, so each value it holds is written again, as the page's own, and each kept that it doesn't.
   const late = native()?.onPageStorageCleared
   if (late) {
     const stop = late(() => {
       stop()
-      writeBack(s, kept, key => s.getItem(key) === null)
+      let now: [string, string][]
+      try {
+        now = Array.from({ length: s.length }, (_, i) => s.key(i)).flatMap(key => {
+          const value = key === null ? null : s.getItem(key)
+          return key === null || value === null || key === WRITTEN_ANEW_KEY ? [] : [[key, value] as [string, string]]
+        })
+      } catch {
+        now = []
+      }
+      const have = new Set(now.map(([key]) => key))
+      writeBack(s, [...now, ...kept.filter(([key]) => !have.has(key))])
     })
     stopHearingLate = stop
   }
@@ -210,20 +222,19 @@ export function rewritePageStorage(storage: () => Storage | undefined = () => gl
   }
   if (cleared) stopHearingLate()
   if (!cleared) return false
-  writeBack(s, kept, () => true)
+  writeBack(s, kept)
   return true
 }
 
 /**
- * Writes [kept] back to [s] (each the [write] says), then notes the storage as written anew, last: should Mail stop
- * before, the next start writes it anew again.
+ * Writes [kept] back to [s], then notes the storage as written anew, last: should Mail stop before, the next start
+ * writes it anew again.
  */
-function writeBack(s: Storage, kept: readonly [string, string][], write: (key: string) => boolean): void {
+function writeBack(s: Storage, kept: readonly [string, string][]): void {
   try {
     // Removed first: Chromium tells this page's cache of the storage that it was cleared only after the page goes on,
     // and a cache still holding a value may not send the same one again; changed now, it is sent, and kept then.
     for (const [key, value] of kept) {
-      if (!write(key)) continue
       s.removeItem(key)
       s.setItem(key, value)
     }

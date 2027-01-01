@@ -885,12 +885,17 @@ ipcMain.on('mail:page-copies-adopt', (event, copies) => {
 // time runs LocalStorageImpl::CleanUpStorage, which rewrites the LevelDB). Cleared for one origin, they would stay.
 // The page waits for the answer (sendSync), so nothing of it reads the storage cleared, or writes to it, before it has
 // written it again. 10 s at most, so a clear that never ends can't hold the page up for good; one done later is told
-// to the page then ('mail:page-storage-cleared'), which writes back what it kept, as it would have.
+// to the page then ('mail:page-storage-cleared'), which writes back what it kept, as it would have. One at a time: one
+// asked for while another is under way is answered false at once, so the page that asked last (with what it read last)
+// hears of the one that ends, and none ends after a later one was written back.
+let clearingPageStorage = false;
 ipcMain.on('mail:clear-page-storage', event => {
-  if (!fromPage(event)) {
+  if (!fromPage(event) || clearingPageStorage) {
+    if (clearingPageStorage) logError('The page’s storage is being cleared already');
     event.returnValue = false;
     return;
   }
+  clearingPageStorage = true;
   let answered = false;
   const page = event.sender;
   const answer = value => {
@@ -912,7 +917,10 @@ ipcMain.on('mail:clear-page-storage', event => {
       logError('The page’s storage could not be cleared:', error);
       answer(false);
     },
-  ).finally(() => clearTimeout(late));
+  ).finally(() => {
+    clearTimeout(late);
+    clearingPageStorage = false;
+  });
 });
 // A sign-in the page saw complete (Google's, Microsoft's, IMAP's, GNOME's): the account's id and address, whose copies
 // are kept again. With a time, an account the service lists as signed in to then: kept again only when that is later
