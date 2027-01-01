@@ -55,7 +55,7 @@ class GraphSync(
     private val log: (String) -> Unit = ::println,
     private val stop: () -> Boolean = { false },
     private val clock: () -> Long = System::currentTimeMillis,
-    private val forget: ForgetMessages = { _, _ -> },
+    private val forget: ForgetMessages = ForgetMessages { _, _ -> },
     /** Told of the messages each round brings, once they are stored: see [org.liberationdata.mail.sync.NewMail]. */
     private val arrived: (List<ParsedMessage>) -> Unit = {},
     /** How many of the Inbox's newest messages a look during a first listing asks for. */
@@ -185,10 +185,11 @@ class GraphSync(
             progress.listed.addAndGet(present.size.toLong())
 
             // Read, and what isn't on the page asked for, with the messages a change here stores meanwhile watched: those
-            // are newer than what is read of them, so they are asked for again instead (#369).
+            // are newer than what is read of them, so they are asked for again instead (#369). Only one stored whole takes
+            // an older version's place, so a page without any doesn't wait for an erase of the search index.
             var fresh = emptyList<ParsedMessage>()
             var again = emptyList<String>()
-            val read = store.askThenWrite({ read(f, present, items.keys) }) { read, changedHere ->
+            val read = store.askThenWrite({ read(f, present, items.keys) }, { read, writing -> if (read.fresh.isEmpty()) writing() else forget.beside(writing) }) { read, changedHere ->
                 fun newer(id: String) = read.stored[id]?.id in changedHere
                 fresh = read.fresh.filterNot { newer(it.node.providerId) }
                 val relabel = read.relabel.filterKeys { !newer(it) }.mapKeys { read.stored.getValue(it.key).id }
@@ -298,7 +299,7 @@ class GraphSync(
                 check()
                 h to graph.message(h.providerId)
             }
-        }) { asked, changedHere ->
+        }, { _, writing -> forget.beside(writing) }) { asked, changedHere ->
             val (newer, rest) = asked.partition { (h, _) -> h.id in changedHere }
             again = newer.map { (h, _) -> h.providerId }
             val gone = ArrayList<String>()

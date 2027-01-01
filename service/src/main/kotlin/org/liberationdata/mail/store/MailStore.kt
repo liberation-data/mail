@@ -8,6 +8,7 @@ import org.drivine.manager.NullPolicy
 import org.drivine.query.QuerySpecification
 import org.drivine.schema.SchemaCatalog
 import org.drivine.schema.SchemaManager
+import org.liberationdata.mail.ai.Passages
 import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Headers
@@ -15,6 +16,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.Misread
 import org.liberationdata.mail.gmail.ParsedMessage
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Collections
 import java.util.EnumMap
@@ -48,6 +50,12 @@ class MailStore(
     checkpointMillis: Long = Checkpoints.WAIT,
 ) : AutoCloseable {
 
+    /**
+     * Whether the store is made now, beside no search index or passages of an earlier Mail's: it has nothing of an earlier
+     * Mail's ([leftoversErased]). Made again beside those, they may hold what that Mail left.
+     */
+    private val made = (listOf(file) + BESIDE.map(file::resolveSibling)).none(Files::exists)
+
     private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.name(file)))))
     private val gom = TimedSaves(drivine.graphObjectManager(DB), writeTimes)
     private val pm = writeTimes.timing(readTimes.timing(drivine.persistenceManager(DB)))
@@ -57,7 +65,7 @@ class MailStore(
             AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftVersionNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class, EventTryNode::class,
             ListingNode::class, ListingSpanNode::class, ListingsKeptNode::class,
             ThreadPeopleNode::class, CorrespondentNode::class, PeopleKeptNode::class, TimeSpansKeptNode::class,
-            ThreadReadsNode::class, AccountReadsNode::class, WebPictureNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class, SummaryNode::class,
+            ThreadReadsNode::class, AccountReadsNode::class, WebPictureNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class, SummaryNode::class, LeftoversErasedNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
         RetiredIndexes.drop(pm, log)
@@ -110,6 +118,8 @@ class MailStore(
         // And for when each message and file is from ([keepTimeSpans]).
         timeSpansKept = count("MATCH (k:TimeSpansKept {id: \$id}) RETURN count(k)", mapOf("id" to TimeSpans.KEPT)) > 0 ||
             (fresh && transaction { gom.save(TimeSpansKeptNode(TimeSpans.KEPT)); true })
+        // Not when it has no threads: an earlier Mail signing out of its only account left that, with deleted words on the disk.
+        if (made) transaction { gom.save(LeftoversErasedNode(LEFTOVERS)) }
         // What the last run left in the log, and what the schema's making wrote, in no [transaction].
         checkpoints.wrote()
     }
@@ -254,24 +264,78 @@ class MailStore(
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
-        // A sent draft's tombstone stays, without its account, so a copy the page kept can't send it twice should the
-        // account be signed in to again; it forgets what it noted of the account's mail with the others below.
-        exec("MATCH (g:DraftTombstone {account: \$a, reason: \$sent}) SET g.account = null", mapOf("a" to id, "sent" to DraftTombstoneNode.SENT))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan", "DraftTombstone")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in ACCOUNT_NODES) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
-        // A draft of no account outlasts it, and so does its tombstone, which keeps one sent from going again, as do those of
-        // the other accounts' drafts: but not what they noted of this account's mail.
-        forgetInTombstones(id)
+        forgetTombstonesOf(id)
         // The last account gone, nobody's mail is left to name anyone. With others left, the people no message names go
         // after ([forgetUnnamedPeople]).
         if (accounts().isEmpty()) exec("MATCH (n:Person) DETACH DELETE n", emptyMap())
-        // And those of another's part of a conversation named by a thread of this one's: all its own now, they'd go at the next sweep.
-        removeSummaries(summaries().filter { id == it.account || id in it.accounts || Ids.accountOf(it.conversation) == id })
+        removeSummariesOf { it == id }
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
         val free = if (toSend.isEmpty()) emptyList() else outgoing(toSend).map { it.id } - namedOutgoing()
         removeOutgoing(free)
         bodyFiles + files.distinct() + pictureFiles + free.map(OutgoingFiles::pathOf)
+    }
+
+    /**
+     * [account]'s tombstones, as it is signed out of: its discarded drafts' go; a sent one's stays, without its account, so
+     * a copy the page kept can't send it twice should it be signed in to again. A draft of no account outlasts it, and so
+     * does its tombstone, as do those of the other accounts' drafts: but none keeps what it noted of [account]'s mail
+     * ([forgetInTombstones]). Call in a transaction.
+     */
+    private fun forgetTombstonesOf(account: String) {
+        exec("MATCH (g:DraftTombstone {account: \$a, reason: \$sent}) SET g.account = null", mapOf("a" to account, "sent" to DraftTombstoneNode.SENT))
+        exec("MATCH (g:DraftTombstone) WHERE g.account = \$a DETACH DELETE g", mapOf("a" to account))
+        forgetInTombstones(account)
+    }
+
+    /**
+     * The summaries with words of an account [gone]: of its conversations, of one with it, and of another's part of one
+     * named by its thread (all that other's own now, they'd go at the next sweep). Call in a transaction.
+     */
+    private fun removeSummariesOf(gone: (String) -> Boolean) =
+        removeSummaries(summaries().filter { s -> gone(s.account) || s.accounts.any(gone) || Ids.accountOf(s.conversation)?.let(gone) == true })
+
+    /**
+     * Whether what Mail 0.1.8 and earlier left of the accounts they signed out of is gone ([eraseLeftovers]). A store made
+     * since has none of it: it is marked so as it is made.
+     */
+    fun leftoversErased(): Boolean = count("MATCH (k:LeftoversErased {id: \$id}) RETURN count(k)", mapOf("id" to LEFTOVERS)) > 0
+
+    /**
+     * Mail 0.1.8 and earlier, signing out, deleted the account's nodes but left the people only its mail named, its
+     * tombstones, what the others' tombstones noted of it, and summaries of another's part of a conversation named by its
+     * thread (Mail before 0.1.2 left more of its kinds of node). Once per store, for every account that is neither in the
+     * store nor [signedIn] (the list's): what [removeAccount] now does with those, in one write, which marks it done
+     * ([leftoversErased]). The people go after, as with a sign-out ([forgetUnnamedPeople]), then the store is erased
+     * ([erase]). The other accounts' drafts and threads stay as they are. How many nodes of each kind went or changed.
+     */
+    fun eraseLeftovers(signedIn: Collection<String>): MutableMap<String, Int> = transaction {
+        val mine = accounts().mapTo(HashSet()) { it.id } + signedIn
+        val gone = LinkedHashMap<String, Int>()
+        for (label in ACCOUNT_NODES) {
+            val left = pm.query(QuerySpecification.withStatement("MATCH (n:$label) WHERE n.account IS NOT NULL RETURN DISTINCT n.account").transform(String::class.java)).filter { it !in mine }
+            for (a in left) {
+                val n = count("MATCH (n:$label) WHERE n.account = \$a RETURN count(n)", mapOf("a" to a)).toInt()
+                // As [removeAccount]: a draft of no account isn't known not to have been sent by them any more.
+                if (label == "Send") exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(a).map { it.sendId }))
+                exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to a))
+                gone.merge(label, n, Int::plus)
+            }
+        }
+        val tombstones = pm.query(QuerySpecification.withStatement("MATCH (g:DraftTombstone) RETURN properties(g)").transform(DraftTombstoneNode::class.java))
+        val named = tombstones.flatMapTo(HashSet()) { g -> listOfNotNull(g.account, g.adopt?.let(Ids::accountOf), g.sentAs?.let(Ids::accountOf)) + g.goneIn.orEmpty() } - mine
+        if (named.isNotEmpty()) {
+            named.forEach(::forgetTombstonesOf)
+            val after = pm.query(QuerySpecification.withStatement("MATCH (g:DraftTombstone) RETURN properties(g)").transform(DraftTombstoneNode::class.java)).toSet()
+            gone["DraftTombstone"] = tombstones.count { it !in after }
+        }
+        val summaries = summaries().size
+        removeSummariesOf { it !in mine }
+        (summaries - summaries().size).takeIf { it > 0 }?.let { gone["Summary"] = it }
+        gom.save(LeftoversErasedNode(LEFTOVERS))
+        gone
     }
 
     /**
@@ -2081,10 +2145,11 @@ class MailStore(
     /**
      * Asks a server something with [ask] (never inside [alone]), then gives its answer to [write] inside [alone], with
      * the messages whose labels another write (a sync's, or a change made here) set while it was asked: what the server said then isn't to be
-     * written over those, which may be newer. Gives [ask]'s answer; nothing is written when it throws.
+     * written over those, which may be newer. Gives [ask]'s answer; nothing is written when it throws. [beside]: given the
+     * answer and the writing, which it does once what that would wait for with the store's lock held is over.
      */
-    fun <T> askThenWrite(ask: () -> T, write: (answer: T, changedMeanwhile: Set<String>) -> Unit): T =
-        watchingLabels { changed -> ask().also { answer -> alone { write(answer, changed) } } }
+    fun <T> askThenWrite(ask: () -> T, beside: (answer: T, writing: () -> Unit) -> Unit = { _, writing -> writing() }, write: (answer: T, changedMeanwhile: Set<String>) -> Unit): T =
+        watchingLabels { changed -> ask().also { answer -> beside(answer) { alone { write(answer, changed) } } } }
 
     /**
      * Messages moved on their server (IMAP: to another folder, with a new UID there): each one's provider id and labels
@@ -3370,6 +3435,21 @@ class MailStore(
         writeTimes.write(params.values.maxOfOrNull { (it as? Collection<*>)?.size ?: 1 } ?: 1) { pm.execute(QuerySpecification.withStatement(cypher.trimIndent()).bind(params)) }
 
     companion object {
+        /**
+         * The kinds of node of one account's, each naming it (`account`), that go as it is signed out of ([removeAccount],
+         * [eraseLeftovers]). Its tombstones go apart: a sent draft's stays ([forgetTombstonesOf]).
+         */
+        private val ACCOUNT_NODES = listOf(
+            "Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send",
+            "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan",
+        )
+
+        /** Beside the store: the search index and the AI's passages, which keep an account's words too. */
+        private val BESIDE = listOf("search.db", Passages.FILE)
+
+        /** [LeftoversErasedNode]'s id. */
+        private const val LEFTOVERS = "leftovers-1"
+
         const val DB = "mail"
 
         /**

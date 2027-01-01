@@ -69,6 +69,7 @@ import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.ForgetContent
 import org.liberationdata.mail.sync.GmailContent
 import org.liberationdata.mail.sync.GmailNames
 import org.liberationdata.mail.sync.Looks
@@ -104,7 +105,7 @@ data class AccountEntry(
     val name: String? = null,
     /** gmail, imap or microsoft. */
     val provider: String = "gmail",
-    /** An IMAP account's servers and username; null for Gmail. */
+    /** An IMAP account's servers and username; null for Gmail's and Microsoft's, and for an IMAP one whose servers were lost with the list ([serversLost]). */
     val imap: ImapSettings? = null,
     /** Its other addresses, the person's own too (#275), lower case: as its provider last gave them ([Accounts.learnAliases]), or an IMAP account's as the person set them ([Accounts.setAliases]). */
     val aliases: List<String> = emptyList(),
@@ -117,6 +118,12 @@ data class AccountEntry(
 
 /** The account's id in the store: `gmail:<address>`, `imap:<address>` or `microsoft:<address>`. */
 val AccountEntry.id: String get() = Ids.account(email, provider)
+
+/**
+ * An IMAP account listed again from the store, which doesn't have its servers ([Accounts.migrate]): there is nothing to
+ * connect to, so it is signed out whatever the keyring has, until it is signed in to again.
+ */
+internal val AccountEntry.serversLost: Boolean get() = provider == "imap" && imap == null
 
 /**
  * The keyring entry holding the account's sign-in: a Gmail account's under its address (as always), an IMAP account's
@@ -480,6 +487,8 @@ data class AccountView(
     val sendsAs: List<String> = emptyList(),
     /** Added from GNOME's Online Accounts: signed-out then means removed, or its mail switched off, in GNOME's Settings. */
     val gnome: Boolean = false,
+    /** When a sign-in to it last completed: as the service started, when that was before; null while it is signed out, or while its sign-in from before can't be read, as it may be (#844). */
+    val signedInAt: RunTime? = null,
 )
 
 /**
@@ -576,6 +585,11 @@ class Accounts(
      * passages ([org.liberationdata.mail.ai.Ai.forgetAccount]), which aren't in the store. One that throws is logged.
      */
     private val signedOut: (String) -> Unit = {},
+    /**
+     * Told to erase from the disk what the AI's passages forgot before, as Mail 0.1.8 and earlier forgot them without that
+     * ([eraseLeft]): now if they are open, else as they are opened. One that throws is logged.
+     */
+    private val erasePassages: () -> Unit = {},
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
 
@@ -744,6 +758,9 @@ class Accounts(
     /** What [migrate] left until the keyring is open. */
     private var moving: (() -> Unit)? = null
 
+    /** Accounts of the store to be listed again once the keyring is open ([listAgain]). */
+    private var unlisted = false
+
     /**
      * The accounts [startAll] couldn't start though the keyring is open: tried again ([Keyring.later]), and said once each.
      * The keyring may only have been slow, or starting again, and nothing else would start them: it is open already (#391).
@@ -752,6 +769,16 @@ class Accounts(
 
     /** The accounts with a newer sign-in kept than their work has, as it couldn't be read back ([startKept]): started again though at work. */
     private val outdated = HashSet<String>()
+
+    private val clock = RunClock()
+    /** When a sign-in to each account last completed in this run ([AccountView.signedInAt]), until it is signed out of. */
+    private val signedInAt = ConcurrentHashMap<String, RunTime>()
+
+    /** Before the accounts are listed ([all]): a sign-in to one not among them is later than this. */
+    fun now(): RunTime = clock.now()
+
+    /** What the syncs and the drafts' uploaders delete goes as [forget] has an account's go. */
+    private val forgetMessages = ForgetContent(store, files, index)
 
     init {
         // The window's mail names its sender's photo: told whose are new, as the address books are read (#828).
@@ -764,25 +791,28 @@ class Accounts(
         }
     }
 
-    /** What [Keyring.later] does for the [unstarted]. The window is told if any starts. */
+    /** What [Keyring.later] does for the [unstarted]. The window is told if any starts, or what signing out left has gone. */
+    @Synchronized
     private fun startUnstarted() {
-        val before = runs.toMap()
+        val before = runs.toMap() to leftSignIns()
         opened()
-        if (runs.toMap() != before) store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
+        if (runs.toMap() to leftSignIns() != before) store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
     }
 
     /** The keyring can be read now, at the start or after it was locked: what waited for it. An account at work goes on by itself ([Keyring.await]). */
     @Synchronized
     private fun opened() {
-        // Each by itself: a file of the first two that can't be read or written keeps no account from starting.
-        fun step(what: String, work: () -> Unit) = try {
-            work()
-        } catch (e: Exception) {
-            log("$what stopped (${e.javaClass.simpleName})")
-        }
         step("Moving the sign-in from before into the keyring") { moving?.invoke() }
-        step("Removing what signing out left in the keyring", ::removeLeft)
+        step("Removing what signing out left in the keyring") { removeLeft() }
+        step("Listing the accounts that were only in the store", ::listAgain)
         step("Starting the accounts") { startAll(idle = true) }
+    }
+
+    /** Each by itself: a file that can't be read or written keeps no account from starting. */
+    private fun step(what: String, work: () -> Unit) = try {
+        work()
+    } catch (e: Exception) {
+        log("$what stopped (${e.javaClass.simpleName})")
     }
 
     /** Asks for the keyring to be unlocked, for a press of Unlock: what comes of it is told by itself. */
@@ -813,16 +843,20 @@ class Accounts(
     val canSignInMicrosoft get() = microsoft != null
 
     /**
-     * Before any account exists in the list: the accounts the store has, and a `token.json` from before the app could
+     * Before any account exists in the list, or once it was lost: the accounts the store has, each as the kind it is there (#837), and a `token.json` from before the app could
      * sign in moved into the keyring (the file is left where it is), once that is open. Runs once.
      */
     @Synchronized
     fun migrate(tokenFile: Path) {
-        if (list.exists()) return
-        val stored = store.accounts().map { it.email }
+        if (list.exists()) {
+            putRight()
+            return findUnlisted()
+        }
+        val stored = stored()
         val old = FileTokenStore(tokenFile).takeIf { Files.isRegularFile(tokenFile) }?.read()
-        val oldEmail = old?.path("account")?.asText("")?.ifEmpty { null } ?: stored.singleOrNull()
-        list.expected = (stored + listOfNotNull(oldEmail)).map { it.lowercase() }.distinct().map { AccountEntry(it) }
+        val oldEmail = old?.path("account")?.asText("")?.ifEmpty { null } ?: stored.singleOrNull()?.takeIf { it.provider == "gmail" }?.email
+        // The store's first: a token's address it has as another kind stays that.
+        list.expected = (stored + listOfNotNull(oldEmail?.let { AccountEntry(it.lowercase()) })).distinctBy { it.email }
         if (old == null || oldEmail == null || !old.hasNonNull("refresh_token")) return list.save(list.all())
         moving = move@{
             try {
@@ -845,6 +879,74 @@ class Accounts(
         if (keyring.state == KeyringState.OPEN) moving?.invoke()
     }
 
+    /** The store's accounts as the list has them, one to an address: the Gmail one, should it have another there too. */
+    private fun stored(): List<AccountEntry> =
+        store.accounts().map { AccountEntry(it.email.lowercase(), provider = Ids.providerOf(it.id)) }
+            .groupBy { it.email }.values.map { its -> its.firstOrNull { it.provider == "gmail" } ?: its.first() }
+
+    /**
+     * A list [migrate] made again before #837 has every account as a Gmail one: one the store has only as another kind
+     * becomes that. Any other is left as it is, and none goes. One that can't be read is left to whoever reads it next.
+     */
+    private fun putRight() {
+        try {
+            val kinds = stored().associate { it.email to it.provider }
+            val now = list.all()
+            val right = now.map { if (it.provider == "gmail") it.copy(provider = kinds[it.email] ?: it.provider) else it }
+            if (right != now) list.save(right)
+        } catch (e: Exception) {
+            log("The list of accounts couldn't be checked against the mail here (${e.javaClass.simpleName})")
+        }
+    }
+
+    /** The store's accounts not on the list, whose address isn't there either: the list has one to an address (#840). */
+    private fun unlistedOf(listed: List<AccountEntry>): List<AccountEntry> = listed.mapTo(HashSet()) { it.email }.let { there -> stored().filter { it.email !in there } }
+
+    /**
+     * An account in the store and not on the list has mail that nothing shows, nor removes: one signed out of while a list
+     * made wrongly had it as a Gmail account (#837) is left so. It is listed again ([listAgain]), never erased. One whose
+     * address the list has as another kind is left as it is, and only counted (#840). Only looked for here: a Keychain may
+     * ask the person about its sign-in, and the service doesn't answer yet, which the app waits for a minute at most.
+     */
+    private fun findUnlisted() {
+        try {
+            val listed = list.all()
+            val again = unlistedOf(listed)
+            val ids = (listed + again).mapTo(HashSet()) { it.id }
+            store.accounts().count { it.id !in ids }.takeIf { it > 0 }?.let { log("$it account(s) in the store not listed: another is, at the same address") }
+            unlisted = again.isNotEmpty()
+        } catch (e: Exception) {
+            log("The accounts here couldn't be checked against the list (${e.javaClass.simpleName})")
+        }
+    }
+
+    /**
+     * Lists the [unlisted], signed out, to be signed in to or out of. What sign-in the keyring still has for one goes first:
+     * it was signed out of, and would start by itself. Until that has gone it isn't listed, and it is tried again.
+     *
+     * With the sign-ins in a file, a keyring that isn't here now may have it: one is listed only if the file had its sign-in,
+     * and has another account's. With none in it, the next start would take them to be in a keyring ([elsewhere]), and refuse every sign-in.
+     *
+     * Where removing may ask the person, one that failed is noted as signing out does, and waits for [removeLeftNow]: not asked at every start (#843).
+     */
+    private fun listAgain() {
+        if (!unlisted) return
+        val listed = list.all()
+        fun kept(e: AccountEntry) = signIns.peek(e.secretName) != null
+        val (waiting, others) = (if (keyring.asksToRemove) leftInKeyring() else emptySet()).let { noted -> unlistedOf(listed).partition { it.secretName in noted } }
+        val again = others.filter { !keyring.isFile || (kept(it) && listed.any(::kept)) }
+        // Looked for after, as a Keychain or KWallet that refuses says the same as one without it ([Entries.delete]).
+        val (gone, kept) = again.partition { e -> runCatching { signIns.delete(e.secretName, ask = false); !kept(e) }.getOrDefault(false) }
+        if (gone.isNotEmpty()) {
+            list.update { it + gone }
+            log("Listed ${gone.size} account(s) again, signed out: their mail is here")
+            store.changes.publish(Changes.Kind.ACCOUNTS, gone.mapTo(HashSet()) { it.id })
+        }
+        if (keyring.asksToRemove && kept.isNotEmpty()) saveLeft(leftInKeyring() + kept.map { it.secretName })
+        unlisted = (kept + waiting).isNotEmpty()
+        if (unlisted && keyring.state == KeyringState.OPEN) keyring.later(::startUnstarted)
+    }
+
     /**
      * Starts the work of every account signed in, or, while the keyring isn't open, has it opened, which starts them
      * ([opened]). Never at the same time as [add] or [remove]. One that can't start (its keyring entry damaged, or not given
@@ -855,13 +957,18 @@ class Accounts(
     fun startAll(idle: Boolean = false) {
         // No account's, so it waits for no keyring.
         readComputerContacts()
-        // Watched for while an account is listed, or a sign-in signed out of is still to be removed from it ([removeLeft]).
-        if (keyring.state == KeyringState.OPENING) return keyring.openSoon(watched = { list.all().isNotEmpty() || leftInKeyring().isNotEmpty() }) { list.all().isNotEmpty() }
+        // Watched for while an account is listed or to be ([listAgain]), or a sign-in signed out of is still to be removed from it ([removeLeft]).
+        if (keyring.state == KeyringState.OPENING) return keyring.openSoon(watched = { list.all().isNotEmpty() || unlisted || leftInKeyring().isNotEmpty() }) { list.all().isNotEmpty() }
+        // Open since before this, as off Linux, nothing tells of its opening ([opened]).
+        if (!idle) {
+            step("Removing what signing out left in the keyring") { removeLeft() }
+            step("Listing the accounts that were only in the store", ::listAgain)
+        }
         val before = unstarted.toSet()
         unstarted.clear()
         for (e in list.all()) if (!idle || !runs.containsKey(e.id) || e.id in outdated) try {
             // GNOME's is started whatever it says now: each round asks it again, so one switched off there goes on once it is on.
-            if (e.gnome != null || signIns.get(e.secretName) != null) start(e)
+            if (e.gnome != null || (!e.serversLost && signIns.get(e.secretName) != null)) start(e)
         } catch (_: KeyringNotOpenException) {
             return
         } catch (x: Exception) {
@@ -887,12 +994,12 @@ class Accounts(
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
         val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
-        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); run?.content?.newMail(); own.arrived(a, messages) }, forget = ::forgetMessages, number = { list.all().indexOfFirst { it.id == id } + 1 })
+        val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); run?.content?.newMail(); own.arrived(a, messages) }, forget = forgetMessages, number = { list.all().indexOfFirst { it.id == id } + 1 })
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, { nameOf(it, id) })
         val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
-        val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
+        val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = forgetMessages, log = log, filesOf = outgoing::forSending)
         val quiet = QuietAtGmail(store, id, ThreadChanges(store, gmail, waited = false), quietMoved, ::rulesForGmail, log)
         run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, quiet = quiet, afterSync = { stop -> quiet.wake(); aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
         replaceWork(entry, run)
@@ -988,7 +1095,7 @@ class Accounts(
         // GNOME may have another password by now than the one its contacts were turned down with: tried once more.
         if (entry.gnome != null) addressBooks?.signedIn(id)
         val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
-        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = newMail::arrived, first = { if (offInGnome(entry)) hangUp(connection, idleConnection) })
+        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = forgetMessages, arrived = newMail::arrived, first = { if (offInGnome(entry)) hangUp(connection, idleConnection) })
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val service = Presets.label(settings)
@@ -997,8 +1104,8 @@ class Accounts(
         val outbox = OnceOutbox(imapOutbox, { a, r, _ -> Look(imapOutbox.findSent(a, r.sendId.orEmpty())) }, startWithin = startWithin, service = service, outcomes = outcomes)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
         // Its drafts' copies in its Drafts folder (#43), over the same connection, but for one with files as it goes up (#157).
-        val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, fileCopies = imapOutbox::fileBefore, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log), senders = ImapAddressesAgain(store, id, ImapNames(connection, store, id), sendersOpened(id), log, searched = content::searchedBy))
+        val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = forgetMessages, log = log, filesOf = outgoing::forSending)
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, fileCopies = imapOutbox::fileBefore, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log), senders = ImapAddressesAgain(store, id, ImapNames(connection, store, id), sendersOpened(id), log, searched = content::searchedBy, index = index))
         replaceWork(entry, run)
     }
 
@@ -1013,14 +1120,14 @@ class Accounts(
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
-        val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
+        val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
         // Two at a time beside the sync's one: Outlook takes four requests at once for a mailbox.
         val content = ContentFetcher(GraphContent(graph) { id -> store.attachmentsOf(listOf(id))[id].orEmpty() }, store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val graphOutbox = GraphOutbox(graph, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, within = sendWithin, outcomes = outcomes, filesOf = outgoing::forSending)
         val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, startWithin = startWithin, service = MICROSOFT, outcomes = outcomes)
         val aliases = learnAliases(id) { OtherAddresses(graph.aliases()) }
         val changes = GraphChanges(graph, store, id, log, syncSoon = { syncNow.offer(Unit) })
-        val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
+        val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = { nameOf(it, id) }, forget = forgetMessages, log = log, filesOf = outgoing::forSending)
         run = AccountRun(id, entry.email, engine, content, outbox, changes, syncNow, everyMillis, log, afterSync = aliases, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, GraphNames(graph), log))
         replaceWork(entry, run)
     }
@@ -1125,6 +1232,7 @@ class Accounts(
 
     /** [entry]'s sign-in, for showing: fails while the keyring doesn't say, with nothing more made of that. */
     private fun peek(entry: AccountEntry, inGnome: Lazy<Result<Set<String>>?> = inGnome()): Result<String?> = runCatching {
+        if (entry.serversLost) return@runCatching null
         // GNOME is asked whether it is there, not for its password.
         if (entry.gnome == null) signIns.peek(entry.secretName) else entry.gnome.takeIf { inGnome.value?.getOrThrow()?.contains(it) != false }
     }
@@ -1136,25 +1244,37 @@ class Accounts(
      * Every account in the list, but one being signed out of ([leaving]): its sign-in goes from the keyring a moment before
      * it leaves the list, and in between it would be said to be signed out, which means it needs signing in again (#252).
      */
-    fun all(): List<AccountView> {
+    fun all(): List<AccountView> = listed().accounts
+
+    /** [all], and the ids of those left out as they are being signed out of: that may still fail, and they are listed again then (#844). */
+    data class Listed(val accounts: List<AccountView>, val leaving: Set<String> = emptySet())
+
+    fun listed(): Listed {
         val inGnome = inGnome()
         val views = list.all().map {
             // One the keyring doesn't give now (it is locked, or not open yet) isn't gone, and takes neither the others nor the list with it.
             val asked = peek(it, inGnome)
             val signIn = asked.getOrNull()
             val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null)
+            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null, signedInAt = if (state == "signed-out") null else signedInAt[it.id] ?: clock.start.takeIf { signIn != null })
         }
-        if (views.none { it.state == "signed-out" }) return views
+        if (views.none { it.state == "signed-out" }) return Listed(views)
         // Looked at after the keyring, in this order: one not leaving now either was never signed out of, or its sign-out
         // has ended, and the list read again says how (gone; or still there after a sign-out that failed, signed out).
         val away = views.filter { it.state == "signed-out" && it.id in leaving }.mapTo(HashSet()) { it.id }
         val listed = list.all().mapTo(HashSet()) { it.id }
-        return views.filter { it.state != "signed-out" || (it.id !in away && it.id in listed) }
+        return Listed(views.filter { it.state != "signed-out" || (it.id !in away && it.id in listed) }, away)
     }
 
     /** The ids of the accounts whose mail is shown: every account in the list. */
     fun ids(): List<String> = list.all().map { it.id }
+
+    /**
+     * The ids of the accounts what is kept apart from the store is kept for: those signed in to, or whose mail is here. The
+     * list alone may have been lost ([migrate] makes it again as Mail next starts); signing out takes an account from the
+     * store first, then from the list, so one in either wasn't fully signed out of. Throws when the list can't be read.
+     */
+    fun kept(): Set<String> = store.accounts().mapTo(HashSet()) { it.id } + ids()
 
     /** The id of the account with the address [email], whatever its provider; null when Mail has none. */
     fun idOf(email: String): String? = list.all().firstOrNull { it.email == email.trim().lowercase() }?.id
@@ -1162,7 +1282,7 @@ class Accounts(
     fun run(id: String): AccountRun? = runs[id]
 
     /** Whose servers [id]'s mail is on, in words: Gmail, Zoho Mail, iCloud Mail, or an IMAP server's name. */
-    fun serviceOf(id: String): String = list.all().firstOrNull { it.id == id }?.let { e -> e.imap?.let(Presets::label) ?: if (e.provider == "microsoft") MICROSOFT else null } ?: "Gmail"
+    fun serviceOf(id: String): String = list.all().firstOrNull { it.id == id }?.let { e -> e.imap?.let(Presets::label) ?: if (e.provider == "microsoft") MICROSOFT else if (e.serversLost) "the mail server" else null } ?: "Gmail"
 
     /** An IMAP account's server, for [org.liberationdata.mail.invites.ProviderCalendar]; null for any other. */
     fun imapHostOf(id: String): String? = list.all().firstOrNull { it.id == id }?.imap?.imapHost
@@ -1172,8 +1292,8 @@ class Accounts(
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
     fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
 
-    /** What the rules over Quiet moved is kept for the accounts signed in to, or whose mail is here, alone. After signing out of one, at each start, as that may have been cut short, and before the first rule is made, as those before may have been lost since ([rulesLost]). */
-    fun forgetQuietMoves() = quietMoved.keepOnly(if (rulesLost()) emptySet() else store.accounts().mapTo(HashSet()) { it.id } + list.all().map { it.id })
+    /** What the rules over Quiet moved is kept for [kept] accounts alone. After signing out of one, at each start, as that may have been cut short, and before the first rule is made, as those before may have been lost since ([rulesLost]). */
+    fun forgetQuietMoves() = quietMoved.keepOnly(if (rulesLost()) emptySet() else kept())
 
     /**
      * Whether the file of the rules was lost or damaged: something was moved by one, and none was ever made. Nobody removed
@@ -1340,8 +1460,9 @@ class Accounts(
         return all().first { it.id == entry.id }
     }
 
-    /** The work of [entry], whose sign-in was just kept. */
+    /** The work of [entry], whose sign-in was just kept. The window is told, as it may have given up waiting for it, or be a new one (#844). */
     private fun startKept(entry: AccountEntry) = try {
+        signedInAt[entry.id] = clock.next()
         // Until its work has it ([replaceWork]).
         outdated += entry.id
         start(entry)
@@ -1352,6 +1473,9 @@ class Accounts(
         // Kept and listed, so it starts once it is given back; any work with the sign-in before goes on until then. The person is told it failed, as before.
         keyring.later(::startUnstarted)
         throw e
+    } finally {
+        // Once its work is the new one: that before may say its sign-in was refused.
+        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(entry.id))
     }
 
     /**
@@ -1499,7 +1623,7 @@ class Accounts(
                 else -> return@mapNotNull null
             }
             // One removed in GNOME and added there again has another id: offered, to go on with that.
-            GnomeAccountView(a.id, a.email, if (a.imap == null) "google" else "imap", service, mine.any { it.email == a.email && (it.gnome == null || it.gnome == a.id) })
+            GnomeAccountView(a.id, a.email, if (a.imap == null) "google" else "imap", service, mine.any { it.email == a.email && !(a.imap != null && it.serversLost) && (it.gnome == null || it.gnome == a.id) })
         }.sortedBy { it.email }
     }
 
@@ -1531,7 +1655,7 @@ class Accounts(
 
     /** One signed in to by hand isn't replaced by GNOME's. */
     private fun refuseOwnPassword(email: String) {
-        if (list.all().any { it.email == email && it.provider == "imap" && it.gnome == null }) throw ImapSettingsException("Mail already has $email.")
+        if (list.all().any { it.email == email && it.provider == "imap" && it.gnome == null && !it.serversLost }) throw ImapSettingsException("Mail already has $email.")
     }
 
     private fun refuseOtherProvider(email: String) {
@@ -1554,6 +1678,9 @@ class Accounts(
             throw ImapSettingsException(notKept(e, "password"))
         }
         addressBooks?.signedIn(entry.id)
+        // The password it had from before its servers were lost: with GNOME's in use, signing out would leave it in the keyring.
+        // Before the list says GNOME's: nothing uses it, and stopped or failing here, adding it again removes it.
+        if (entry.gnome != null) list.all().firstOrNull { it.email == email && it.serversLost }?.let(::removeSignIn)
         list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings, gnome = entry.gnome) else it } else now + entry }
         if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true, siblingsJoined = true))
         startKept(list.all().first { it.email == email })
@@ -1645,6 +1772,42 @@ class Accounts(
     }
 
     /**
+     * At the start, once its other work is done, and once per store: what Mail 0.1.8 and earlier left of the accounts they
+     * signed out of ([eraseLeftoversNow]). Never throws.
+     */
+    @Synchronized
+    fun eraseLeftovers() {
+        runCatching { if (!store.leftoversErased()) eraseLeftoversNow() }
+            .onFailure { log("What an earlier Mail left of accounts signed out of couldn't be erased (${it.javaClass.simpleName}): tried again at the next start") }
+        if (Files.exists(files.root.resolve(ERASING))) erase()
+    }
+
+    /**
+     * Mail 0.1.8 and earlier signed out without erasing: the account's deleted words stayed in the stores' free space and
+     * logs, and the people only its mail named, its tombstones and what the others' noted of it stayed in the store. Done
+     * once per store, as a sign-out now does it, for every account neither listed nor in the store: its words left in the
+     * search index ([SearchIndex.removeAccount]) and what is left of it in the store go ([MailStore.eraseLeftovers], which
+     * marks the store done), in one hold of the store's lock, then [erase] (the people, the store and the search index),
+     * and the AI's passages are erased too. [ERASING] and the passages' own mark are written first, so Mail stopping
+     * partway finishes it at the next start; before the store is marked, the next start does it all again.
+     */
+    private fun eraseLeftoversNow() {
+        // The list read first: one that can't be read, or isn't written yet ([migrate] waiting for the keyring), leaves
+        // it all, unmarked, for a later start, as an account signed in to might be taken for one signed out of.
+        if (!list.exists()) return log("What an earlier Mail left of accounts signed out of isn't erased yet: their list isn't written (tried again at the next start)")
+        val listed = list.all().map { it.id }
+        Files.write(files.root.resolve(ERASING), ByteArray(0))
+        runCatching { erasePassages() }.onFailure { log("What Mail's AI forgot before isn't erased from the disk yet (${it.javaClass.simpleName}): done as it is next opened") }
+        val gone = store.alone {
+            // Every account whose words a search index can have: no sign-in or sign-out goes on, as both hold this one's lock.
+            val mine = store.accounts().mapTo(HashSet()) { it.id } + listed
+            val words = index?.let { i -> (i.accounts() - mine).onEach(i::removeAccount).size } ?: 0
+            store.eraseLeftovers(listed).also { if (words > 0) it["search index's accounts"] = words }
+        }
+        log("Erasing what an earlier Mail left on the disk of accounts signed out of" + if (gone.isEmpty()) "" else ": " + gone.entries.joinToString { (kind, n) -> "$n $kind" })
+    }
+
+    /**
      * Received mail's files the store doesn't know, removed ([FileSweep]): a while after the start, whoever's they are, and
      * on signing out. However many, when they are surely of an account signed out of: named so, or no account is left.
      * Never throws.
@@ -1680,12 +1843,6 @@ class Accounts(
         if (paths.isEmpty()) Files.deleteIfExists(mark) else writeOwnerOnly(mark, paths.joinToString("\n").toByteArray())
     }
 
-    /** Deleted messages' kept files and search entries gone too, as [forget] does for an account's. */
-    private fun forgetMessages(ids: Collection<String>, paths: List<String>) {
-        files.delete(paths)
-        index?.removeMessages(ids)
-    }
-
     /** Sets the name [id] sends as, over the one name for every account; blank for none (the one name then). */
     fun rename(id: String, name: String?): AccountView? {
         val clean = oneLineName(name)
@@ -1702,9 +1859,9 @@ class Accounts(
      * Always true for an IMAP account, which has none to withdraw. False for a Microsoft account: Microsoft has no way
      * for an app like Mail to withdraw one sign-in of its own, so its refresh token is only forgotten here (it lapses
      * after 90 days unused), and the person removes Mail's access in their account if they want it gone there too. [left]: the name of its keyring entry, when that may still be
-     * there (locked, say): Mail removes it once it can ([removeLeft]).
+     * there (locked, say): Mail removes it once it can ([removeLeft]). [at]: when; a sign-in to it after is later (#844).
      */
-    data class SignedOut(val revoked: Boolean, val left: String? = null)
+    data class SignedOut(val revoked: Boolean, val left: String? = null, val at: RunTime? = null)
 
     /** The drafts signing out would delete for good ([draftsNotCopied]): how many, and how many of them another device may have sent (#179). */
     data class DraftsLeft(val notCopied: Int, val maybeSent: Int)
@@ -1749,15 +1906,22 @@ class Accounts(
      * withdrawn with the sign-in it had. Last, so no sync still running sees its sign-in refused and asks to sign
      * in again; a failure (offline, say) still signs out. Null when there's no such account.
      */
-    fun signOut(id: String): SignedOut? {
+    fun signOut(id: String): SignedOut? = try {
+        signOutNow(id)
+    } finally {
+        // Done or failed: a window that gave up waiting for the answer, or a new one, asks who is listed now (#844).
+        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(id))
+    }
+
+    private fun signOutNow(id: String): SignedOut? {
         val entry = list.all().firstOrNull { it.id == id } ?: return null
         if (entry.gnome == null) keyring.ask()
         val provider = entry.provider
-        val (email, token, latch, gmail, left) = forgetAccount(id) ?: return null
+        val (email, token, latch, gmail, left, at) = forgetAccount(id) ?: return null
         sweepFiles()
         // An IMAP account's password is only forgotten: there is no access at the provider to withdraw, so nothing failed.
         // A Microsoft account's refresh token is only forgotten too, but its access stays at Microsoft until removed there.
-        if (!gmail) return SignedOut(revoked = provider != "microsoft", left)
+        if (!gmail) return SignedOut(revoked = provider != "microsoft", left, at)
         // Outside the lock: Google may take seconds to answer, and other accounts' changes needn't wait for it.
         val revoked = try {
             revoke != null && token != null && revoke.invoke(token)
@@ -1768,11 +1932,11 @@ class Accounts(
             }
         }
         if (revoke != null) log(if (revoked) "Withdrew Mail's access to $email at Google" else "Couldn't withdraw Mail's access to $email at Google")
-        return SignedOut(revoked, left)
+        return SignedOut(revoked, left, at)
     }
 
     /** What [forgetAccount] took away: the address, its sign-in, and the latch a sign-in to it waits on (see [withdrawing]); [left], as [SignedOut]'s. */
-    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?, val gmail: Boolean, val left: String?)
+    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?, val gmail: Boolean, val left: String?, val at: RunTime)
 
     /** [entry]'s sign-in removed from the keyring; when that still has it, or doesn't say, it is written down in [LEFT_IN_KEYRING]. Gives the entry's name then. */
     private fun removeSignIn(entry: AccountEntry): String? {
@@ -1780,6 +1944,8 @@ class Accounts(
         if (entry.gnome != null) return null
         val why = try {
             signIns.delete(entry.secretName)
+            // Nor is one left from a sign-out before, should this have been signed in to again since.
+            runCatching { leftInKeyring().let { if (entry.secretName in it) saveLeft(it - entry.secretName) } }
             return null
         } catch (e: SecretNotRemovedException) {
             e.cause
@@ -1791,14 +1957,41 @@ class Accounts(
         return "${KeyringSecrets.SERVICE}|${entry.secretName}"
     }
 
-    /** The sign-ins that signing out couldn't remove from the keyring, removed now it is open, asking nobody. Not those of an account signed in to again since. */
-    private fun removeLeft() {
+    /**
+     * The sign-ins that signing out couldn't remove from the keyring, removed now it is open. Without [ask], asking nobody:
+     * not tried where that may ask all the same ([Secrets.asksToRemove]), but left to [removeLeftNow].
+     */
+    private fun removeLeft(ask: Boolean = false) {
         val left = leftInKeyring()
         // Kept in a file now, the keyring with the others isn't here.
-        if (left.isEmpty() || keyring.isFile) return
-        // One added from GNOME since has none of its own there: what is left is from before.
-        val listed = list.all().filter { it.gnome == null }.mapTo(HashSet()) { it.secretName }
-        saveLeft((left - listed).filterTo(LinkedHashSet()) { runCatching { signIns.delete(it, ask = false) }.isFailure })
+        if (left.isEmpty() || keyring.isFile || (!ask && keyring.asksToRemove)) return
+        saveLeft(signedOutOf(left).filterTo(LinkedHashSet()) { runCatching { signIns.delete(it, ask) }.isFailure })
+    }
+
+    /** Those of [left] not of an account signed in to again since. One added from GNOME since has none of its own there: what is left is from before. */
+    private fun signedOutOf(left: Set<String>): Set<String> = left - list.all().filter { it.gnome == null }.mapTo(HashSet()) { it.secretName }
+
+    /** The entries of accounts signed out of that the keyring, open, still has, for Settings to offer to remove ([removeLeftNow]); none while it isn't open, as it is tried again then, nor while they can't be read: the accounts are given with them. */
+    fun leftSignIns(): List<String> = if (keyring.state != KeyringState.OPEN) emptyList() else runCatching(::leftEntries).getOrDefault(emptyList())
+
+    private fun leftEntries(): List<String> =
+        if (keyring.isFile) emptyList() else leftInKeyring().let { if (it.isEmpty()) it else signedOutOf(it) }.map { "${KeyringSecrets.SERVICE}|$it" }
+
+    /**
+     * Tries them again, as the person asked: the keyring may ask them, to unlock it first should it be locked since. Gives those
+     * still there, also while it isn't open. An account waiting for it is listed then ([listAgain]).
+     */
+    fun removeLeftNow(): List<String> {
+        keyring.ask()
+        return removeLeftAsked()
+    }
+
+    @Synchronized
+    private fun removeLeftAsked(): List<String> {
+        step("Removing what signing out left in the keyring") { removeLeft(ask = true) }
+        step("Listing the accounts that were only in the store", ::listAgain)
+        store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
+        return leftEntries()
     }
 
     private fun leftInKeyring(): Set<String> = files.root.resolve(LEFT_IN_KEYRING).let { if (Files.exists(it)) Files.readAllLines(it).filterTo(LinkedHashSet()) { n -> n.isNotBlank() } else emptySet() }
@@ -1823,7 +2016,7 @@ class Accounts(
      *
      * All of 1 to 3 under this object's lock, which a sign-in takes too: it starts on an empty account, with a run of its
      * own that the old one's [AccountRun.stopped] says nothing about. Locks are always taken in that order: this, an
-     * IMAP connection's or the pictures', the store's.
+     * IMAP connection's or the pictures', the search index's against an erase ([SearchIndex.erasing]), the store's.
      */
     @Synchronized
     private fun forgetAccount(id: String): Forgotten? {
@@ -1852,7 +2045,9 @@ class Accounts(
         // Marked last, still in the lock: a sign-out that failed above leaves no mark for signOut to clear, and so no
         // sign-in to the address waiting on it.
         val latch = if (revoke != null && token != null) CountDownLatch(1).also { withdrawing[entry.email] = it } else null
-        return Forgotten(entry.email, token, latch, entry.provider == "gmail", left)
+        // In the lock, and off the list: a sign-in after is later, and no list asked for before says so of this one.
+        signedInAt.remove(id)
+        return Forgotten(entry.email, token, latch, entry.provider == "gmail", left, clock.next())
     }
 
     internal companion object {

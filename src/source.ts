@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { Repeat } from './repeat'
 import { pictureFrom } from './pictureUrls'
-import { addPeople, knownPeople, ME, ownAddresses, setOwnAddresses } from './data'
+import { addPeople, hueOf, knownPeople, ME, ownAddresses, setOwnAddresses } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
 import { allThreads, asking, conversationById, dropThreadsBefore, mergeThreads, messageHolding, newestFirst, setBodies, setChangeSink, setSplitter, threadById, threadsBefore } from './store'
 import type { Change, Failed, StepOf, ViewId } from './store'
@@ -139,9 +139,6 @@ export interface HitJson {
 
 const UNKNOWN = 'unknown'
 const MAILBOXES: readonly MailboxId[] = ['inbox', 'drafts', 'sent', 'archive', 'trash']
-
-/** A hue for someone's initials, the same for an address every time. */
-const hueOf = (email: string): number => [...email].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
 
 /** The account's own address, from the first page that named it. */
 let me: string | null = null
@@ -528,7 +525,7 @@ export const REOPEN_AFTER = 3000
  * below the first pages is asked for again by id, so a thread deleted or changed meanwhile doesn't stay as it was; else
  * a place keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
  * NewMail decides) is [newMail]'s: the sound.
- * An account's sign-in that stopped working, or works again, or its aliases (`accounts`), is [setAccountsTold]'s, as is each time the
+ * An account's sign-in that stopped working, or works again, one signed in to or out of, or its aliases (`accounts`), is [setAccountsTold]'s, as is each time the
  * stream opens, for what changed while it wasn't; so too guests' answers counted (`answers`, #244), [setAnswersTold]'s,
  * and summaries written (`summaries`, #12), [onSummaries]'s. Photos in the address books that changed (`photos`, #828) have
  * the mail held from their addresses asked for again, and within RECOUNT_AFTER all held, as what was on its way came without them.

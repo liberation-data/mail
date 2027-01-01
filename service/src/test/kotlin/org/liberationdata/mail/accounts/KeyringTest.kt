@@ -192,6 +192,10 @@ class KeyringTest {
             assertEquals(emptyList(), list.all())
             assertEquals("signed-in", signIn("bo@example.org").state)
             assertNotNull(FileSecrets(file).get("bo@example.org"))
+            // What is left is in the keyring that isn't here: not offered to be removed, and not forgotten either (#843).
+            assertEquals(emptyList(), accounts.leftSignIns())
+            assertEquals(emptyList(), accounts.removeLeftNow())
+            assertEquals(listOf(ada), Files.readAllLines(dir.resolve(Accounts.LEFT_IN_KEYRING)))
         } finally {
             accounts.runs().forEach { it.stop() }
             store.close()
@@ -252,11 +256,12 @@ class KeyringTest {
     /** What the window was told of, by [withAccounts]' store. */
     private val told = CopyOnWriteArrayList<Set<String>>()
 
-    /** Accounts listed as [people], each with a sign-in in the keyring; [log]: what they say. */
-    private fun withAccounts(vararg people: String, log: MutableList<String> = CopyOnWriteArrayList(), given: () -> Unit = {}, test: (Accounts) -> Unit) {
+    /** Accounts listed as [people], each with a sign-in in the keyring; [log]: what they say; [stored]: the ids of those in the store. */
+    private fun withAccounts(vararg people: String, log: MutableList<String> = CopyOnWriteArrayList(), stored: List<String> = emptyList(), given: () -> Unit = {}, test: (Accounts) -> Unit) {
         for (p in people) fake.add(mapOf("service" to "Mail (test)", "account" to p), """{"token":"at","refresh_token":"r","expiry":"2999-01-01T00:00:00Z","account":"$p"}""")
         val list = AccountList(dir.resolve("accounts.json")).apply { save(people.map { AccountEntry(it) }) }
         val store = org.liberationdata.mail.store.MailStore(dir.resolve("mail.db")).also { it.changes.listen { _, ids -> told += ids } }
+        for (id in stored) store.saveAccount(org.liberationdata.mail.store.AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
         val accounts = Accounts(
             store, keyring(list::elsewhere), list, org.liberationdata.mail.store.ContentFiles(dir), null,
             gmailFor = { given(); org.liberationdata.mail.gmail.GmailClient(org.liberationdata.mail.gmail.OAuthToken(it)) }, signIn = null, sync = false, log = { log += it },
@@ -357,6 +362,49 @@ class KeyringTest {
             accounts.startAll()
             until("not started: $log") { accounts.runs().size == 1 }
             assertTrue(log.any { "Removing what signing out left in the keyring stopped" in it }, "$log")
+            assertEquals(emptyList(), accounts.leftSignIns(), "the list of accounts is given all the same")
+        }
+    }
+
+    @Test
+    fun `what signing out left is asked to be unlocked for as the person removes it, and isn't said to be gone while it is locked (#843)`() {
+        withAccounts(ada) { accounts ->
+            accounts.startAll()
+            until("not started") { accounts.runs().size == 1 }
+            fake.silent = setOf("Delete")
+            val left = listOf("${KeyringSecrets.SERVICE}|$ada")
+            assertEquals(left.single(), accounts.signOut(Ids.account(ada))?.left)
+            assertEquals(left, accounts.leftSignIns())
+            fake.silent = emptySet()
+            fake.locked = true
+            fake.answer = false
+            val before = fake.asked.get()
+            assertEquals(left, accounts.removeLeftNow())
+            assertEquals(before + 1, fake.asked.get())
+            assertEquals(emptyList(), accounts.leftSignIns(), "not offered while it is locked: tried again as it opens")
+            fake.answer = true
+            told.clear()
+            assertEquals(emptyList(), accounts.removeLeftNow())
+            assertTrue(told.isNotEmpty(), "another window still shows it: told with no account left too")
+            assertEquals(before + 2, fake.asked.get())
+            assertTrue(fake.entries.isEmpty())
+        }
+    }
+
+    @Test
+    fun `what signing out left goes as the open keyring is tried again for another account, and the window is told (#843)`() {
+        // Given by neither: both are tried again and again.
+        fake.silent = setOf("GetSecret", "Delete")
+        withAccounts(ada, "bo@example.org") { accounts ->
+            accounts.startAll()
+            until("not open") { accounts.keyringState == KeyringState.OPEN }
+            accounts.signOut(Ids.account(ada))
+            assertEquals(listOf("${KeyringSecrets.SERVICE}|$ada"), accounts.leftSignIns())
+            told.clear()
+            fake.silent = setOf("GetSecret")
+            until("not removed") { accounts.leftSignIns().isEmpty() }
+            until("the window isn't told") { told.isNotEmpty() }
+            assertEquals(emptyList(), accounts.runs().map { it.email })
         }
     }
 
@@ -413,6 +461,77 @@ class KeyringTest {
         } finally {
             accounts.runs().forEach { it.stop() }
             store.close()
+        }
+    }
+
+    @Test
+    fun `a Microsoft account signed out of with its sign-in left here is listed again signed out once the keyring opens, and never syncs (#839)`() {
+        val cy = Ids.account("cy@example.com", "microsoft")
+        fake.add(mapOf("service" to "Mail (test)", "account" to cy), """{"token":"at","refresh_token":"r","expiry":"2999-01-01T00:00:00Z","account":"cy@example.com"}""")
+        // With another account listed, and with none.
+        for (people in listOf(arrayOf(ada), emptyArray())) {
+            fake.locked = true
+            fake.answer = false
+            withAccounts(*people, stored = listOf(cy)) { accounts ->
+                accounts.migrate(dir.resolve("token.json"))
+                accounts.startAll()
+                until("not locked") { accounts.keyringState == KeyringState.LOCKED }
+                assertEquals(people.toList(), accounts.all().map { it.email }, "listed, its sign-in would start it")
+                told.clear()
+                fake.locked = false
+                until("not listed") { cy in accounts.ids() }
+                until("the window isn't told") { told.any { cy in it } }
+                until("the keyring isn't open") { accounts.keyringState == KeyringState.OPEN }
+                assertEquals("signed-out", accounts.all().single { it.id == cy }.state)
+                accounts.startAll(idle = true)
+                assertEquals(people.toList(), accounts.runs().map { it.email })
+                assertTrue(fake.entries.values.none { it.its["account"] == cy })
+            }
+            Files.delete(dir.resolve("mail.db"))
+            fake.entries.clear()
+            fake.add(mapOf("service" to "Mail (test)", "account" to cy), """{"token":"at","refresh_token":"r","expiry":"2999-01-01T00:00:00Z","account":"cy@example.com"}""")
+        }
+    }
+
+    /** With none listed, a file is taken at once where no keyring answers: one that comes up after Mail, as at login, still has its sign-in (#839). */
+    @Test
+    fun `with sign-ins kept in a file, an account only in the store is listed again only if its sign-in was there, and another's is`() {
+        val cy = Ids.account("cy@example.com", "microsoft")
+        val token = """{"token":"at","refresh_token":"r","expiry":"2999-01-01T00:00:00Z","account":"cy@example.com"}"""
+        fake.leave()
+        fun start(vararg people: String, test: (Accounts) -> Unit) {
+            withAccounts(*people, stored = listOf(cy)) { accounts ->
+                accounts.migrate(dir.resolve("token.json"))
+                accounts.startAll()
+                until("no file taken") { accounts.keyringState == KeyringState.OPEN }
+                test(accounts)
+            }
+            Files.delete(dir.resolve("mail.db"))
+        }
+        start { assertEquals(emptyList(), it.ids(), "the keyring that isn't here may have its sign-in, and would start it") }
+        // Listed alone with no sign-in in the file, the next start would wait for a keyring, and refuse every sign-in.
+        FileSecrets(file).put(cy, token)
+        start { assertEquals(emptyList(), it.ids()) }
+        assertEquals(token, FileSecrets(file).get(cy))
+        FileSecrets(file).put(ada, token)
+        start(ada) { assertEquals(listOf("signed-in", "signed-out"), it.all().map { a -> a.state }) }
+        assertNull(FileSecrets(file).get(cy))
+        start(ada) { assertEquals(listOf(Ids.account(ada)), it.ids(), "its sign-in was never in the file") }
+    }
+
+    @Test
+    fun `an account only in the store is listed again once its sign-in goes, though the open keyring doesn't answer at first (#839)`() {
+        val cy = Ids.account("cy@example.com", "microsoft")
+        fake.add(mapOf("service" to "Mail (test)", "account" to cy), "his")
+        fake.silent = setOf("SearchItems")
+        withAccounts(stored = listOf(cy)) { accounts ->
+            accounts.migrate(dir.resolve("token.json"))
+            accounts.startAll()
+            until("not open") { accounts.keyringState == KeyringState.OPEN }
+            assertEquals(emptyList(), accounts.ids())
+            fake.silent = emptySet()
+            until("not listed") { accounts.ids() == listOf(cy) }
+            assertTrue(fake.entries.isEmpty())
         }
     }
 

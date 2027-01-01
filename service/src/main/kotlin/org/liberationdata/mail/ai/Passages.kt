@@ -62,7 +62,7 @@ class Passages internal constructor(
     // What is deleted is overwritten ([Checkpoints.SECURE]): signing out erases an account's passages from disk, not only from Mail's view.
     private val drivine = Drivine(DataSourceMap(mapOf(GRAPH to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.secure(file)))))
     /** Beside [file] while what was forgotten may still be on the disk ([forgetWhere]). */
-    private val erasing: Path = file.resolveSibling("${file.fileName}-erasing")
+    private val erasing: Path = erasingOf(file)
     internal val pm: PersistenceManager = wrap(drivine.persistenceManager(GRAPH))
     // Over [pm], so that the object manager's reads go through it too (Drivine's own factory makes it the same way).
     private val gom = StatelessGraphObjectManager(pm, Neo4jObjectMapper.instance, drivine.subtypeRegistry)
@@ -111,6 +111,15 @@ class Passages internal constructor(
     fun keepAccounts(accounts: Collection<String>): Int {
         val mine = accounts.toSet()
         return forgetWhere { it == null || Ids.accountOf(it) !in mine }
+    }
+
+    /**
+     * What was forgotten before and may still be on the disk, erased: as Mail 0.1.8 and earlier forgot an account's
+     * passages, without that ([org.liberationdata.mail.accounts.Accounts.eraseLeft]). Kept owed till it is done ([owe]).
+     */
+    fun erase() {
+        owe(file)
+        forgetWhere { false }
     }
 
     /**
@@ -188,6 +197,16 @@ class Passages internal constructor(
         private const val WORDS = "words"
 
         private fun uriOf(thread: String, message: String) = "mail:$thread/$message"
+
+        private fun erasingOf(file: Path): Path = file.resolveSibling("${file.fileName}-erasing")
+
+        /**
+         * Marks the passages in [file], if there are any, to be erased from the disk as they are next opened or forget
+         * something ([forgetWhere]), whether they are open now or not.
+         */
+        fun owe(file: Path) {
+            if (Files.exists(file)) Files.write(erasingOf(file), ByteArray(0))
+        }
 
         /** Which words a message's passages were made of: a digest of them, so a message is cut and kept again only when they change. */
         private fun wordsOf(m: OwnMessage): String =

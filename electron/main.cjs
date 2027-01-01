@@ -24,6 +24,7 @@ const { createPageLife, pageQuestion } = require('./page-life.cjs');
 const { createQuit, outOfFullScreen, printsToNobody, quitOnSignals } = require('./quit.cjs');
 const { connectUpdates } = require('./updates-app.cjs');
 const { doNotDisturb } = require('./do-not-disturb.cjs');
+const { createPageCopies } = require('./page-copies.cjs');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -127,6 +128,9 @@ let stoppedUnseen = null;
  * logged, and for e2e.mjs (#51, #57).
  */
 const timings = { splashShown: null, serviceAnswered: null, windowShown: null };
+
+// The preload's mailNative.packaged, for the windows: which version they say (src/version.ts, #845).
+const PACKAGED_ARG = app.isPackaged ? ['--mail-packaged'] : [];
 
 /** Where the service's files are: the app's resources when packaged, else this checkout (staged, then installDist). */
 const roots = () => (app.isPackaged ? [process.resourcesPath] : [__dirname, ROOT]);
@@ -438,7 +442,7 @@ function createSplash(url = splashUrl(null, { edge: splashEdge(process.platform)
     ...options,
     ...splashPosition(process.platform, options, screen.getPrimaryDisplay().workArea),
     icon: ICON,
-    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
+    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs'), additionalArguments: PACKAGED_ARG },
   });
   const watched = watchSplash(win, { quit: () => app.quit(), fade: fadeSplash, logError });
   splash = watched;
@@ -523,7 +527,7 @@ function createWindow(url) {
       sandbox: true,
       preload: path.join(__dirname, 'preload.cjs'),
       // The preload's mailNative.swipeLog: the page records its swipes (MAIL_SWIPE_LOG, below).
-      additionalArguments: SWIPE_LOG ? ['--mail-swipe-log'] : [],
+      additionalArguments: [...PACKAGED_ARG, ...(SWIPE_LOG ? ['--mail-swipe-log'] : [])],
       // The sounds for new and sent mail (src/sounds.ts) play with no click in the window first.
       autoplayPolicy: 'no-user-gesture-required',
     },
@@ -764,7 +768,7 @@ ipcMain.on('mail:slow-window', (event, what, waited, worked, drawn) => fromPage(
 /** What a flush left unsaved, in the log by draft id only. */
 const logFlush = (when, { answered, unsaved }) => {
   if (!answered) log(`${when}: the page did not confirm its drafts were saved`);
-  else if (unsaved.length) log(`${when}: the Mail service didn't take ${unsaved.length} draft(s), kept in the page's storage until it does:`, unsaved.join(' '));
+  else if (unsaved.length) log(`${when}: the Mail service didn't take ${unsaved.length} draft(s), kept by the app until it does:`, unsaved.join(' '));
 };
 /** New versions (updates-app.cjs), once the app is ready. */
 let updates = null;
@@ -858,13 +862,71 @@ ipcMain.handle('mail:start-microsoft-sign-in', async (event, again) => {
 ipcMain.on('mail:accounts-changed', event => {
   if (fromPage(event)) void readAccounts();
 });
-// An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. Its files
-// opened from Mail go, and what Chromium keeps (signed-out.cjs; Mail's own page keeps no cookies). Chromium's
-// LevelDB still holds a removed value's bytes until it next compacts (some MB of later writes); neither Electron nor
-// Chromium offers a way to compact it, or to drop one origin's removed values from the disk, short of clearing the whole
-// session's storage.
-ipcMain.on('mail:signed-out', (event, account) => {
-  if (!fromPage(event) || typeof account !== 'string') return;
+// The page's copies of drafts the service hasn't taken, of Discards it hasn't answered and of the Outbox's messages that
+// are no draft, in files of the app's rather than the page's localStorage, so signing out can delete them (#814,
+// page-copies.cjs). Read whole once as the page starts; then each change, in the order the page makes them.
+const pageCopies = createPageCopies(path.join(app.getPath('userData'), 'page-copies'), { logError });
+ipcMain.on('mail:page-copies', event => {
+  event.returnValue = fromPage(event) ? pageCopies.list() : [];
+});
+// Answered: true once kept, else what is kept of that copy instead (the one before, or none), which the preload then
+// holds, and the page can say of a message that isn't (preload.cjs onUnkept).
+ipcMain.handle('mail:page-copy-put', (event, kind, id, account, value) => {
+  if (!fromPage(event)) return false;
+  return pageCopies.put(kind, id, account, value) || { value: pageCopies.get(kind, id) };
+});
+ipcMain.on('mail:page-copy-remove', (event, kind, id) => fromPage(event) && pageCopies.remove(kind, id));
+// Copies the page kept in its localStorage before: answered once each is in a file, so the page removes them only then.
+ipcMain.on('mail:page-copies-adopt', (event, copies) => {
+  event.returnValue = fromPage(event) && pageCopies.adopt(copies);
+});
+// The page's whole localStorage cleared, for the page to write again what it keeps (src/pageStorage.ts): Chromium then
+// writes its database anew, without the values removed from it (StoragePartitionImpl::ClearData with no origin and all
+// time runs LocalStorageImpl::CleanUpStorage, which rewrites the LevelDB). Cleared for one origin, they would stay.
+// The page waits for the answer (sendSync), so nothing of it reads the storage cleared, or writes to it, before it has
+// written it again. 10 s at most, so a clear that never ends can't hold the page up for good.
+ipcMain.on('mail:clear-page-storage', event => {
+  if (!fromPage(event)) {
+    event.returnValue = false;
+    return;
+  }
+  let answered = false;
+  const answer = value => {
+    if (answered) return;
+    answered = true;
+    event.returnValue = value;
+  };
+  const late = setTimeout(() => {
+    logError('The page’s storage was not cleared in 10 s');
+    answer(false);
+  }, 10000);
+  session.defaultSession.clearStorageData({ storages: ['localstorage'] }).then(
+    () => answer(true),
+    error => {
+      logError('The page’s storage could not be cleared:', error);
+      answer(false);
+    },
+  ).finally(() => clearTimeout(late));
+});
+// A sign-in the page saw complete (Google's, Microsoft's, IMAP's, GNOME's): the account's id and address, whose copies
+// are kept again. With a time, an account the service lists as signed in to then: kept again only when that is later
+// than its sign-out (#844), as the list may have been asked for before it (src/accounts.ts signedInTo, heardOf).
+ipcMain.on('mail:signed-in', (event, addresses, at) => fromPage(event) && pageCopies.signedIn(addresses, at ?? null));
+// The accounts asked to be signed out of that no page said were, for a page loaded since (signed-out.cjs).
+ipcMain.on('mail:signing-out', event => {
+  event.returnValue = fromPage(event) ? clearer.unanswered() : [];
+});
+// An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. Its copies'
+// files go (page-copies.cjs), its files opened from Mail, and what Chromium keeps: its cache, which keeps the pictures of
+// mail shown with its pictures loaded, with the cookies those set (signed-out.cjs, #819; Mail's own page keeps none). The
+// page then has its localStorage cleared and written again ('mail:clear-page-storage').
+ipcMain.on('mail:signed-out', (event, account, copies, at) => {
+  if (!fromPage(event)) return;
+  // The copies kept under its id, and under its address when no other account has that (the page tells): none kept
+  // under them again until a sign-in to it completes ('mail:signed-in'), or Mail starts again.
+  for (const c of Array.isArray(copies) ? copies : []) if (typeof c === 'string') pageCopies.eraseAccount(c, at ?? null);
+  // The account's id as the service has it: the note of sign-outs under way and the opened files name it so.
+  if (typeof account !== 'string') return;
   void clearer.clear(account).catch(error => logError('Clearing the cache after a sign-out:', error));
   try {
     keptFiles.add(opener.forgetAccount(account));
@@ -934,7 +996,7 @@ async function runE2E(win) {
     const fromPageResult = await win.webContents.executeJavaScript(`(async () => {
       // The light status, as the app asks for it: the counts aren't shown anywhere.
       const res = await fetch('/api/sync/status?light=1');
-      return { status: res.status, body: await res.json(), title: document.title, native: typeof window.mailNative,
+      return { status: res.status, body: await res.json(), title: document.title, native: typeof window.mailNative, saysPackaged: window.mailNative?.packaged,
         signIn: await window.mailNative?.signIn(), service: await window.mailNative?.service(),
         menubar: !!document.querySelector('[role="menubar"]') };
     })()`);

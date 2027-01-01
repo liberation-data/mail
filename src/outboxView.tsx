@@ -113,7 +113,7 @@ export function OutboxToasts() {
     let told = ''
     const tell = () => {
       const large = drafts.tooLargeIds.length
-      // Unkept: its draft turned down by the service for good, or the page's storage full.
+      // Unkept: its draft turned down by the service for good, or the page's storage full (in the desktop app, a file it couldn't write).
       const safe = outbox.items.filter(i => outbox.isSafe(i, id => Boolean(drafts.get(id))))
       const unkept = outbox.items.length - safe.length
       const noDraft = safe.filter(i => !i.message.draft).length

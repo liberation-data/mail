@@ -1,5 +1,6 @@
 /// <reference types="vitest/config" />
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
@@ -7,12 +8,25 @@ import { colorSchemeScript } from '@liberation-data/desk'
 // The changes the page may ask of the service, the same as in the desktop app.
 import protocol from './electron/app-protocol.cjs'
 
+/** The commit this is built from and its day, for a Mail run from source to say (src/version.ts); null without git. */
+export function commit(dir = new URL('.', import.meta.url)): { hash: string; date: string } | null {
+  // The source as a zip, perhaps unpacked inside another repository, whose commit git would give.
+  if (!existsSync(new URL('.git', dir))) return null
+  try {
+    // No signature, which git's log.showSignature prints before the commit.
+    const [hash, date] = execFileSync('git', ['log', '-1', '--no-show-signature', '--format=%h %cs'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(' ')
+    return hash && date ? { hash, date } : null
+  } catch {
+    return null // no git, or no commit it can read
+  }
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', 'MAIL_')
-  // The version About shows: package.json's, which a release build sets from its tag (.github/workflows/release.yml).
+  // The version a packaged Mail shows: package.json's, which a release build sets from its tag (.github/workflows/release.yml).
   const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
   return {
-    define: { __MAIL_VERSION__: JSON.stringify(version) },
+    define: { __MAIL_VERSION__: JSON.stringify(version), __MAIL_COMMIT__: JSON.stringify(commit()) },
     plugins: [
       react(),
       {

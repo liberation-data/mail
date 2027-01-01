@@ -258,6 +258,11 @@ describe('signing out at Google', () => {
       expect(leftInKeyring('Liberation Data Mail|imap:ada@example.org')).toBe(
         'Signed out, but the password for ada@example.org is still in Credential Manager. Mail will remove it the next time it starts. To remove it yourself, open Credential Manager, choose Windows Credentials, and remove “Liberation Data Mail|imap:ada@example.org”, and any with “#” after that name.',
       )
+      // On a Mac it isn't tried again by itself (#843).
+      vi.stubGlobal('mailNative', { platform: 'darwin' })
+      expect(leftInKeyring('Liberation Data Mail|imap:ada@example.org')).toBe(
+        'Signed out, but the password for ada@example.org is still in your Keychain. To remove it yourself, open Keychain Access, search for “Liberation Data Mail”, and delete the one with the account “imap:ada@example.org”.',
+      )
     } finally {
       vi.unstubAllGlobals()
     }
@@ -402,6 +407,8 @@ describe('an IMAP account whose password was refused', () => {
     expect(signInProblem({ ...refused, service: 'other' })).toContain('with a new password.')
     expect(signInProblem({ ...refused, state: 'signed-out' })).toBe('Mail isn’t signed in to this account, so no new mail comes in.')
     expect(signInProblem({ ...refused, state: 'signed-in' })).toBeNull()
+    // Its servers went with the list of accounts.
+    expect(signInProblem({ ...refused, service: null, state: 'signed-out' })).toBe('Mail no longer has this account’s server settings, so no new mail comes in. Sign in again.')
   })
 
   it('a Gmail account whose sign-in Google no longer takes has no password to ask for', async () => {

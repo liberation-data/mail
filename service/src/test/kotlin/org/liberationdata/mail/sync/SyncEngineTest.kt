@@ -130,7 +130,7 @@ class SyncEngineTest {
 
     private fun engine(store: MailStore, stop: () -> Boolean = { false }, threadingPerRun: Int = 1000, log: (String) -> Unit = {}, number: Int = 1, logEvery: Int = 2000, clock: () -> Long = System::currentTimeMillis): SyncEngine {
         val gmail = client()
-        return SyncEngine(gmail, store, concurrency = 3, batchSize = 5, log = log, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } }, threadingPerRun = threadingPerRun, number = { number }, logEvery = logEvery, clock = clock)
+        return SyncEngine(gmail, store, concurrency = 3, batchSize = 5, log = log, pageSize = 4, stop = stop, arrived = { _, ms -> arrived += ms.map { it.node.providerId } }, threadingPerRun = threadingPerRun, forget = ForgetsBeside(store), number = { number }, logEvery = logEvery, clock = clock)
     }
 
     private val acct = Ids.account("me@example.com")

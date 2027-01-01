@@ -72,7 +72,7 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
   let unsent = 0;
   /** Drafts written in the page that nothing keeps, as they are too large. */
   let unsaved = 0;
-  /** Messages in the Outbox kept nowhere else: whose draft the service turned down for good, or with the page's storage full. */
+  /** Messages in the Outbox kept nowhere else: whose draft the service turned down for good, or with the page's storage full (a file the app couldn't write). */
   let unkept = 0;
   /** Those that are no draft, kept by the page: back in its Outbox as it starts, which says so itself (#512). */
   let listed = 0;

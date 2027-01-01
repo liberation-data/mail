@@ -74,7 +74,8 @@ export function checked(s: ModelsStatus | null, view: RestartView): Checked {
     if (s.state === 'running') return { say: `Fornax4j ${now} is still running.` }
     // Settings' words for why none could be started.
     if (s.stuck === 'not-installed') return { say: 'Fornax4j isn’t running now, and it isn’t installed. You can get it at fornax4j.org, then check again.' }
-    if (s.stuck === 'all-users') return { say: `Fornax4j isn’t running now. Its fornax command is ${s.launcher ? `at ${s.launcher}` : 'installed for all users'}, but Mail can’t start that one yet. Start it in a terminal with ${serverCommand(s.launcher)}, then check again.` }
+    if (s.stuck === 'all-users') return { say: `Fornax4j isn’t running now. Its fornax command is ${s.launcher ? `at ${s.launcher}` : 'installed for all users'}, from an older Fornax4j Studio, so Mail can’t start it. Update Fornax4j Studio, or start it in a terminal with ${serverCommand(s.launcher)}, then check again.` }
+    if (s.stuck === 'install-moved') return { say: `Fornax4j isn’t running now, and Fornax4j Studio has moved or been removed since it was last opened${s.app ? ` (it was at ${s.app})` : ''}. Open Fornax4j Studio once, where it is now, or get it again at fornax4j.org if you removed it, then check again.` }
     if (s.stuck === 'too-old') return { say: 'Fornax4j isn’t running now, and the one installed is too old for Mail to start. Update Fornax4j the way you installed it, then check again.' }
     return { say: `Fornax4j isn’t running now, but ${next} didn’t start. Check again, or start it in a terminal with fornax server.` }
   }

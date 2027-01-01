@@ -2,8 +2,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { addPeople } from './data'
-import { Avatar, avatarText, SMALLEST_TEXT } from './ui'
-import { atLightnessChroma, contrast, deskCss, hsl, mailCss } from './contrastTesting'
+import { Avatar, avatarText, personTint, SMALLEST_TEXT } from './ui'
+import { atLightnessChroma, contrast, deskCss, deskDarkToken, deskToken, deskTokenTint, hsl, mailCss } from './contrastTesting'
 
 addPeople([{ id: 'rose@example.com', name: 'Rose Mary', email: 'rose@example.com', hue: 60 }])
 
@@ -78,5 +78,21 @@ describe('avatar initials (#697)', () => {
     // A selected row or suggestion opts out of the palette (forced-color-adjust: none), which would keep the gradient
     // under HighlightText (black on its dark end: under 3:1); the palette's own text colour, inherited, reads on either ground.
     expect(mailCss).toMatch(/@media \(forced-colors: active\) \{\s*\.avatar \{ background: none; color: inherit; outline: 1px solid currentColor; outline-offset: -1px; \}/)
+  })
+})
+
+describe("a person's colour on their token (#704)", () => {
+  it('is the colour their circle is made from', () => {
+    expect(mailCss).toContain(personTint('rose@example.com').replace('hsl(60 ', '--avatar-hue: hsl(var(--hue) '))
+  })
+
+  it.each(['light', 'dark'] as const)('leaves its name and × at 4.5:1 or more for every hue, in %s', scheme => {
+    const token = scheme === 'light' ? deskToken : deskDarkToken
+    const [, s, l] = /^hsl\(\d+ (\d+)% (\d+)%\)$/.exec(personTint('rose@example.com'))!.map(Number)
+    for (const ink of ['ink', 'muted']) {
+      let worst = Infinity
+      for (let hue = 0; hue < 360; hue++) worst = Math.min(worst, contrast(token(ink), deskTokenTint(hsl(hue, s!, l!), scheme)))
+      expect(worst, ink).toBeGreaterThanOrEqual(4.5)
+    }
   })
 })

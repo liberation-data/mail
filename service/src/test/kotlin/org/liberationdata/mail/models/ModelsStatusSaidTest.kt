@@ -34,8 +34,14 @@ class ModelsStatusSaidTest {
     }
 
     @Test
-    fun `installed for all users, where Mail can't start it - says where the fornax command is, and to run it by that path (#805)`() {
-        assertEquals("Fornax4j's fornax command is at /usr/local/bin/fornax, but Mail can't start that one yet: run /usr/local/bin/fornax server",
+    fun `installed for all users with no record of it - says where the fornax command is, to update Studio, or to run it by that path (#805)`() {
+        assertEquals("Fornax4j's fornax command is at /usr/local/bin/fornax, from an older Fornax4j Studio, so Mail can't start it: update Fornax4j Studio, or run /usr/local/bin/fornax server",
             ModelsStatus(ModelsStatus.NOT_RUNNING, null, emptyList(), 0, stuck = "all-users", launcher = "/usr/local/bin/fornax").said())
+    }
+
+    @Test
+    fun `installed by a Fornax4j Studio since moved - says to open it once, and runs no command (#805)`() {
+        assertEquals("Fornax4j Studio has moved or been removed since it was last opened (it was at /Applications/Fornax4j Studio.app): open Fornax4j Studio once, or get it again at fornax4j.org if you removed it, and Mail starts Fornax4j by itself",
+            ModelsStatus(ModelsStatus.NOT_RUNNING, null, emptyList(), 0, stuck = "install-moved", app = "/Applications/Fornax4j Studio.app").said())
     }
 }

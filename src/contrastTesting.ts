@@ -74,6 +74,19 @@ export const mixWhite = (rgb: readonly number[], share: number) => {
   return fromOklab([L * (1 - w) + w, A * (1 - w), B * (1 - w)])
 }
 
+/** `color-mix(in srgb, <rgb> <share>%, <ground>)`. */
+export const mixInto = (rgb: readonly number[], share: number, ground: readonly number[]) => rgb.map((v, i) => Math.round((v * share + ground[i]! * (100 - share)) / 100))
+
+/** A token of Desk's tinted with <rgb> (tokenTint), light or dark, worked out from its own rule. */
+export const deskTokenTint = (rgb: readonly number[], scheme: 'light' | 'dark') => {
+  const block = scheme === 'light' ? deskCss : darkBlock()
+  const limit = (name: string) => Number(new RegExp(`--desk-mark-${name}: ([\\d.]+);`).exec(block)![1])
+  const share = Number(/\.desk-token\[data-tint\] \{\s*background-image: linear-gradient\(color-mix\(in srgb, oklch\(from var\(--desk-tint\) clamp\(var\(--desk-mark-floor\), l, var\(--desk-mark-cap\)\) min\(c, var\(--desk-mark-chroma\)\) h\) ([\d.]+)%, var\(--desk-surface\)\)/.exec(deskCss)![1])
+  const [L, A, B] = toOklab(rgb)
+  const mark = atLightnessChroma(rgb, Math.min(Math.max(L, limit('floor')), limit('cap')), Math.min(Math.hypot(A, B), limit('chroma')))
+  return mixInto(mark, share, tokenIn(block, 'surface'))
+}
+
 const darkBlock = () => deskCss.slice(deskCss.indexOf('@media (prefers-color-scheme: dark)'))
 
 /** The dark value of one of Desk's colour tokens: its first in the dark set. */
