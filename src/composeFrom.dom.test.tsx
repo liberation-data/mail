@@ -226,6 +226,32 @@ describe('From, with aliases', () => {
       await waitFor(() => expect(drafts.items.map(d => [d.account, d.html.includes('From whichever.')])).toEqual([[KIT, true]]))
     })
 
+    it('so is one that moved while its account was refused, as that is signed out of after', async () => {
+      await compose('new')
+      await write('From whichever.')
+      await waitFor(() => expect(saved()).toEqual([ADA]), { timeout: 3000 })
+      await now([{ ...gmail(ADA), state: 'refused' }, gmail(KIT)])
+      await now([gmail(KIT)])
+      await waitFor(() => expect(saved()).toEqual([ADA, KIT]), { timeout: 3000 })
+      // Once: the accounts read again change nothing.
+      await now([gmail(KIT)])
+      await act(() => new Promise(r => setTimeout(r, 1300)))
+      expect(saved()).toEqual([ADA, KIT])
+    })
+
+    it('one opened again with its account gone is saved once that is signed in to again', async () => {
+      accounts = [gmail(KIT)]
+      kept = [{ id: 'd-gone', rev: 1, account: ADA, fromAddress: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.com', cc: '', bcc: '', subject: 'Order', html: '<p>Yes</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 }]
+      const { drafts, draftRoute } = await import('./drafts')
+      await drafts.load()
+      await now(accounts)
+      await compose(draftRoute('d-gone'))
+      await waitFor(() => expect(saved()).toEqual([ADA]), { timeout: 3000 })
+      await waitFor(() => expect(drafts.items).toEqual([]))
+      await now([gmail(ADA), gmail(KIT)])
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.subject])).toEqual([[ADA, 'Order']]), { timeout: 3000 })
+    })
+
     it('a reply left as it opened isn’t saved as its account comes back, and closes without asking', async () => {
       await compose(`reply:${THREAD}`)
       await now([gmail(KIT)])

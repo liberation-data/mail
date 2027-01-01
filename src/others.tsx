@@ -919,17 +919,22 @@ export function Compose() {
   // Nor is one whose account is signed out of (#864): asked about too. Signed in to again, it is saved as it is then.
   const noAccountNow = useRef(noAccount)
   // So is one no account was chosen for, which goes from another once its own is gone: what was saved of it went with that.
-  const wentFrom = useRef(from)
+  // Every account it went from: it may have moved before, as its own was refused, and that one be signed out of later.
+  const wentFrom = useRef(new Set<string>())
   const unkept = useRef(false)
   useEffect(() => {
     noAccountNow.current = noAccount
-    if (wentFrom.current && accounts && !accountNamed(wentFrom.current, accounts.accounts)) unkept.current = true
-    wentFrom.current = from
+    if (from) wentFrom.current.add(from)
+    for (const was of wentFrom.current) {
+      if (!accounts || accountNamed(was, accounts.accounts)) continue
+      wentFrom.current.delete(was)
+      unkept.current = true
+    }
     if (!unkept.current || !from || noAccount) return
     unkept.current = false
     if (changed.current && !finished.current) save()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [noAccount, from])
+  }, [noAccount, from, accounts])
   /** Why closing the window asks: what it was as it did, as the account may come back meanwhile. */
   const [closeWhy, setCloseWhy] = useState<'large' | 'account'>('large')
   useEffect(() => {
