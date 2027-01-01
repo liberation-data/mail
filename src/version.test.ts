@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { commit } from '../vite.config'
 
 /* #845: the commit a development build says, as vite.config.ts reads it from git. */
+
+declare const __MAIL_COMMIT__: ReturnType<typeof commit>
 
 let repo: string
 const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim()
@@ -47,4 +49,9 @@ it('is the commit, not what git says of its signature, where git is set to show 
   git('config', 'log.showSignature', 'true')
   expect(git('log', '-1', '--format=%h')).toContain('\n')
   expect(commit(url(repo))?.hash).toBe(git('rev-parse', '--short', 'HEAD'))
+})
+
+it('is built into the page from this checkout', () => {
+  const head = existsSync('.git') ? execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim() : undefined
+  expect(__MAIL_COMMIT__?.hash).toBe(head)
 })
