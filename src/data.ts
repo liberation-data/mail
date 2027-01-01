@@ -5,7 +5,8 @@
  */
 import type { Invite } from './invites'
 
-export type MailboxId = 'inbox' | 'drafts' | 'sent' | 'archive' | 'trash'
+/** `spam` is Junk, by the service's name for it. */
+export type MailboxId = 'inbox' | 'drafts' | 'sent' | 'archive' | 'trash' | 'spam'
 
 export type Scene =
   | 'falls'
@@ -214,15 +215,21 @@ export const PEOPLE: readonly Person[] = [
 
 /** People the Mail service named (see source.ts), by id: their address. */
 const OTHERS = new Map<string, Person>()
+/**
+ * Those only mail in Junk names, as it names them (#850): shown by that name, and no more. They are no one a search can
+ * name, their domains vouch for no one (senderCheck.ts), and a name given there never takes the place of one other mail gave.
+ */
+const IN_JUNK = new Map<string, Person>()
 const peopleListeners = new Set<() => void>()
 let peopleChanges = 0
 /** By every field either has, so one added to Person later counts too. */
 const samePerson = (a: Person | undefined, b: Person) => a && (Object.keys({ ...a, ...b }) as (keyof Person)[]).every(k => a[k] === b[k])
-/** Takes the people named; one who is as before stays the same object, so what shows them isn't drawn again for nothing. */
-export const addPeople = (people: readonly Person[]) => {
-  const news = people.filter(p => !samePerson(OTHERS.get(p.id), p))
+/** Takes the people named ([junk]: by mail in Junk); one who is as before stays the same object, so what shows them isn't drawn again for nothing. */
+export const addPeople = (people: readonly Person[], junk = false) => {
+  const named = junk ? IN_JUNK : OTHERS
+  const news = people.filter(p => !samePerson(named.get(p.id), p))
   if (!news.length) return
-  for (const p of news) OTHERS.set(p.id, p)
+  for (const p of news) named.set(p.id, p)
   peopleChanges++
   for (const l of peopleListeners) l()
 }
@@ -235,7 +242,7 @@ export const subscribePeople = (l: () => void) => {
 }
 /** How many times the service's people have changed, and how it last named [id]. */
 export const peopleChanged = (): number => peopleChanges
-export const personNamed = (id: string): Person | undefined => OTHERS.get(id)
+export const personNamed = (id: string): Person | undefined => OTHERS.get(id) ?? IN_JUNK.get(id)
 /** Your own addresses, in lower case, as the Mail service last said (source.ts): mail from any of them is from ME. */
 let OWN: ReadonlySet<string> = new Set()
 export const setOwnAddresses = (addresses: Iterable<string>) => {
@@ -263,8 +270,8 @@ export const personAt = (email: string): string => {
 
 /** With real mail, never one of the made-up people: you are "Me", and someone not named yet is their address. */
 export const person = (id: string): Person => {
-  if (!realMail()) return PEOPLE.find(p => p.id === id) ?? OTHERS.get(id) ?? (id.includes('@') ? unnamed(id) : PEOPLE[0]!)
-  return OTHERS.get(id) ?? (id === ME ? { id, name: 'Me', email: '', hue: 210 } : unnamed(id))
+  if (!realMail()) return PEOPLE.find(p => p.id === id) ?? personNamed(id) ?? (id.includes('@') ? unnamed(id) : PEOPLE[0]!)
+  return personNamed(id) ?? (id === ME ? { id, name: 'Me', email: '', hue: 210 } : unnamed(id))
 }
 
 /** Hours before "now" (Tue 15 Dec 2026, 7:30 pm), as an ISO time. */
@@ -932,6 +939,14 @@ const MADE_UP: readonly Thread[] = [
     unread: false,
     flagged: false,
     messages: [{ id: 'm-old-1', from: 'gear', to: [ME], at: ago(400), body: 'Your free trial of Summit+ ends tomorrow.' }],
+  },
+  {
+    id: 't-junk',
+    subject: 'Your card is on hold',
+    mailbox: 'spam',
+    unread: true,
+    flagged: false,
+    messages: [{ id: 'm-junk-1', from: 'lookalike', to: [ME], at: ago(30), body: 'Dear customer,\n\nYour card is on hold. Confirm your details within 24 hours:\nhttps://harbourbank-alerts.example/confirm?card=hold\n\nHarbour Bank' }],
   },
 ]
 

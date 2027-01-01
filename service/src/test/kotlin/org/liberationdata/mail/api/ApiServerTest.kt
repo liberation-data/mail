@@ -184,7 +184,7 @@ class ApiServerTest {
         assertEquals(200, status)
         assertEquals("42", body["historyId"])
         assertEquals(3, (body["stored"] as Map<String, Any?>)["threads"])
-        assertEquals(mapOf("inbox" to 2, "quiet" to 1, "flagged" to 0, "sent" to 0, "drafts" to 0, "archive" to 0, "trash" to 0, "media" to 1), body["places"])
+        assertEquals(mapOf("inbox" to 2, "quiet" to 1, "flagged" to 0, "sent" to 0, "drafts" to 0, "archive" to 0, "trash" to 0, "spam" to 0, "media" to 1), body["places"])
         assertEquals(1, ((body["content"] as Map<String, Any?>)["stored"] as Map<String, Any?>)["bodies"])
         // Light: the same, without the counts, for the app's sign-in check.
         val (lightStatus, light) = get("/api/sync/status?light=1")
@@ -197,7 +197,7 @@ class ApiServerTest {
         assertEquals(null, (light["content"] as Map<String, Any?>)["stored"])
         assertEquals(listOf("me@example.com"), (light["accounts"] as List<Map<String, Any?>>).map { it["account"] })
         assertEquals(null, (light["accounts"] as List<Map<String, Any?>>).single()["stored"])
-        assertEquals(400, get("/api/threads?place=spam").first)
+        assertEquals(400, get("/api/threads?place=nowhere").first)
         assertEquals(404, get("/api/threads/nope").first)
         assertEquals(404, get("/api/nothing").first)
         // A page on another site that resolves its name to this machine is not answered.

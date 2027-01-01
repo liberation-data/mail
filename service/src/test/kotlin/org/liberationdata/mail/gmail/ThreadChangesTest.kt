@@ -555,6 +555,19 @@ class ThreadChangesTest {
     }
 
     @Test
+    fun `Not junk puts it in the Inbox's Primary tab, whatever tab Gmail had it in, and Undo back in Spam in that one (#850)`() {
+        done(ThreadChange(mailbox = "spam"))
+        assertEquals(mapOf("gm1" to setOf("SPAM", "CATEGORY_PROMOTIONS"), "gm2" to setOf("SPAM", "UNREAD", "CATEGORY_PROMOTIONS")), gmail.mapValues { it.value.toSet() })
+        assertEquals("spam", store.thread(thread)!!.mailbox)
+        // What the window sends for a move to the Inbox from anywhere but there: out of Quiet too.
+        val did = done(ThreadChange(mailbox = "inbox", quiet = "none"))
+        assertEquals(mapOf("gm1" to setOf("INBOX", "CATEGORY_PERSONAL"), "gm2" to setOf("INBOX", "UNREAD", "CATEGORY_PERSONAL")), gmail.mapValues { it.value.toSet() })
+        assertEquals("inbox" to null, store.thread(thread)!!.let { it.mailbox to it.quiet })
+        changes().undo(did)
+        assertEquals(mapOf("gm1" to setOf("SPAM", "CATEGORY_PROMOTIONS"), "gm2" to setOf("SPAM", "UNREAD", "CATEGORY_PROMOTIONS")), gmail.mapValues { it.value.toSet() })
+    }
+
+    @Test
     fun `Undo of Move to Trash, or Junk, brings out a reply Gmail moved with the thread before Mail had it, synced since or not`() {
         for ((synced, mailbox) in listOf(false to "trash", false to "spam", true to "trash", true to "spam")) {
             store.deleteMessages(listOf(Ids.message(acct, "gm3")))

@@ -8,7 +8,7 @@ import type { Change, Failed, StepOf, ViewId } from './store'
 import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
-import { aroundMonth, matching } from './search'
+import { aroundMonth, matching, searchedIn } from './search'
 import { plainPreview } from './plainPreview'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
@@ -29,7 +29,7 @@ import { playSound } from './sounds'
 export const SOURCE: 'fake' | 'service' = import.meta.env?.VITE_MAIL_SOURCE === 'service' ? 'service' : 'fake'
 
 /** The places loaded at start, and how many threads each page holds. */
-const PLACES = ['inbox', 'quiet', 'flagged', 'sent', 'drafts', 'archive', 'trash', 'media'] as const
+const PLACES = ['inbox', 'quiet', 'flagged', 'sent', 'drafts', 'archive', 'trash', 'spam', 'media'] as const
 export const PAGE = 100
 
 interface PersonJson {
@@ -138,7 +138,7 @@ export interface HitJson {
 }
 
 const UNKNOWN = 'unknown'
-const MAILBOXES: readonly MailboxId[] = ['inbox', 'drafts', 'sent', 'archive', 'trash']
+const MAILBOXES: readonly MailboxId[] = ['inbox', 'drafts', 'sent', 'archive', 'trash', 'spam']
 
 /** The account's own address, from the first page that named it. */
 let me: string | null = null
@@ -192,14 +192,16 @@ const named = (p: PersonJson): Named => {
 /**
  * The service's threads as the UI's: people become ids (the account's own address is ME), each message's body is
  * its snippet until its body is loaded (`loaded` false), and its listed files are attachments. A thread whose
- * messages the page left out keeps its latest.
+ * messages the page left out keeps its latest. Whom only mail in Junk names is apart, in `junkPeople` (#850).
  */
-export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; people: Person[] } {
+export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; people: Person[]; junkPeople: Person[] } {
   me = pages.find(p => p.me)?.me?.toLowerCase() ?? me
   const said = pages.find(p => p.mine)?.mine
   if (said) mine = new Set(said.map(e => e.toLowerCase()))
   setOwnAddresses(me ? [me, ...mine] : mine)
-  const people = new Map<string, Person>()
+  const known = new Map<string, Person>()
+  const inJunk = new Map<string, Person>()
+  let people = known
   const idOf = (p: PersonJson | null): string => {
     if (!p) {
       people.set(UNKNOWN, { id: UNKNOWN, name: 'Unknown sender', email: '', hue: 0 })
@@ -217,6 +219,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
     for (const t of page.threads) {
       if (seen.has(t.id) || !MAILBOXES.includes(t.mailbox as MailboxId)) continue
       seen.add(t.id)
+      people = t.mailbox === 'spam' ? inJunk : known
       const at = (iso: string | null) => iso ?? t.latest.at ?? new Date(0).toISOString()
       // The list names the first recipient of a sent message: give one even when the header had none (`toNobody`).
       // `to` is everyone it went to, To and Cc together (as replies and lists use it); `cc` says which were Cc.
@@ -251,7 +254,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
       })
     }
   }
-  return { threads, people: [...people.values()] }
+  return { threads, people: [...known.values()], junkPeople: [...inJunk.values()].filter(p => !known.has(p.id)) }
 }
 
 // ---- each place's paging: where its next page starts, and how many it has ------------------------------------
@@ -327,8 +330,9 @@ let askFilled: (ids: readonly string[]) => void = () => {}
 
 /** The threads of [pages], asked for at [asked] (`asking`), into the store, beside those it has; [removed] leave it. Gives them. */
 const take = (pages: readonly ThreadsJson[], asked: number, removed: readonly string[] = []): readonly Thread[] => {
-  const { threads, people } = toThreads(pages)
+  const { threads, people, junkPeople } = toThreads(pages)
   addPeople(people)
+  addPeople(junkPeople, true)
   mergeThreads(threads, removed, asked)
   // One not here still was too old to be taken (the store's `known`): another answer on its way may yet bring it.
   const here = threads.map(t => t.id).filter(id => filledIn.has(id) && threadById(id))
@@ -677,11 +681,11 @@ export type NoText = 'unreachable' | 'gone' | 'refused'
 /**
  * The message [which] finds in the conversation of one of [threadIds], the first that holds it, as [account]'s own mailbox
  * shows it. A forward's draft names the thread its message is in and the one it was begun from, and either may be the
- * only one here, without it (#371).
+ * only one here, without it (#371). [junk]: it was begun in Junk ([conversationById]).
  */
-function heldIn(threadIds: readonly string[], account: string | null, which: (t: Thread) => Message | undefined): Message | undefined {
+function heldIn(threadIds: readonly string[], account: string | null, which: (t: Thread) => Message | undefined, junk: boolean): Message | undefined {
   for (const id of threadIds) {
-    const t = conversationById(id, account)
+    const t = conversationById(id, account, undefined, junk)
     const m = t && which(t)
     if (m) return m
   }
@@ -691,8 +695,8 @@ function heldIn(threadIds: readonly string[], account: string | null, which: (t:
 /**
  * The text of the message a forward forwards ([which] of the conversation of one of [threadIds], as [heldIn] looks). Resolves null when the text is here, else why not. Never throws. Its files are asked for after (`loadForwardedFiles`).
  */
-export async function loadForwarded(threadIds: readonly string[], account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch): Promise<NoText | null> {
-  const held = () => heldIn(threadIds, account, which)
+export async function loadForwarded(threadIds: readonly string[], account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch, junk = false): Promise<NoText | null> {
+  const held = () => heldIn(threadIds, account, which, junk)
   // Not here yet (a window opened again as Mail starts), or no more.
   if (!held() && !(await refreshThreads(threadIds, fetcher).then(() => true, () => false))) return 'unreachable'
   const asked = held()
@@ -710,8 +714,8 @@ export async function loadForwarded(threadIds: readonly string[], account: strin
  * The files on the message a forward forwards, its text here ([which] as above): the service only knows them once it
  * has read it, so a message that shows none is asked for again. Null when they can't be known now. Never throws.
  */
-export async function loadForwardedFiles(threadIds: readonly string[], account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch): Promise<readonly Attachment[] | null> {
-  const held = () => heldIn(threadIds, account, which)
+export async function loadForwardedFiles(threadIds: readonly string[], account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch, junk = false): Promise<readonly Attachment[] | null> {
+  const held = () => heldIn(threadIds, account, which, junk)
   let m = held()
   if (SOURCE !== 'service') return m?.attachments ?? []
   try {
@@ -867,13 +871,14 @@ const narrowing = (filters: Filters): string => {
     flagged: filters.flagged && '1',
     kind: filters.has,
     trash: filters.trash && '1',
+    junk: filters.junk && '1',
   })
     .map(([name, value]) => (value ? `&${name}=${encodeURIComponent(value)}` : ''))
     .join('')
 }
 
-/** Whether there is anything to ask the service for: words, or what narrows a search (the Trash too is only more to look in). */
-export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing({ ...filters, trash: false }) !== ''
+/** Whether there is anything to ask the service for: words, or what narrows a search (the Trash too, or Junk, only says where). */
+export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing({ ...filters, trash: false, junk: false }) !== ''
 
 /** A page of the service's search: its hits, and where the next page starts (null: no more). */
 export interface SearchPage {
@@ -947,7 +952,7 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
   for (const h of hits) {
     // As the store has it, which took the hits: not there, it is in no list, or gone since it was searched for.
     const thread = threadById(h.thread.id)
-    if (!thread || (thread.mailbox === 'trash' && !filters.trash)) continue
+    if (!thread || !searchedIn(thread, filters)) continue
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const from = h.from ? ((h.from.email.toLowerCase() === me || mine.has(h.from.email.toLowerCase())) ? ME : h.from.email.toLowerCase()) : UNKNOWN
@@ -1011,9 +1016,9 @@ export async function mediaPage(fetcher: typeof fetch, url: string, signal?: Abo
 
 // ---- senders ------------------------------------------------------------------------------------------------------
 
-/** Mail from these people before a time, in these threads: what `earlierMail` counts in the made-up mailbox. */
+/** Mail from these people before a time, in these threads: what `earlierMail` counts in the made-up mailbox. Not Junk's, as the service: a sender there is no acquaintance. */
 export const earlierIn = (threads: readonly Thread[], ids: ReadonlySet<string>, before: string): number =>
-  threads.reduce((n, t) => n + t.messages.filter(m => ids.has(m.from) && m.at < before).length, 0)
+  threads.reduce((n, t) => (t.mailbox === 'spam' ? n : n + t.messages.filter(m => ids.has(m.from) && m.at < before).length), 0)
 
 /** The answers kept, newest last: a few hundred, so a long session's reading doesn't grow it without end. */
 const earlier = new Map<string, Promise<number | null>>()

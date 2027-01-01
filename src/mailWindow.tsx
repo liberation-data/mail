@@ -15,6 +15,7 @@ import {
   useDesk,
   useDeskEvent,
   useToast,
+  useWindowId,
   useWindowNote,
   useWindowRoute,
 } from '@liberation-data/desk/react'
@@ -25,6 +26,7 @@ import { Drawn } from './drawn'
 import { useFold } from './fold'
 import { useGetMail } from './getMail'
 import { Icon } from './icons'
+import { setJunkChosen } from './junk'
 import { listCount, listEmpty, MessageList, SearchWait } from './list'
 import { listRows, noRow, orderFrom, rowHint, rowMemo, rowStep, shownRow } from './rows'
 import type { RowEvent } from './rows'
@@ -36,10 +38,10 @@ import { askWords, changeOf, quietRulesNow, quietSender, ruleFor, useQuietRules 
 import type { GmailChange } from './quietRules'
 import { contactPhoto, useSavedPeople } from './savedPeople'
 import type { CardActions } from './senderCard'
-import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
+import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand, searchedIn } from './search'
 import type { Filters, Hit } from './search'
 import { useUnreadStays } from './unreadStays'
-import { allThreads, asConversations, backToInbox, canArchive, canBackIn, canTrash, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, pushStep, readerThread, rowHolding, rowKept, rowThreads, rowThreadsThat, setFlagged, setUnread, sortQuiet, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
+import { allThreads, asConversations, backToInbox, canArchive, canBackIn, canJunk, canTrash, toInboxLabel, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, rowOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, pushStep, readerThread, rowHolding, rowKept, rowThreads, rowThreadsThat, setFlagged, setUnread, sortQuiet, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Avatar, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePeopleKnown, usePerson, When } from './ui'
@@ -79,6 +81,7 @@ const VIEWS: Record<ViewId, string> = {
   sent: 'Sent',
   archive: 'Archive',
   trash: 'Trash',
+  spam: 'Junk',
 }
 
 /**
@@ -87,7 +90,7 @@ const VIEWS: Record<ViewId, string> = {
  */
 const SIDEBAR_MIN = 160
 /** An account's own mailboxes, under it in the sidebar. */
-const ACCOUNT_MAILBOXES = ['inbox', 'drafts', 'sent', 'archive', 'trash'] as const
+const ACCOUNT_MAILBOXES = ['inbox', 'drafts', 'sent', 'archive', 'trash', 'spam'] as const
 /** The threads of one account (by address), or all of them. */
 const inAccount = (threads: readonly Thread[], account: string | null): readonly Thread[] =>
   account ? threads.filter(t => t.account === account) : threads
@@ -101,6 +104,7 @@ const ICONS: Record<ViewId, Parameters<typeof Icon>[0]['name']> = {
   sent: 'sent',
   archive: 'archive',
   trash: 'trash',
+  spam: 'junk',
 }
 
 type Scope = 'all' | 'messages' | 'media'
@@ -214,7 +218,7 @@ export function MailWindow({
   // Which conversation is chosen; the selection itself is worked out from the list (see selection.ts).
   // A person's page may have asked for one before this window opened.
   /** An anchor on a thread's conversation in its own place. */
-  const anchorInPlace = (t: Thread): Anchor => anchorOn(conversationOf(t), listKey(placeOf(t), '', 'all', false))
+  const anchorInPlace = (t: Thread): Anchor => anchorOn(rowOf(t), listKey(placeOf(t), '', 'all', false))
   // Opened where it was left, nothing until that message is here (`returning`). Otherwise the window starting opens its
   // list: the first row, by its id once there is one (see `settled` below); a search window, nothing. The made-up mail
   // opens on its welcome.
@@ -278,12 +282,19 @@ export function MailWindow({
   const fromPhotos = new Set(filters?.from?.ids.map(contactPhoto))
   const fromPhoto = fromPhotos.size === 1 ? [...fromPhotos][0] : undefined
   // Memoised: a new object each render would re-run the search, and the effect below, on every render.
-  const typedFilters: Filters | null = useMemo(() => (typed && scope === 'media' ? { ...typed, has: typed.has ?? 'attachment' } : typed), [typed, scope])
+  // In Junk, a search is of Junk alone, and no other finds what is there (#850). Not in a smart mailbox or the Outbox,
+  // opened over it: `view` is still what is behind them.
+  const [inOutbox, setInOutbox] = useState(false)
+  const ofJunk = view === 'spam' && !smartOpen && !inOutbox
+  const typedFilters: Filters | null = useMemo(
+    () => typed && { ...typed, ...(scope === 'media' ? { has: typed.has ?? 'attachment' } : {}), ...(ofJunk ? { junk: true } : {}) },
+    [typed, scope, ofJunk],
+  )
   const openFilters: Filters | null = useMemo(() => (smartRead && unreadOnly ? { ...smartRead, unread: true } : smartRead), [smartRead, unreadOnly])
   const searchFilters = inSmart ? openFilters : typedFilters
   // One search as typed, however often it is asked again. Retyped later, it is another.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const oneSearch = useMemo(() => ({}), [query.trim(), scope === 'media'])
+  const oneSearch = useMemo(() => ({}), [query.trim(), scope === 'media', ofJunk])
   // In an unread search what is read stays, as in an unread list, or reading would empty it one by one.
   const unreadSearch = typedFilters?.unread ? `${query.trim()}|${scope}` : null
   const unreadSmart = smartOpen && openFilters?.unread ? `${smartOpen.id}|${smartOpen.words}` : null
@@ -374,10 +385,10 @@ export function MailWindow({
     // Asked again as more people are known, the same search keeps its rows, and the one chosen, until it is answered.
     const answers = remote?.filters === searchFilters || (!inSmart && remote?.of === oneSearch)
     if (!searchesService || !searchFilters?.topic.length || !answers || !remote?.hits) return localHits
-    // The threads as they are now (read since, flagged since), not as they were found; in the Trash since, not at all.
+    // The threads as they are now (read since, flagged since), not as they were found; in the Trash or Junk since, not at all.
     // By id: the hits grow a page at a time (#285), so not a look through every thread for each.
     const current = new Map(threads.map(t => [t.id, t]))
-    const inMail = remote.hits.map(h => ({ ...h, thread: current.get(h.thread.id) ?? h.thread })).filter(h => searchFilters.trash || h.thread.mailbox !== 'trash')
+    const inMail = remote.hits.map(h => ({ ...h, thread: current.get(h.thread.id) ?? h.thread })).filter(h => searchedIn(h.thread, searchFilters))
       // A smart mailbox is a mailbox: one unflagged leaves it at once, as it leaves Flagged.
       .filter(h => !searchFilters.newest || !searchFilters.flagged || h.thread.flagged)
     if (!searchFilters.unread) return inMail
@@ -395,7 +406,6 @@ export function MailWindow({
   // Media shows files, newest first, with no Top hits.
   const topHits: readonly Thread[] = useMemo(() => (found && scope !== 'media' ? found.top.map(h => h.thread) : []), [found, scope])
 
-  const [inOutbox, setInOutbox] = useState(false)
   // Going to the Outbox or a smart mailbox leaves it too, though `view` stays.
   const unreadList = unreadOnly && !inOutbox && !smartOpen ? placeId(view, account) : null
   const [stays, shownInPlace] = useUnreadStays(unreadList)
@@ -419,7 +429,7 @@ export function MailWindow({
   useLayoutEffect(() => {
     if (inSmart) smartRows.current = listed
   })
-  const staysBehind = (now: Thread | undefined) => Boolean(now && (smartRead?.trash || now.mailbox !== 'trash') && (!smartRead?.flagged || now.flagged))
+  const staysBehind = (now: Thread | undefined) => Boolean(now && searchedIn(now, smartRead ?? { topic: [] }) && (!smartRead?.flagged || now.flagged))
   const behindSearch = (): readonly Thread[] => (smartOpen && !inSmart ? smartRows.current.filter(t => staysBehind(threadById(t.id))) : inPlace)
 
   const mediaPlace = filters ? scope === 'media' : view === 'media'
@@ -500,9 +510,12 @@ export function MailWindow({
   const keptHere = view === 'drafts' && !filters ? closedDrafts(draftsHere, account).length : 0
   // The Outbox is a place in the sidebar only while it holds something, as in Apple Mail.
   const queued = useOutbox()
+  // Not while a search typed over it shows: begun there it is of all mail, and would turn into one of Junk, had that been
+  // open before (`ofJunk`).
+  const typing = filters !== null
   useEffect(() => {
-    if (queued.length === 0) setInOutbox(false)
-  }, [queued.length])
+    if (queued.length === 0 && !typing) setInOutbox(false)
+  }, [queued.length, typing])
   const showOutbox = inOutbox && !filters
   // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
   // has no list beside it.
@@ -590,14 +603,16 @@ export function MailWindow({
   // so rows arrowed past before the reader drew them stay unread (#520).
   // One that was unread is still opened as such until the selection moves (`kept`).
   const selectedRow = listed.find(t => t.id === selected)
+  // Part of what is chosen: one in Junk may have the id of a conversation elsewhere, which it began (#850).
+  const inJunk = selectedRow?.mailbox === 'spam'
   // Not the one Mail opened on: that is read when it is chosen (`open`).
   const broughtBack = Boolean(selectedRow && rowKept(selectedRow, back))
   const read = () => {
     if (!selected || showGrid) return
     const row = selectedRow
-    if (conversationById(selected)?.unread) {
+    if (row?.unread || conversationById(selected, null, undefined, inJunk)?.unread) {
       setKept(new Set(row ? rowThreads(row) : [selected]))
-      markRead(selected)
+      markRead(selected, inJunk)
     } else if (!(row ? rowKept(row, kept) : kept.has(selected))) setKept(new Set())
   }
   // The selection read once the reader shows it: not one kept unread as it came (`unreadAsCame`), nor one whose read state
@@ -615,11 +630,11 @@ export function MailWindow({
     unreadAsCame.current = returned || broughtBack ? selected : null
     if (!returned && !broughtBack && selected) setBack(NONE)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, showGrid])
+  }, [selected, inJunk, showGrid])
   useEffect(() => {
     if (shownId === selected && unreadAsCame.current !== selected) read()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, shownId, showGrid])
+  }, [selected, inJunk, shownId, showGrid])
 
   // A place gone to with a message further down than its pages go (chosen in a search, then left): its rows down to it.
   useEffect(() => {
@@ -725,7 +740,7 @@ export function MailWindow({
   const announce = (label: string) =>
     toast.show({
       id: 'undo',
-      message: label === 'Move to Trash' ? 'Moved to Trash' : label === 'Archive' ? 'Archived' : label === SPLIT_LABEL ? 'Moved to a new conversation' : label === MOVE_BACK_LABEL ? 'Moved back to the original conversation' : label,
+      message: label === 'Move to Trash' ? 'Moved to Trash' : label === 'Move to Junk' ? 'Moved to Junk' : label === 'Not junk' ? 'Moved to Inbox' : label === 'Archive' ? 'Archived' : label === SPLIT_LABEL ? 'Moved to a new conversation' : label === MOVE_BACK_LABEL ? 'Moved back to the original conversation' : label,
       action: { label: 'Undo', onSelect: () => undo() },
       duration: 7000,
     })
@@ -744,7 +759,12 @@ export function MailWindow({
     announce(setFlagged(rowThreads(t), !t.flagged) === 'Flag' ? 'Flagged' : 'Unflagged')
   }
 
-  /** Move to Inbox, for the Message menu, the row's menu and the Trash's swipe. */
+  const junk = (t: Thread, row?: string) => {
+    leaving(t, row)
+    announce(moveTo(rowThreadsThat(t, canJunk), 'spam'))
+  }
+
+  /** Move to Inbox, for the Message menu, the row's menu, the Trash's swipe and the reader's bar in Quiet and Junk. */
   const toInbox = (t: Thread, row?: string) => {
     leaving(t, row)
     announce(backToInbox(rowThreadsThat(t, canBackIn)))
@@ -838,13 +858,14 @@ export function MailWindow({
     menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => markAs(t, !t.unread), { shortcut: 'mod+shift+m' }),
     menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t, row), { shortcut: 'mod+shift+l' }),
     menuSeparator(),
-    menuAction('Reply', () => onCompose(answerRoute('reply', t.id, answering))),
-    menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
-    menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
+    menuAction('Reply', () => answerWith('reply', t)),
+    menuAction('Reply all', () => answerWith('replyAll', t), { shortcut: 'mod+shift+r' }),
+    menuAction('Forward', () => answerWith('forward', t), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
     // Those that can take any of the row's mail (#803, #806), as the Message menu has them (HIG §6 Lists).
-    ...(rowThreadsThat(t, canBackIn).length ? [menuAction('Move to Inbox', () => toInbox(t, row), { shortcut: TO_INBOX_KEY })] : []),
+    ...(rowThreadsThat(t, canBackIn).length ? [menuAction(toInboxLabel(rowThreadsThat(t, canBackIn)), () => toInbox(t, row), { shortcut: TO_INBOX_KEY })] : []),
     ...(rowThreadsThat(t, canArchive).length ? [menuAction('Archive', () => archive(t, row), { shortcut: archiveKey() })] : []),
+    ...(rowThreadsThat(t, canJunk).length ? [menuAction('Move to Junk', () => junk(t, row))] : []),
     ...(rowThreadsThat(t, canTrash).length ? [menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' })] : []),
   ]
 
@@ -966,6 +987,14 @@ export function MailWindow({
   useCommand(Commands.trash, () => thread && trash(thread), { enabled: Boolean(thread && rowThreadsThat(thread, canTrash).length) })
   useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(thread && rowThreadsThat(thread, canArchive).length) })
   useCommand(Commands.toInbox, () => thread && toInbox(thread), { enabled: Boolean(thread && rowThreadsThat(thread, canBackIn).length) })
+  useCommand(Commands.junk, () => thread && junk(thread), { enabled: Boolean(thread && rowThreadsThat(thread, canJunk).length) })
+  const windowId = useWindowId()
+  const notJunk = Boolean(thread && toInboxLabel(rowThreadsThat(thread, canBackIn)) === 'Not junk')
+  useEffect(() => {
+    if (!windowId) return
+    setJunkChosen(windowId, notJunk)
+    return () => setJunkChosen(windowId, false)
+  }, [windowId, notJunk])
   useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
   // The chosen one not yet read as the reader draws it (#520) is read first, as choosing read it before: the toggle then
   // leaves it unread, as arrowing onto a row and pressing Shift-Command-M always has.
@@ -989,7 +1018,7 @@ export function MailWindow({
   // From one account's own mailbox (not a search), a reply answers what that mailbox shows: the menu's or the reader's.
   const answering = accountShown && !hits ? account : null
   // The menu's answers the list's selection; the reader's buttons, what the reader shows (not yet that, just after a click: #520).
-  const answerWith = (mode: 'reply' | 'replyAll' | 'forward', t = thread) => t && onCompose(answerRoute(mode, t.id, answering))
+  const answerWith = (mode: 'reply' | 'replyAll' | 'forward', t = thread) => t && onCompose(answerRoute(mode, t.id, answering, t.mailbox === 'spam'))
   // Move to a new conversation: the reader stays on the conversation it shows, which the message leaves; Undo is in the toast.
   const splitMessage = (id: string) =>
     void splitOff(id).then(done => ('error' in done ? toast.show({ message: done.error, tone: 'bad' }) : announce(done.label)))
@@ -1106,7 +1135,7 @@ export function MailWindow({
               items: [
                 ...(['inbox', 'flagged', 'drafts'] as const).map(v => ({ id: v, label: VIEWS[v], icon: <Icon name={ICONS[v]} />, badge: count(v) })),
                 ...(queued.length > 0 ? [{ id: 'outbox', label: 'Outbox', icon: <Icon name="sent" />, badge: queued.length }] : []),
-                ...(['sent', 'archive', 'trash'] as const).map(v => ({ id: v, label: VIEWS[v], icon: <Icon name={ICONS[v]} />, badge: count(v) })),
+                ...(['sent', 'archive', 'trash', 'spam'] as const).map(v => ({ id: v, label: VIEWS[v], icon: <Icon name={ICONS[v]} />, badge: count(v) })),
               ],
             },
             // With more than one account, each has its own mailboxes under it, as in Apple Mail; those above hold all.
@@ -1165,6 +1194,9 @@ export function MailWindow({
     searchField.current?.focus()
   }
 
+  // What empties Junk (#850): with Gmail's among what is listed, Gmail's rule, the one that is known.
+  const junkOfGmail = SOURCE !== 'service' || (accounts?.accounts ?? []).some(a => hasSignIn(a) && (a.provider ?? 'gmail') === 'gmail' && (account === null || a.email === account))
+
   const header = (
     <div className="list-head">
       <div className="search">
@@ -1172,14 +1204,14 @@ export function MailWindow({
         <input
           ref={searchField}
           type="search"
-          aria-label="Search mail"
-          placeholder={SOURCE === 'service' ? 'Search' : 'Search in plain words'}
+          aria-label={ofJunk ? 'Search Junk' : 'Search mail'}
+          placeholder={ofJunk ? 'Search Junk' : SOURCE === 'service' ? 'Search' : 'Search in plain words'}
           value={query}
           onChange={e => searchFor(e.target.value)}
           onKeyDown={e => {
             if (isFieldKey(e)) return e.stopPropagation()
             // A search window has no Open in window: it is one already.
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && query.trim() && !opened) {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && query.trim() && !opened && !ofJunk) {
               e.preventDefault()
               onSearchWindow(query.trim())
               clearSearch()
@@ -1226,9 +1258,9 @@ export function MailWindow({
       ) : filters ? (
         <div className="understood">
           <div className="list-title">
-            {/* What was searched: every account's mail, whichever mailbox the search began in. */}
+            {/* What was searched: every account's mail, whichever mailbox the search began in, but for Junk's own. */}
             <h2 aria-live="polite">
-              All mail
+              {ofJunk ? 'Junk' : 'All mail'}
               {listCount(!nothingYet, foundLabel(scope, files.length, found))}
             </h2>
             <SegmentedControl
@@ -1246,7 +1278,8 @@ export function MailWindow({
           <div className="list-title">
             {/* "From" one person in your contacts: their photo there (#481), as the address book has it. */}
             <RuleChips words={query} saved={people} photo={fromPhoto} onWords={searchFor} onChoosing={setChoosingFrom} />
-            {!opened && (
+            {/* A search window and a smart mailbox look in all mail, so never in Junk. */}
+            {!opened && !ofJunk && (
               <div className="understood-actions">
                 {smartMailboxes && (
                   <Button intent="quiet" size="small" onClick={() => setEditing({ words: query.trim() })}>
@@ -1294,6 +1327,11 @@ export function MailWindow({
               ]}
             />
           )}
+        </div>
+      )}
+      {!filters && !showOutbox && ofJunk && (
+        <div className="quiet-banner">
+          {junkOfGmail ? 'Gmail deletes mail in Junk after about 30 days, and Mail’s copy goes too.' : 'Your mail provider may delete mail in Junk after a while, and Mail’s copy goes too.'}
         </div>
       )}
       {!filters && !showOutbox && view === 'inbox' && quietCount > 0 && (
@@ -1467,6 +1505,8 @@ export function MailWindow({
     // of them, where it is of several threads, each time one of those is read or flagged (`asOne`).
     <Drawn failed="Mail can’t show this conversation." of={inReader?.messages ?? []}>
       <Reader
+        // Another's, though it has the same id (`inJunk`): opened as any other chosen is.
+        key={inReader?.mailbox === 'spam' ? 'junk' : 'mail'}
         thread={inReader}
         account={hits ? null : account}
         leaving={inReader?.id !== thread?.id}
@@ -1475,7 +1515,7 @@ export function MailWindow({
         draft={inReader && madeElsewhere(inReader) ? { opening: openingDraft === madeElsewhere(inReader)!.id, onOpen: () => openDraft(inReader) } : undefined}
         onSplit={splitMessage}
         onMoveBack={moveMessageBack}
-        onQuietToInbox={t => toInbox(t)}
+        onToInbox={t => toInbox(t)}
         onAlwaysInbox={inReader && canAlways(inReader) ? t => void askAlways(t) : undefined}
         actions={cardActions}
         back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}

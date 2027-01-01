@@ -107,7 +107,7 @@ import java.util.concurrent.TimeUnit
 /*
  * The thin API between the UI and the service, on 127.0.0.1 only, GET only:
  *
- *   GET /api/threads?place=inbox|quiet|flagged|sent|drafts|archive|trash|media&limit=100&before=<cursor>
+ *   GET /api/threads?place=inbox|quiet|flagged|sent|drafts|archive|trash|spam|media&limit=100&before=<cursor>
  *       { me, mine, threads: [ThreadJson], next: <before for the next page> | null, total: <threads in the place>,
  *         totals: { <account address>: <its threads in the place> } }. Of one time, by id; a page's `next` names its last
  *         thread's time and id ([PageCursor]), so none of one time is skipped at its end; a time alone is taken too
@@ -144,6 +144,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/search?q=…&since=…&until=…&names=november,2026 11
  *                                       or, with words, from around those times and saying one of these phrases (#6)
  *   GET /api/search?…&trash=1           conversations in the Trash too, as a smart mailbox may ask (#7)
+ *   GET /api/search?…&junk=1            those in Junk alone (#850); no other search finds any
  *   GET /api/search?…&order=newest      newest first with words too, as a smart mailbox lists them (#7)
  *   GET /api/search?…&count=1           how many threads order=newest finds, 999 at most, and no hits: {query, count, more}
  *   GET /api/smart-mailboxes            the searches kept as mailboxes, in the sidebar's order: {rev, mailboxes: [{id,

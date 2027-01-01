@@ -10,6 +10,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -152,6 +153,13 @@ class MailStoreTest {
         assertEquals(listOf("t2", "t1"), store.threads(acct, Place.INBOX, 10, null).map { it.providerId })
         assertEquals(listOf("t5"), store.threads(acct, Place.ARCHIVE, 10, null).map { it.providerId })
         assertEquals(listOf("t3"), store.threads(acct, Place.TRASH, 10, null).map { it.providerId })
+        // Junk (Gmail's Spam) is a place of its own, and in no other; out of it, it isn't there any more (#850).
+        store.setLabels(acct, mapOf(Ids.message(acct, "m3") to setOf("SPAM", "UNREAD", "STARRED")))
+        assertEquals(listOf("t3"), store.threads(acct, Place.JUNK, 10, null).map { it.providerId })
+        for (p in Place.entries - Place.JUNK) assertFalse(store.threads(acct, p, 10, null).any { it.providerId == "t3" }, p.id)
+        assertEquals(1L, store.placeCounts(acct)["spam"])
+        store.setLabels(acct, mapOf(Ids.message(acct, "m3") to setOf("TRASH")))
+        assertEquals(emptyList<String>(), store.threads(acct, Place.JUNK, 10, null).map { it.providerId })
         val quiet = store.threads(acct, Place.QUIET, 10, null).single()
         assertEquals("newsletter", quiet.quiet)
         assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), store.labelsOf(listOf(Ids.message(acct, "m4")))[Ids.message(acct, "m4")])
@@ -228,7 +236,7 @@ class MailStoreTest {
         val s = store.stored(acct, shared)
         assertEquals(Place.entries.associate { it.id to store.threads(acct, it, 100, null).size.toLong() }, s.places)
         assertEquals(Place.entries.associate { it.id to store.placeCount(acct, it) }, s.places)
-        assertEquals(mapOf("inbox" to 1L, "quiet" to 1L, "flagged" to 1L, "sent" to 1L, "drafts" to 0L, "archive" to 1L, "trash" to 1L, "media" to 1L), s.places)
+        assertEquals(mapOf("inbox" to 1L, "quiet" to 1L, "flagged" to 1L, "sent" to 1L, "drafts" to 0L, "archive" to 1L, "trash" to 1L, "spam" to 0L, "media" to 1L), s.places)
         assertEquals(MailStore.Counts(messages = 6, fetched = 5, unfetchable = 0, threads = 5, people = shared.people, labels = 6), s.counts)
         assertEquals(MailStore.ContentCounts(bodies = 1, bodyless = 1, waiting = 3, attachments = 2, listed = 1, files = 1), s.content)
         assertEquals(s.counts, store.counts(acct))

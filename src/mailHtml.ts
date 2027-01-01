@@ -8,10 +8,12 @@
  *    message itself (`data:`) or the service (`origin`, for pictures the message carries). "Load images" lets
  *    pictures from the web in, and only then, as Apple Mail's privacy default does;
  *  - links open outside the mail: `<base target="_blank">`, and the frame may open them (`allow-popups`), with no
- *    referrer.
+ *    referrer. In Junk the frame may not: the window asks first, and opens them itself (junk.tsx).
  */
 
 export const SANDBOX = 'allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+/** For a message in Junk: no link opens by itself, however it is pressed, nor before the window hears of the press. */
+export const JUNK_SANDBOX = 'allow-same-origin'
 
 /** The policy: nothing remote, unless pictures are let in. */
 export function policy(origin: string, images: boolean): string {

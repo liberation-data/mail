@@ -124,6 +124,19 @@ describe('composeRoute', () => {
     expect(composeRoute('reply:gmail:acct:18c0ffee')).toEqual({ mode: 'reply', threadId: 'gmail:acct:18c0ffee', account: null })
   })
 
+  it('an answer begun in Junk says so, whatever else its route comes to say (#850)', () => {
+    for (const account of [null, 'me@x.example']) {
+      for (const mode of ['reply', 'replyAll', 'forward'] as const) {
+        const route = answerRoute(mode, 'gmail:me@x.example:t1', account, true)
+        const junk = { mode, threadId: 'gmail:me@x.example:t1', account, junk: true }
+        expect(composeRoute(route)).toEqual(junk)
+        const named = forwardRoute(route, { id: 'm1' })
+        expect(composeRoute(withoutText(named))).toEqual({ ...junk, message: 'm1', without: true })
+        if (mode !== 'forward') expect(quotedRoute(named)).toBe(route)
+      }
+    }
+  })
+
   it('a reply names the message it is still to quote, and once it has it is as it was first opened (#140)', () => {
     for (const mode of ['reply', 'replyAll'] as const) for (const account of ['me@x.example', null]) {
       const first = answerRoute(mode, 'gmail:me@x.example:t1', account)

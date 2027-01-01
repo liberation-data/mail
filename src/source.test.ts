@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { addPeople, ME } from './data'
+import { addPeople, knownPeople, ME, person } from './data'
 import { replyRecipients } from './compose'
 import { draftFromElsewhere } from './drafts'
-import { isDomainIcon, SOURCE, toThreads } from './source'
+import { isDomainIcon, refreshThreads, SOURCE, toThreads } from './source'
 import type { HitJson, MediaJson, ThreadJson, ThreadsJson } from './source'
 
 // A made-up page as the Mail service answers /api/threads.
@@ -55,6 +55,23 @@ describe('the Mail service as a source', () => {
     expect(replyRecipients('replyAll', own)).toEqual({ to: 'ada@example.org, bo@example.net', cc: 'cy@example.net' })
   })
 
+  it('whom only Junk names is shown by that name and no more, and a name given there never takes another’s place (#850)', async () => {
+    const from = (id: string, mailbox: string, email: string, name: string) =>
+      thread({ id, mailbox, messages: [{ ...thread({}).messages[1]!, id: `${id}-m`, from: { email, name } }] })
+    const take = (...threads: ThreadJson[]) =>
+      refreshThreads(threads.map(t => t.id), vi.fn(async () => Response.json({ me: 'me@example.com', threads, next: null })) as unknown as typeof fetch)
+    const known = (email: string) => knownPeople().some(p => p.email === email)
+    await take(from('a', 'inbox', 'gus@bank.example', 'Gus Hale'))
+    await take(from('b', 'spam', 'gus@bank.example', 'Prize Office'), from('c', 'spam', 'win@prizes.example', 'Prizes'))
+    expect(person('gus@bank.example').name).toBe('Gus Hale')
+    expect(person('win@prizes.example').name).toBe('Prizes')
+    expect([known('gus@bank.example'), known('win@prizes.example')]).toEqual([true, false])
+    // In one answer too, whichever comes first; and out of Junk, they are someone as any other.
+    await take(from('d', 'spam', 'ivy@bank.example', 'Prize Office'), from('e', 'inbox', 'ivy@bank.example', 'Ivy Lunn'), from('c', 'inbox', 'win@prizes.example', 'Prizes'))
+    expect(person('ivy@bank.example').name).toBe('Ivy Lunn')
+    expect(known('win@prizes.example')).toBe(true)
+  })
+
   it("gives the UI's threads: the account is ME, people by address, bodies are snippets", () => {
     const { threads, people } = toThreads([{ me: 'me@example.com', threads: [thread({})], next: null }])
     expect(threads).toHaveLength(1)
@@ -89,7 +106,7 @@ describe('the Mail service as a source', () => {
   })
 
   it('takes each thread once across places, and leaves out what no list shows', () => {
-    const page = { me: 'me@example.com', threads: [thread({}), thread({ id: 'spam', mailbox: 'spam' })], next: null }
+    const page = { me: 'me@example.com', threads: [thread({}), thread({ id: 'other', mailbox: 'snoozed' })], next: null }
     const { threads } = toThreads([page, { ...page, threads: [thread({ flagged: true })] }])
     expect(threads.map(t => t.id)).toEqual(['gmail:me@example.com:t:1'])
   })
@@ -1374,9 +1391,11 @@ describe('the service, live', () => {
     }
     await source.searchService({ topic: [], since: { label: 'Since June', at: june.at } }, undefined, f)
     expect(asked.at(-1)).toBe('/api/search?q=&limit=200&since=2026-06-01T00%3A00%3A00.000Z')
+    await source.searchService({ topic: ['kiwi'], junk: true }, undefined, f)
+    expect(asked.at(-1)).toMatch(/^\/api\/search\?q=kiwi&.*&junk=1$/)
     const nothing = { label: 'Someone', ids: ['p-1'] }
     expect([{ topic: ['kiwi'] }, { topic: [], unread: true }, { topic: [], flagged: true }, { topic: [], since: june }, { topic: [], has: 'pdf' as const }, { topic: [], from: ada }].map(source.asksService)).toEqual(Array(6).fill(true))
-    expect([{ topic: [] }, { topic: [], from: nothing }, { topic: [], trash: true }].map(source.asksService)).toEqual([false, false, false])
+    expect([{ topic: [] }, { topic: [], from: nothing }, { topic: [], trash: true }, { topic: [], junk: true }].map(source.asksService)).toEqual([false, false, false, false])
   })
 
   it("a month a thing may be for goes with its names, and what the service finds from around then stays (#6)", async () => {

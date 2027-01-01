@@ -7,6 +7,7 @@ const PATHS = {
   sent: 'M21 3L10 14M21 3l-7 18-4-7-7-4z',
   archive: 'M3 4h18v4H3zM5 8v11h14V8M10 12h4',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
+  junk: 'M5 4h14v16H5zM9 9l6 6M15 9l-6 6',
   quiet: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0M3 3l18 18',
   sound: 'M4 9v6h4l5 4V5L8 9zM16 9a4.2 4.2 0 0 1 0 6M18.5 6.5a7.8 7.8 0 0 1 0 11',
   photo: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9.5a1 1 0 1 0 0-.01',

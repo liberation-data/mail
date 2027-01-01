@@ -94,7 +94,7 @@ const knownAt = (id: string): number => Math.max(known.get(id) ?? 0, afresh)
 export interface Change {
   readonly unread?: boolean
   readonly flagged?: boolean
-  readonly mailbox?: 'inbox' | 'archive' | 'trash'
+  readonly mailbox?: 'inbox' | 'archive' | 'trash' | 'spam'
   readonly quiet?: 'none' | 'newsletter' | 'notification'
 }
 /** A thread whose change couldn't be saved, and why. `forgotten`: an Undo whose step the service no longer knows, as it restarted since. `left`: an Undo made but for a message moved since. */
@@ -162,11 +162,11 @@ const nextStep = (): string => `${stepIds}-${++steps}`
  * leaving the Inbox clears it here, but Gmail keeps the category, so coming back in Quiet (Undo of Archive) sends none;
  * or coming back to the Inbox with none (Move to Inbox, #803), when `none` goes, whatever this window knew of the
  * category, else Gmail would file it in Quiet again (harmless where there is none: Primary). Out of
- * the Trash back to Sent or Drafts (Undo) counts as Archive: out of the Trash with no Inbox. An Undo's difference is
+ * the Trash or Junk back to Sent or Drafts (Undo) counts as Archive: out of there with no Inbox. An Undo's difference is
  * only what this window shows, and isn't sent: the service goes by the step ([StepOf]).
  */
 export function diff(from: Thread, to: Thread): Change {
-  const kept = to.mailbox === 'inbox' || to.mailbox === 'archive' || to.mailbox === 'trash' ? to.mailbox : from.mailbox === 'trash' ? 'archive' : undefined
+  const kept = to.mailbox !== 'sent' && to.mailbox !== 'drafts' ? to.mailbox : binned(from) ? 'archive' : undefined
   const mailbox = to.mailbox !== from.mailbox ? kept : undefined
   const quiet = to.mailbox !== 'inbox' ? undefined : from.mailbox !== 'inbox' ? (to.quiet ? undefined : 'none') : (to.quiet ?? null) !== (from.quiet ?? null) ? (to.quiet ?? 'none') : undefined
   return {
@@ -503,13 +503,18 @@ export async function moveBack(id: string): Promise<{ readonly label: string } |
   return { label: MOVE_BACK_LABEL }
 }
 
-// To the Trash, a thread leaves every place; elsewhere it stays in Sent as well, as its sent messages do.
+/** Whether [t] is in the Trash or Junk: in no other place, nor in Media, a person's page or a search made elsewhere. */
+export const binned = (t: Thread): boolean => t.mailbox === 'trash' || t.mailbox === 'spam'
+
+const MOVES: Partial<Record<MailboxId, string>> = { trash: 'Move to Trash', archive: 'Archive', spam: 'Move to Junk' }
+
+// To the Trash or Junk, a thread leaves every place; elsewhere it stays in Sent as well, as its sent messages do.
 export const moveTo = (ids: readonly string[], mailbox: MailboxId) =>
-  change(mailbox === 'trash' ? 'Move to Trash' : mailbox === 'archive' ? 'Archive' : `Move to ${mailbox[0]!.toUpperCase()}${mailbox.slice(1)}`, ids, t => ({
+  change(MOVES[mailbox] ?? `Move to ${mailbox[0]!.toUpperCase()}${mailbox.slice(1)}`, ids, t => ({
     ...t,
     mailbox,
     quiet: mailbox === 'inbox' ? t.quiet : undefined,
-    also: mailbox === 'trash' ? undefined : t.also,
+    also: mailbox === 'trash' || mailbox === 'spam' ? undefined : t.also,
   }))
 
 export const setFlagged = (ids: readonly string[], flagged: boolean) => change(flagged ? 'Flag' : 'Unflag', ids, t => ({ ...t, flagged }))
@@ -517,9 +522,9 @@ export const setFlagged = (ids: readonly string[], flagged: boolean) => change(f
 export const setUnread = (ids: readonly string[], unread: boolean) =>
   change(unread ? 'Mark as unread' : 'Mark as read', ids, t => ({ ...t, unread }))
 
-/** Reading a message marks it read, quietly: not a step anyone would undo. */
-export const markRead = (id: string) => {
-  const reached = new Set(withConversations([id]))
+/** Reading a message marks it read, quietly: not a step anyone would undo. [junk]: the row read is in Junk ([namedBy]). */
+export const markRead = (id: string, junk = false) => {
+  const reached = new Set(namedBy(id, null, state.threads, junk).map(t => t.id))
   const unread = state.threads.filter(t => t.unread && reached.has(t.id))
   if (unread.length === 0) return
   for (const t of unread) touched.add(t.id)
@@ -529,11 +534,11 @@ export const markRead = (id: string) => {
 }
 
 /**
- * Whether Move to Inbox can put [t] in the Inbox (#803): from Quiet (its reason gone), the Archive or the Trash, which
+ * Whether Move to Inbox can put [t] in the Inbox (#803): from Quiet (its reason gone), the Archive, the Trash or Junk, which
  * every service moves back, out of any Gmail category too. Not from Sent or Drafts, which IMAP and Microsoft leave
  * where they are, nor the Inbox.
  */
-export const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 'archive' || t.mailbox === 'trash'
+export const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 'archive' || binned(t)
 
 /**
  * Whether Archive can take [t] (#806): from the Inbox, Quiet or the Trash. Sent mail and drafts stay where they are, at
@@ -541,11 +546,17 @@ export const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 
  */
 export const canArchive = (t: Thread) => t.mailbox === 'inbox' || t.mailbox === 'trash'
 
+/** Whether Move to Junk can take [t] (#850): from the Inbox, Quiet or the Archive; not what you sent or are writing. */
+export const canJunk = (t: Thread) => t.mailbox === 'inbox' || t.mailbox === 'archive'
+
+/** What Move to Inbox is called for the threads [ids]: Not junk, out of Junk. */
+export const toInboxLabel = (ids: readonly string[]): string => (ids.length && ids.every(id => threadById(id)?.mailbox === 'spam') ? 'Not junk' : 'Move to Inbox')
+
 /** Whether Move to Trash can take [t]: from anywhere else, Sent and Drafts too. */
 export const canTrash = (t: Thread) => t.mailbox !== 'trash'
 
 /**
- * The threads of row [t] that an action can take, by its [can] ([canBackIn], [canArchive], [canTrash]): it is offered
+ * The threads of row [t] that an action can take, by its [can] ([canBackIn], [canArchive], [canJunk], [canTrash]): it is offered
  * when there are any, and moves only those. The row is where its newest thread is, which may be a sent one (on IMAP a
  * reply sent last), its conversation's older threads elsewhere.
  */
@@ -553,11 +564,11 @@ export const rowThreadsThat = (t: Thread, can: (t: Thread) => boolean): readonly
   t.members ? t.members.filter(id => { const x = threadById(id); return Boolean(x && can(x)) }) : can(t) ? [t.id] : []
 
 /**
- * Move to Inbox, out of Quiet, the Archive or the Trash (#803): in the Inbox, and out of any Gmail category that would
+ * Move to Inbox, out of Quiet, the Archive, the Trash or Junk (#803): in the Inbox, and out of any Gmail category that would
  * file it in Quiet. For threads that [canBackIn].
  */
 export const backToInbox = (ids: readonly string[]) =>
-  change('Move to Inbox', ids, t => ({ ...t, mailbox: 'inbox', quiet: undefined }))
+  change(toInboxLabel(ids), ids, t => ({ ...t, mailbox: 'inbox', quiet: undefined }))
 
 /** Files each thread in Quiet, or out of it, as [quiet] says: by the person's rules (the made-up mail's in quietRules.tsx; real mail's until the service sends it so), not a step to undo. */
 export const sortQuiet = (quiet: (t: Thread) => Thread['quiet']) => {
@@ -584,8 +595,8 @@ function inView(threads: readonly Thread[], view: ViewId): Thread[] {
     switch (view) {
       case 'inbox': return t.mailbox === 'inbox' && !t.quiet
       case 'quiet': return t.mailbox === 'inbox' && Boolean(t.quiet)
-      case 'flagged': return t.flagged && t.mailbox !== 'trash'
-      case 'media': return t.mailbox !== 'trash' && t.messages.some(m => m.attachments?.length)
+      case 'flagged': return t.flagged && !binned(t)
+      case 'media': return !binned(t) && t.messages.some(m => m.attachments?.length)
       default: return t.mailbox === view || Boolean(t.also?.includes(view))
     }
   })
@@ -597,13 +608,26 @@ function inView(threads: readonly Thread[], view: ViewId): Thread[] {
 export const conversationOf = (t: Thread): string => t.conversation ?? t.id
 
 /**
+ * The threads shown as one: those of a conversation, its junk apart from the rest (#850). A message in Junk may name one
+ * of yours as what it answers: it is never shown among the mail it claims to belong to, nor is Reply there to its sender.
+ */
+const shownWith = (t: Thread): string => `${t.mailbox === 'spam' ? 'junk ' : ''}${conversationOf(t)}`
+
+/** The id of the row [t] is in, or one that finds it: its conversation's; in Junk, its own, as the conversation's is the row's elsewhere. */
+export const rowOf = (t: Thread): string => (t.mailbox === 'spam' ? t.id : conversationOf(t))
+
+/**
  * [rows] (thread ids, or the ids of rows standing for a conversation) as the loaded threads they reach: every thread in
- * the same conversation as one named, in every account. What reading a row marks read; an action stays within `rowThreads`.
+ * the same conversation as one named, in every account, its junk only where a thread in Junk is named, or there is nothing
+ * else of it. What reading a row marks read; an action stays within `rowThreads`.
  */
 export function withConversations(rows: readonly string[], threads: readonly Thread[] = state.threads): string[] {
   const wanted = new Set(rows)
-  const convs = new Set(threads.filter(t => wanted.has(t.id) || wanted.has(conversationOf(t))).map(conversationOf))
-  return threads.filter(t => wanted.has(t.id) || convs.has(conversationOf(t))).map(t => t.id)
+  const named = threads.filter(t => wanted.has(t.id) || wanted.has(rowOf(t)))
+  const found = new Set(named.flatMap(t => [t.id, rowOf(t)]))
+  const junk = threads.filter(t => t.mailbox === 'spam' && wanted.has(conversationOf(t)) && !found.has(conversationOf(t)))
+  const reached = new Set([...named, ...junk].map(shownWith))
+  return threads.filter(t => reached.has(shownWith(t))).map(t => t.id)
 }
 
 /** The row made of some threads, kept by them: each thread leads on to the next. Gone with the threads. */
@@ -628,8 +652,12 @@ export function asOne(members: readonly Thread[]): Thread {
   return (at.row ??= joined(members))
 }
 
+/** Whether [a] began before [b]; of one time, by id. */
+const startsBefore = (a: Thread, b: Thread): boolean => (a.messages[0]!.at.localeCompare(b.messages[0]!.at) || (a.id < b.id ? -1 : 1)) < 0
+
 /**
- * Those threads joined: its id is the conversation's, its subject, place and account the newest
+ * Those threads joined: its id is the conversation's, or in Junk its first thread's, so one arriving there doesn't make
+ * the row being read another; its subject, place and account the newest
  * thread's; unread or flagged when any is; its messages every thread's, oldest first, each message once (copies in two
  * accounts share a Message-ID; the copy in the newest thread is kept).
  */
@@ -645,7 +673,7 @@ function joined(members: readonly Thread[]): Thread {
   }).sort((a, b) => a.at.localeCompare(b.at))
   return {
     ...newest,
-    id: conversationOf(newest),
+    id: newest.mailbox === 'spam' ? members.reduce((a, b) => (startsBefore(b, a) ? b : a)).id : conversationOf(newest),
     unread: members.some(t => t.unread),
     flagged: members.some(t => t.flagged),
     messages,
@@ -653,13 +681,13 @@ function joined(members: readonly Thread[]): Thread {
   }
 }
 
-/** A list's threads as conversations: one row for the threads of each, newest first, each where its newest thread is. */
+/** A list's threads as conversations: one row for the threads of each ([shownWith]), newest first, each where its newest thread is. */
 export function asConversations(threads: readonly Thread[]): Thread[] {
   const groups = new Map<string, Thread[]>()
   for (const t of threads) {
-    const g = groups.get(conversationOf(t))
+    const g = groups.get(shownWith(t))
     if (g) g.push(t)
-    else groups.set(conversationOf(t), [t])
+    else groups.set(shownWith(t), [t])
   }
   return [...groups.values()]
     .map(g => ({ row: asOne(g), newest: g.reduce((a, b) => (newestFirst(a, b) <= 0 ? a : b)) }))
@@ -668,14 +696,24 @@ export function asConversations(threads: readonly Thread[]): Thread[] {
 }
 
 /**
+ * The loaded threads [id] names, in [account] only when one is given. Where it names both a thread in Junk and the
+ * conversation that began, which is elsewhere (a reply of yours to it, in Sent), [junk] says which is meant.
+ */
+function namedBy(id: string, account: string | null, threads: readonly Thread[], junk: boolean): readonly Thread[] {
+  const reached = new Set(withConversations([id], threads))
+  const all = threads.filter(t => reached.has(t.id) && (!account || t.account === account))
+  const meant = all.filter(t => (t.mailbox === 'spam') === junk)
+  return meant.length ? meant : all
+}
+
+/**
  * The row [id] names (a thread's id, or a conversation's) as one thread: every loaded thread of its conversation, in
  * [account] only when one is given (an account's own mailboxes). What the reader shows and a reply answers. It keeps
- * [id], so it is the row selected even where a list shows threads (a search's hits).
+ * [id], so it is the row selected even where a list shows threads (a search's hits). [junk]: the row is in Junk ([namedBy]).
  */
-export function conversationById(id: string | null, account: string | null = null, threads: readonly Thread[] = state.threads): Thread | undefined {
+export function conversationById(id: string | null, account: string | null = null, threads: readonly Thread[] = state.threads, junk = false): Thread | undefined {
   if (!id) return undefined
-  const reached = new Set(withConversations([id], threads))
-  const members = threads.filter(t => reached.has(t.id) && (!account || t.account === account))
+  const members = namedBy(id, account, threads, junk)
   return members.length ? { ...asOne(members), id } : undefined
 }
 
@@ -684,7 +722,7 @@ export function conversationById(id: string | null, account: string | null = nul
  * shows it, so Trash and Archive act as they would there though a thread of the conversation is elsewhere.
  */
 export function readerThread(row: Thread | undefined, account: string | null, threads: readonly Thread[] = state.threads): Thread | undefined {
-  const c = row && conversationById(row.id, account, threads)
+  const c = row && conversationById(row.id, account, threads, row.mailbox === 'spam')
   // Read as the whole conversation, acted on as the row: its threads in this list (`members`), not copies elsewhere.
   return c && row && { ...c, mailbox: row.mailbox, also: row.also, quiet: row.quiet, quietFrom: row.quietFrom, unread: row.unread, flagged: row.flagged, members: row.members ?? [row.id] }
 }

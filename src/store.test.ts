@@ -207,12 +207,13 @@ describe('threadsIn', () => {
   const views: Record<ViewId, (t: Thread) => boolean> = {
     inbox: t => t.mailbox === 'inbox' && !t.quiet,
     quiet: t => t.mailbox === 'inbox' && Boolean(t.quiet),
-    flagged: t => t.flagged && t.mailbox !== 'trash',
-    media: t => t.mailbox !== 'trash' && t.messages.some(m => m.attachments?.length),
+    flagged: t => t.flagged && t.mailbox !== 'trash' && t.mailbox !== 'spam',
+    media: t => t.mailbox !== 'trash' && t.mailbox !== 'spam' && t.messages.some(m => m.attachments?.length),
     drafts: t => t.mailbox === 'drafts',
     sent: t => t.mailbox === 'sent',
     archive: t => t.mailbox === 'archive',
     trash: t => t.mailbox === 'trash',
+    spam: t => t.mailbox === 'spam',
   }
   for (const [view, holds] of Object.entries(views) as [ViewId, (t: Thread) => boolean][]) {
     it(`shows ${view}, newest first`, () => {
@@ -935,6 +936,56 @@ describe('conversations', () => {
     // It reads as the whole conversation, the reply in the Trash too, but acts on the Inbox's threads only.
     expect(read.messages.map(m => m.messageId)).toEqual(['a@x', 'b@x'])
     expect(read.members).toEqual(['w', 'h'])
+  })
+
+  it('keeps a conversation’s junk apart: never shown in it, answered from it or read with it, and a row of its own in Junk (#850)', () => {
+    // It says it answers the newest of the conversation, and is newer than all of it.
+    const junk = { ...reply, id: 'j', mailbox: 'spam' as const, unread: true, messages: [{ ...reply.messages[0]!, id: 'j1', messageId: 'j@x', from: 'lookalike', at: '2030-01-01T00:00:00Z' }] }
+    const more = { ...junk, id: 'k', messages: [{ ...junk.messages[0]!, id: 'k1', messageId: 'k@x', at: '2029-01-01T00:00:00Z' }] }
+    const threads = [home, work, reply, other, junk, more]
+    store.replaceThreads(threads)
+    const shown = (t: Thread | undefined) => t!.messages.map(m => m.id)
+    for (const row of store.asConversations([home, work, reply])) expect(shown(store.readerThread(row, null))).not.toContain('j1')
+    for (const id of ['h', 'w', 'r']) expect(shown(store.conversationById(id))).not.toContain('j1')
+    expect(shown(store.conversationById('h')).length).toBeGreaterThan(1)
+    // A list of both (a search's) has a row for each.
+    const rows = store.asConversations(threads)
+    expect(rows.map(r => r.id).sort()).toEqual(['h', 'k', 'o'])
+    const inJunk = rows.find(r => r.id === 'k')!
+    expect(inJunk).toMatchObject({ mailbox: 'spam', members: ['j', 'k'] })
+    expect(shown(store.readerThread(inJunk, null))).toEqual(['k1', 'j1'])
+    expect(store.rowHolding(rows, 'j')).toBe('k')
+    // Named by its first thread, not its newest: one arriving there leaves the row being read as it was.
+    expect(store.asConversations([more])[0]!.id).toBe('k')
+    store.markRead('h')
+    expect([get('w').unread, get('j').unread, get('k').unread]).toEqual([false, true, true])
+    store.markRead('j')
+    expect([get('j').unread, get('k').unread]).toEqual([false, false])
+    // All there is left of it in Junk: its id names that.
+    store.replaceThreads([junk, more])
+    expect(shown(store.conversationById('h'))).toEqual(['k1', 'j1'])
+  })
+
+  it('tells a thread in Junk from the conversation it began, which has its id (#850)', () => {
+    const began = { ...home, mailbox: 'spam' as const }
+    store.replaceThreads([began, work, reply])
+    const [inJunk] = store.asConversations([began])
+    const [elsewhere] = store.asConversations([work, reply])
+    expect([inJunk!.id, elsewhere!.id]).toEqual(['h', 'h'])
+    const from = (t: Thread | undefined) => [...store.threadsShowing(t!)].sort()
+    expect(from(store.readerThread(inJunk, null))).toEqual(['h'])
+    expect(from(store.readerThread(elsewhere, null))).not.toContain('h')
+    // Named by the id alone, what isn't junk, unless it is said to be.
+    expect(from(store.conversationById('h'))).not.toContain('h')
+    expect(from(store.conversationById('h', null, undefined, true))).toEqual(['h'])
+    // Read in one place, it isn't in the other.
+    const both = [{ ...began, unread: true }, work, reply]
+    store.replaceThreads(both)
+    store.markRead('h', true)
+    expect([get('h').unread, get('w').unread]).toEqual([false, true])
+    store.replaceThreads(both)
+    store.markRead('h')
+    expect([get('h').unread, get('w').unread]).toEqual([true, false])
   })
 
   it('finds the row holding a thread, or a conversation a row stood for before more threads joined it', () => {

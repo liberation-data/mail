@@ -90,6 +90,7 @@ class GraphSyncTest {
         assertEquals(setOf(Gmail.TRASH, Gmail.UNREAD), labels("t1"))
         assertEquals(setOf(Gmail.SPAM, Gmail.UNREAD), labels("j1"))
         assertEquals(setOf(Gmail.UNREAD), labels("a1"))
+        assertEquals(listOf("j1"), store.threads(acct, Place.JUNK, 10, null).flatMap { t -> store.messagesOf(listOf(t.id)).map { it.providerId } })
         val account = store.account(acct)!!
         assertEquals("microsoft", account.provider)
         assertEquals("ready", account.phase)

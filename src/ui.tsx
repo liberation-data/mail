@@ -16,8 +16,8 @@ import { plainPreview } from './plainPreview'
 export const archiveKey = (): string => (isApplePlatform() ? 'mod+ctrl+a' : 'mod+shift+a')
 
 /**
- * Move to Inbox's key, out of Quiet, the Archive or the Trash (#427, #803): ⇧⌘J, as Apple Mail's Not Junk sends a message back to the
- * Inbox; Ctrl+Shift+J elsewhere, which neither Mail nor Desk takes.
+ * Move to Inbox's key, out of Quiet, the Archive, the Trash or Junk (#427, #803, #850): ⇧⌘J, as Apple Mail's Not Junk sends a message
+ * back to the Inbox; Ctrl+Shift+J elsewhere, which neither Mail nor Desk takes.
  */
 export const TO_INBOX_KEY = 'mod+shift+j'
 
@@ -57,6 +57,7 @@ export const Commands = {
   forward: 'mail.forward',
   trash: 'mail.trash',
   archive: 'mail.archive',
+  junk: 'mail.junk',
   toInbox: 'mail.toInbox',
   flag: 'mail.flag',
   toggleRead: 'mail.toggleRead',
@@ -89,6 +90,7 @@ export const CONVERSATION_COMMANDS = [
   Commands.forward,
   Commands.next,
   Commands.previous,
+  Commands.junk,
   Commands.flag,
   Commands.toggleRead,
   Commands.archive,
