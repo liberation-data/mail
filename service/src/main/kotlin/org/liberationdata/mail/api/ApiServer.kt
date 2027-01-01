@@ -180,6 +180,8 @@ import java.util.concurrent.TimeUnit
  *   POST /api/sync                      Get new mail: every signed-in account's sync at once; answers once they are done,
  *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
  *                                       being unreachable, sign-in, locked (the keyring: asked for first, once), limited or failed
+ *   POST /api/keyring/remove            tries again to remove what signing out left in the keyring, which may ask the
+ *                                       person, and gives what is `left`, as GET /api/accounts does (#843)
  *   POST /api/keyring/unlock            asks the person to unlock the keyring, answering at once: an `accounts` event says
  *                                       when GET /api/accounts has another `keyring` (open, locked, missing: it doesn't answer, or
  *                                       opening, as the service starts)
@@ -580,6 +582,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/models/check") return checkModels(ex)
         if (ex.requestURI.rawPath.startsWith("/api/models/download/") && ex.requestMethod in setOf("POST", "DELETE")) return downloadModel(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/keyring/unlock") return unlock(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/keyring/remove") return removeLeft(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/stop") return stopAsked(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
@@ -787,7 +790,7 @@ class ApiServer(
      */
     private fun accountsJson(): Map<String, Any?> {
         val list = accounts?.all() ?: shown().map { AccountView(it, Ids.emailOf(it), null, "signed-in") }
-        return mapOf("accounts" to list, "keyring" to (accounts?.keyringState ?: KeyringState.OPEN).json, "canSignIn" to (accounts?.canSignIn == true), "canSignInMicrosoft" to (accounts?.canSignInMicrosoft == true), "signIn" to accounts?.signInState)
+        return mapOf("accounts" to list, "keyring" to (accounts?.keyringState ?: KeyringState.OPEN).json, "left" to accounts?.leftSignIns().orEmpty(), "canSignIn" to (accounts?.canSignIn == true), "canSignInMicrosoft" to (accounts?.canSignInMicrosoft == true), "signIn" to accounts?.signInState)
     }
 
     /**
@@ -1112,6 +1115,15 @@ class ApiServer(
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for the keyring."))
         accounts?.unlock()
         send(ex, 200, emptyMap<String, Any?>())
+    }
+
+    /**
+     * POST /api/keyring/remove: what signing out left in the keyring is tried again, which may ask the person: answers once
+     * that is over, with what is `left` ([Accounts.removeLeftNow]). Needs the secret; no body.
+     */
+    private fun removeLeft(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for the keyring."))
+        send(ex, 200, mapOf("left" to accounts?.removeLeftNow().orEmpty()))
     }
 
     /**

@@ -225,7 +225,7 @@ What holds an account's data (A) while another (B) stays, and what signing out o
 | `bodies/`, `files/`, `pictures/` | A's bodies' HTML, fetched files, senders' logos (each account's logos are files of its own: one copied from another's lookup is copied, never shared) | Erased; any left over by `FileSweep` |
 | `search.db` | A's messages' and files' words | Erased (merged, then rewritten whole) |
 | `passages.db` | The AI's passages of A's conversations | Erased (rewritten whole) |
-| `accounts.json`, `sign-ins.json` or the keyring | A's entry and sign-in | Erased (`left-in-keyring` names one the keyring didn't let go yet, till it does) |
+| `accounts.json`, `sign-ins.json` or the keyring | A's entry and sign-in | Erased (`left-in-keyring` names one the keyring didn't let go yet, till it does: tried again as the keyring opens or Mail starts where that asks nobody (the Secret Service, Credential Manager); where it may ask, on a Mac or with KWallet by its own name, only as *Remove old sign-in* in Settings › Accounts is pressed, #843) |
 | `preferences.json` | A's id in the contacts' and aliases' settings | Erased |
 | `contacts/` | A's address books and their photos | Erased |
 | `quiet-moved.jsonl` | What rules over Quiet moved in A's Gmail | Erased |

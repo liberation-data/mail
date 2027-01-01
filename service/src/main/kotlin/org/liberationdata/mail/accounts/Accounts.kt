@@ -789,7 +789,7 @@ class Accounts(
     @Synchronized
     private fun opened() {
         step("Moving the sign-in from before into the keyring") { moving?.invoke() }
-        step("Removing what signing out left in the keyring", ::removeLeft)
+        step("Removing what signing out left in the keyring") { removeLeft() }
         step("Listing the accounts that were only in the store", ::listAgain)
         step("Starting the accounts") { startAll(idle = true) }
     }
@@ -912,12 +912,15 @@ class Accounts(
      *
      * With the sign-ins in a file, a keyring that isn't here now may have it: one is listed only if the file had its sign-in,
      * and has another account's. With none in it, the next start would take them to be in a keyring ([elsewhere]), and refuse every sign-in.
+     *
+     * Where removing may ask the person, one that failed is noted as signing out does, and waits for [removeLeftNow]: not asked at every start (#843).
      */
     private fun listAgain() {
         if (!unlisted) return
         val listed = list.all()
         fun kept(e: AccountEntry) = signIns.peek(e.secretName) != null
-        val again = unlistedOf(listed).filter { !keyring.isFile || (kept(it) && listed.any(::kept)) }
+        val (waiting, others) = (if (keyring.asksToRemove) leftInKeyring() else emptySet()).let { noted -> unlistedOf(listed).partition { it.secretName in noted } }
+        val again = others.filter { !keyring.isFile || (kept(it) && listed.any(::kept)) }
         // Looked for after, as a Keychain or KWallet that refuses says the same as one without it ([Entries.delete]).
         val (gone, kept) = again.partition { e -> runCatching { signIns.delete(e.secretName, ask = false); !kept(e) }.getOrDefault(false) }
         if (gone.isNotEmpty()) {
@@ -925,7 +928,8 @@ class Accounts(
             log("Listed ${gone.size} account(s) again, signed out: their mail is here")
             store.changes.publish(Changes.Kind.ACCOUNTS, gone.mapTo(HashSet()) { it.id })
         }
-        unlisted = kept.isNotEmpty()
+        if (keyring.asksToRemove && kept.isNotEmpty()) saveLeft(leftInKeyring() + kept.map { it.secretName })
+        unlisted = (kept + waiting).isNotEmpty()
         if (unlisted && keyring.state == KeyringState.OPEN) keyring.later(::startUnstarted)
     }
 
@@ -942,7 +946,10 @@ class Accounts(
         // Watched for while an account is listed or to be ([listAgain]), or a sign-in signed out of is still to be removed from it ([removeLeft]).
         if (keyring.state == KeyringState.OPENING) return keyring.openSoon(watched = { list.all().isNotEmpty() || unlisted || leftInKeyring().isNotEmpty() }) { list.all().isNotEmpty() }
         // Open since before this, as off Linux, nothing tells of its opening ([opened]).
-        if (!idle) step("Listing the accounts that were only in the store", ::listAgain)
+        if (!idle) {
+            step("Removing what signing out left in the keyring") { removeLeft() }
+            step("Listing the accounts that were only in the store", ::listAgain)
+        }
         val before = unstarted.toSet()
         unstarted.clear()
         for (e in list.all()) if (!idle || !runs.containsKey(e.id) || e.id in outdated) try {
@@ -1924,14 +1931,31 @@ class Accounts(
         return "${KeyringSecrets.SERVICE}|${entry.secretName}"
     }
 
-    /** The sign-ins that signing out couldn't remove from the keyring, removed now it is open, asking nobody. Not those of an account signed in to again since. */
-    private fun removeLeft() {
+    /**
+     * The sign-ins that signing out couldn't remove from the keyring, removed now it is open. Without [ask], asking nobody:
+     * not tried where that may ask all the same ([Secrets.asksToRemove]), but left to [removeLeftNow].
+     */
+    private fun removeLeft(ask: Boolean = false) {
         val left = leftInKeyring()
         // Kept in a file now, the keyring with the others isn't here.
-        if (left.isEmpty() || keyring.isFile) return
-        // One added from GNOME since has none of its own there: what is left is from before.
-        val listed = list.all().filter { it.gnome == null }.mapTo(HashSet()) { it.secretName }
-        saveLeft((left - listed).filterTo(LinkedHashSet()) { runCatching { signIns.delete(it, ask = false) }.isFailure })
+        if (left.isEmpty() || keyring.isFile || (!ask && keyring.asksToRemove)) return
+        saveLeft(signedOutOf(left).filterTo(LinkedHashSet()) { runCatching { signIns.delete(it, ask) }.isFailure })
+    }
+
+    /** Those of [left] not of an account signed in to again since. One added from GNOME since has none of its own there: what is left is from before. */
+    private fun signedOutOf(left: Set<String>): Set<String> = left - list.all().filter { it.gnome == null }.mapTo(HashSet()) { it.secretName }
+
+    /** The entries of accounts signed out of that the keyring, open, still has, for Settings to offer to remove ([removeLeftNow]); none while it isn't open, as it is tried again then. */
+    fun leftSignIns(): List<String> =
+        if (keyring.state != KeyringState.OPEN || keyring.isFile) emptyList() else leftInKeyring().let { if (it.isEmpty()) it else signedOutOf(it) }.map { "${KeyringSecrets.SERVICE}|$it" }
+
+    /** Tries them again, as the person asked: the keyring may ask them. Gives those still there. An account waiting for it is listed then ([listAgain]). */
+    @Synchronized
+    fun removeLeftNow(): List<String> {
+        step("Removing what signing out left in the keyring") { removeLeft(ask = true) }
+        step("Listing the accounts that were only in the store", ::listAgain)
+        store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
+        return leftSignIns()
     }
 
     private fun leftInKeyring(): Set<String> = files.root.resolve(LEFT_IN_KEYRING).let { if (Files.exists(it)) Files.readAllLines(it).filterTo(LinkedHashSet()) { n -> n.isNotBlank() } else emptySet() }
