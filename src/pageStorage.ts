@@ -37,7 +37,11 @@ function copyOf(key: string, kinds: readonly CopyKind[]): { kind: CopyKind; id: 
   return null
 }
 
-/** The account a copy is of, lowercased, from its value as read; null: none, or none can be told. */
+/**
+ * The account a copy is of, from its value as read: its id where the copy names that (`imap:ada@…`), else its address;
+ * null: none, or none can be told. The app keeps each in a folder of its own, and a sign-out deletes the account's id's,
+ * and its address's only when no other account has that (accounts.ts, SignedOut).
+ */
 export type AccountOf = (kind: CopyKind, value: unknown) => string | null
 
 const accountIn = (accountOf: AccountOf, kind: CopyKind, value: string): string | null => {

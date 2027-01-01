@@ -193,8 +193,9 @@ describe('preload: after a page that died', () => {
 
 it('the preload says which account was signed out of, so the app deletes its copies and drops its cache', () => {
   const { native, sent } = load()
-  native.signedOut('Ada@Example.org')
-  expect(sent).toEqual([['mail:signed-out', 'ada@example.org']])
+  native.signedOut(['imap:Ada@Example.org', 'Ada@Example.org', 7])
+  native.signedOut('nothing')
+  expect(sent).toEqual([['mail:signed-out', ['imap:ada@example.org', 'ada@example.org']], ['mail:signed-out', []]])
 })
 
 describe('preload, the page’s copies in the app’s files (#814)', () => {
@@ -246,7 +247,8 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
   })
 
   it('takes those of localStorage only once the app has kept them, the ones it had already staying', () => {
-    const answers = { 'mail:page-copies': () => kept, 'mail:page-copies-adopt': () => true }
+    let listed = kept
+    const answers = { 'mail:page-copies': () => listed, 'mail:page-copies-adopt': list => ((listed = [...listed, ...list.filter(c => !listed.some(k => k.kind === c.kind && k.id === c.id))]), true) }
     const { native } = load({ answers })
     expect(native.pageCopies.adopt([{ kind: 'draft', id: 'd-1', account: null, value: 'older' }, { kind: 'removal', id: 'd-3', account: null, value: '{"rev":1}' }])).toBe(true)
     expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-1', value: '{"subject":"Plans"}' }])
@@ -256,12 +258,48 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     expect(native.pageCopies.list('removal')).toHaveLength(1)
   })
 
-  it('forgets those of an account signed out of', () => {
-    const { native } = load({ answers: { 'mail:page-copies': () => [] } })
+  it('forgets those of an account signed out of, as the app lists them after it deleted its files', () => {
+    // A made-up app: what it has, and what a sign-out deletes of it.
+    const held = new Map()
+    const answers = { 'mail:page-copies': () => [...held.values()] }
+    const { native, sent } = load({ answers, invokes: { 'mail:page-copy-put': (kind, id, account, value) => (held.set(id, { kind, id, account, value }), true) } })
     native.pageCopies.put('draft', 'd-1', 'ada@example.org', '{}')
     native.pageCopies.put('draft', 'd-2', 'bob@example.org', '{}')
-    native.signedOut('ada@example.org')
+    // Listed from the files at a reload: the preload doesn't know their accounts.
+    const again = load({ answers }).native
+    expect(again.pageCopies.list('draft')).toHaveLength(2)
+    again.signedOut(['ada@example.org'])
+    for (const c of held.values()) if (c.account === 'ada@example.org') held.delete(c.id)
+    expect(again.pageCopies.list('draft')).toEqual([{ id: 'd-2', value: '{}' }])
+    native.signedOut(['ada@example.org'])
     expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-2', value: '{}' }])
+    expect(sent.at(-1)).toEqual(['mail:signed-out', ['ada@example.org']])
+  })
+
+  it('a draft the app refused is held as the app has it: its copy before, or none', async () => {
+    const answers = []
+    const { native } = load({ answers: { 'mail:page-copies': () => [] }, invokes: { 'mail:page-copy-put': () => new Promise(done => answers.push(done)) } })
+    native.pageCopies.put('draft', 'd-1', null, '{"rev":1}')
+    native.pageCopies.put('draft', 'd-1', null, '{"rev":2}')
+    native.pageCopies.put('draft', 'd-2', 'ada@example.org', '{"rev":1}')
+    answers[0](true)
+    answers[1]({ value: '{"rev":1}' }) // the disk refused it: the one before stays
+    answers[2]({ value: null }) // of an account signed out of: none
+    await new Promise(done => setImmediate(done))
+    expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-1', value: '{"rev":1}' }])
+  })
+
+  it('an adopt after a reload holds only what the app kept, not one it dropped as of an account signed out of', () => {
+    let kept = [{ kind: 'draft', id: 'd-1', value: '{"rev":1}' }]
+    const answers = {
+      'mail:page-copies': () => kept,
+      // The app keeps d-2, and drops d-3: its account was signed out of.
+      'mail:page-copies-adopt': () => ((kept = [...kept, { kind: 'draft', id: 'd-2', value: '{"rev":2}' }]), true),
+    }
+    const { native } = load({ answers })
+    expect(native.pageCopies.list('draft')).toHaveLength(1)
+    expect(native.pageCopies.adopt([{ kind: 'draft', id: 'd-2', account: 'bob@example.org', value: '{"rev":2}' }, { kind: 'draft', id: 'd-3', account: 'ada@example.org', value: '{"rev":3}' }])).toBe(true)
+    expect(native.pageCopies.list('draft').map(c => c.id)).toEqual(['d-1', 'd-2'])
   })
 
   it('asks the app to clear the page’s storage, the page waiting for its answer', () => {

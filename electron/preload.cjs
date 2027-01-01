@@ -38,14 +38,20 @@
 //   pageCopies      the page's copies of drafts the service hasn't taken, of Discards it hasn't answered and of the
 //                   Outbox's messages that are no draft, kept by the app in files (page-copies.cjs, #814): { list(kind),
 //                   put(kind, id, account, value), remove(kind, id), adopt(copies) }. Read once, then kept here, so each
-//                   call is at once, as localStorage's are; each change goes to the app in order. adopt: copies from
-//                   localStorage, true once the app has each in a file; onUnkept(fn): fn(kind, id) for a put the
-//                   app couldn't keep (the disk refused it, or it was too large), unless one put or removed since
-//                   followed it. Returns an unsubscribe
+//                   call is at once, as localStorage's are; each change goes to the app in order. account: the account's
+//                   id where the copy names it, else its address. What the app answers is what is held here: a put it
+//                   doesn't keep is held as the app has that copy then (the one before, or none), and after an adopt or
+//                   a sign-out they are read from the app again. adopt: copies from localStorage, true once the app has
+//                   each in a file; onUnkept(fn): fn(kind, id) for a put the app didn't keep (the disk refused it, it
+//                   was too large, or its account was signed out of), unless one put or removed since followed it.
+//                   Returns an unsubscribe
 //   clearPageStorage()  clears the page's whole localStorage, for the page to write again what it keeps: Chromium then
 //                   writes its files anew, without the values removed (src/pageStorage.ts). The page waits (sendSync),
 //                   so nothing of it reads or writes the storage in between: true once cleared
-//   signedIn(addresses)  the accounts signed in to, as that changes: the app keeps copies of one signed out of again
+//   signedOut(accounts)  an account was signed out of: the app deletes the copies kept under each of [accounts] (its id,
+//                   and its address when no other account has that) and its cache
+//   signedIn(accounts)  the ids and addresses of the accounts signed in to, as that changes: the app keeps copies of one
+//                   signed out of again
 //   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
 //                   app's log (src/swipe.tsx), as console lines the app picks out
 const { contextBridge, ipcRenderer } = require('electron');
@@ -98,8 +104,11 @@ function heldCopies() {
   return copies;
 }
 const accountOf = account => (typeof account === 'string' && account ? account.toLowerCase() : null);
-// A put the app answers false for (the disk refused it, or it was too large) is told to the page, unless a newer one of
-// that copy was put, or it was removed, since: then that one's answer counts. The app answers in the order it is told.
+const accountsOf = accounts => (Array.isArray(accounts) ? accounts : []).map(accountOf).filter(a => a !== null);
+// A put the app doesn't keep (the disk refused it, it was too large, or its account was signed out of) is answered with
+// what the app holds of that copy instead, the one before or none, which is held here then, and the page is told, unless
+// a newer one of that copy was put, or it was removed, since: then that one's answer counts. The app answers in the
+// order it is told.
 let puts = 0;
 const latestPut = new Map();
 const unkeptListeners = new Set();
@@ -113,6 +122,10 @@ function putCopy(c) {
       if (latestPut.get(key) !== n) return;
       latestPut.delete(key);
       if (kept === true) return;
+      // The app's answer is the truth: not this one, but what it has of it.
+      const held = typeof kept?.value === 'string' ? kept.value : null;
+      if (copies && held === null) copies.delete(key);
+      else if (copies) copies.set(key, { ...c, value: held });
       for (const listener of unkeptListeners) {
         try {
           listener(c.kind, c.id);
@@ -132,11 +145,12 @@ contextBridge.exposeInMainWorld('mailNative', {
   // Opens Microsoft's sign-in page in the browser; gives {ok} or {error}. With an account's address: to sign in to it again.
   startMicrosoftSignIn: again => ipcRenderer.invoke('mail:start-microsoft-sign-in', again == null ? null : String(again)),
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
-  // An account was signed out of, and the page has dropped what it kept of it: the app deletes its copies' files and its cache.
-  signedOut: address => {
-    const account = accountOf(address);
-    if (copies) for (const [key, c] of copies) if (account && c.account === account) copies.delete(key);
-    ipcRenderer.send('mail:signed-out', account);
+  // An account was signed out of, and the page has dropped what it kept of it: the app deletes the copies' files of
+  // each of [accounts] (its id, and its address when no other account has that) and its cache. The copies are read
+  // from the app again at the next use, as it has them after (those read from its files name no account here).
+  signedOut: accounts => {
+    ipcRenderer.send('mail:signed-out', accountsOf(accounts));
+    copies = null;
   },
   pageCopies: {
     list: kind => [...heldCopies().values()].filter(c => c.kind === kind).map(c => ({ id: c.id, value: c.value })),
@@ -152,10 +166,10 @@ contextBridge.exposeInMainWorld('mailNative', {
     },
     adopt: list => {
       const given = (Array.isArray(list) ? list : []).map(c => ({ kind: String(c?.kind), id: String(c?.id), account: accountOf(c?.account), value: String(c?.value) }));
-      const held = heldCopies();
       if (ipcRenderer.sendSync('mail:page-copies-adopt', given) !== true) return false;
-      // Those kept already stay as they are, as the app keeps them.
-      for (const c of given) if (!held.has(copyKey(c.kind, c.id))) held.set(copyKey(c.kind, c.id), c);
+      // Read from the app again at the next use, as it keeps them: those it had already stay as they were, and one of an
+      // account signed out of is dropped.
+      copies = null;
       return true;
     },
     onUnkept: listener => {
@@ -164,7 +178,7 @@ contextBridge.exposeInMainWorld('mailNative', {
     },
   },
   clearPageStorage: () => ipcRenderer.sendSync('mail:clear-page-storage') === true,
-  signedIn: addresses => ipcRenderer.send('mail:signed-in', (Array.isArray(addresses) ? addresses : []).map(accountOf).filter(a => a !== null)),
+  signedIn: accounts => ipcRenderer.send('mail:signed-in', accountsOf(accounts)),
   onSignIn: listener => hear('mail:sign-in', listener),
   onOpenAccounts: listener => hear('mail:open-accounts', listener),
   menus: {

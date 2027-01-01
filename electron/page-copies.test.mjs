@@ -51,7 +51,8 @@ describe('the page’s copies in the app’s files', () => {
     expect(folderOf('Ada@Example.org')).toBe(folderOf(ADA))
     expect(folderOf(ADA)).toMatch(/^[0-9a-f]{32}$/)
     expect(folderOf(null)).toBe('none')
-    expect(folderOf('x'.repeat(321))).toBe(null)
+    expect(folderOf(`microsoft:${'x'.repeat(320)}`)).toMatch(/^[0-9a-f]{32}$/)
+    expect(folderOf('x'.repeat(341))).toBe(null)
   })
 
   it('refuses a kind, an id or a value it doesn’t know, so no path is made of what the page says', () => {
@@ -119,6 +120,28 @@ describe('the page’s copies in the app’s files', () => {
     c.eraseAccount(ADA)
     expect(c.put('draft', 'd-5', ADA, draft('d-5', ADA))).toBe(false)
     expect(createPageCopies(dir).put('draft', 'd-5', ADA, draft('d-5', ADA))).toBe(true)
+  })
+
+  it('keeps two accounts of one address apart by their ids, signing out of one keeping the other’s', () => {
+    const c = createPageCopies(dir)
+    c.put('outbox', 'send-1', `imap:${ADA}`, '{"imap":1}')
+    c.put('outbox', 'send-2', `microsoft:${ADA}`, '{"microsoft":1}')
+    c.put('draft', 'd-1', ADA, draft('d-1', ADA))
+    c.eraseAccount(`imap:${ADA}`)
+    expect(c.list().map(x => x.id).sort()).toEqual(['d-1', 'send-2'])
+    expect(c.put('outbox', 'send-3', `microsoft:${ADA}`, '{}')).toBe(true)
+    expect(c.put('outbox', 'send-4', `imap:${ADA}`, '{}')).toBe(false)
+    // Signed in to: the Microsoft account and the address; the IMAP one stays refused.
+    c.signedIn([`microsoft:${ADA}`, ADA])
+    expect(c.put('outbox', 'send-4', `imap:${ADA}`, '{}')).toBe(false)
+  })
+
+  it('gives the value kept of a copy, or null', () => {
+    const c = createPageCopies(dir)
+    c.put('draft', 'd-1', ADA, draft('d-1', ADA))
+    expect(c.get('draft', 'd-1')).toBe(draft('d-1', ADA))
+    expect(c.get('draft', 'd-2')).toBe(null)
+    expect(c.get('draft', '../d-1')).toBe(null)
   })
 
   it('erases an account whose folder being erased was left by an erase that failed, none of its copies staying', () => {

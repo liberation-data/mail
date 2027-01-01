@@ -6,11 +6,14 @@
  *
  *   <dir>/<account>/<kind>-<id>.json   one copy, as the page wrote it (text: the page reads it)
  *
- * <account> is the first 32 hex digits of the SHA-256 of the account's lowercased address (a folder name of fixed length
- * that no address can make a path of), or `none` for one that names no account. <kind>: draft, removal or outbox.
+ * <account> is the first 32 hex digits of the SHA-256 of the account the page names, lowercased (a folder name of fixed
+ * length that nothing the page says can make a path of), or `none` for one that names no account. The page names the
+ * account's id where the copy says it (`imap:ada@…`, an Outbox message's event), else its address (a draft): an IMAP and
+ * a Microsoft account may share an address, so signing out of one deletes its id's folder, and its address's only when
+ * no other account has that (src/accounts.ts). <kind>: draft, removal or outbox.
  * Written whole or not at all: to a temp file, synced, renamed over the copy, and the folder synced; a crash at any step
  * leaves the old copy or the new one. A temp file left by a crash, and a folder left being erased, go at the next start.
- * An account erased is refused any copy from then on, until the page says it is signed in to again, or Mail starts again:
+ * An account erased (an id or an address) is refused any copy from then on, until the page says it is signed in to again, or Mail starts again:
  * a put the page makes late, after the sign-out, can't make its folder again.
  */
 const crypto = require('crypto');
@@ -25,13 +28,13 @@ const FILE = /^(draft|removal|outbox)-([A-Za-z0-9_-]{1,128})\.json$/;
 const FOLDER = /^(?:[0-9a-f]{32}|none)$/;
 /** The most one copy may be: a draft is at most 10 MB (drafts.ts MOST_DRAFT_BYTES) as sent, its escapes with it. */
 const MOST_BYTES = 32 * 1024 * 1024;
-/** The most an address may be (RFC 5321). */
-const MOST_ADDRESS = 320;
+/** The most an account may be: an address (RFC 5321, 320), after its provider (`microsoft:`). */
+const MOST_ACCOUNT = 340;
 
-/** The folder of an account's copies: of its address, any case; `none` for none. Null for anything else. */
+/** The folder of an account's copies: of its id or address, any case; `none` for none. Null for anything else. */
 function folderOf(account) {
   if (account === null || account === undefined || account === '') return 'none';
-  if (typeof account !== 'string' || account.length > MOST_ADDRESS) return null;
+  if (typeof account !== 'string' || account.length > MOST_ACCOUNT) return null;
   return crypto.createHash('sha256').update(account.toLowerCase()).digest('hex').slice(0, 32);
 }
 
@@ -42,8 +45,8 @@ const valid = (kind, id) => KINDS.has(kind) && typeof id === 'string' && ID.test
  * true, or false when it couldn't be (logged); `adopt(copies)`: copies the page kept in localStorage before (#814),
  * each written unless one of its kind and id is kept already, true once all are (one of an account erased is dropped;
  * when one can't be, none written by it stays);
- * `remove(kind, id)`; `eraseAccount(address)`: every copy of that account, and none kept of it again until
- * `signedIn(addresses)` names it.
+ * `get(kind, id)`: the value kept, or null; `remove(kind, id)`; `eraseAccount(account)`: every copy kept under that
+ * account (an id or an address), and none kept under it again until `signedIn(accounts)` names it.
  */
 function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {}) {
   /** Where each copy is, by `<kind>-<id>`: its account's folder. Read from the disk at the first use. */
@@ -191,6 +194,17 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
       return copies;
     },
     put: (kind, id, account, value) => put(kind, id, account, value),
+    get(kind, id) {
+      if (!valid(kind, id)) return null;
+      const key = `${kind}-${id}`;
+      const folder = index().get(key);
+      if (folder === undefined) return null;
+      try {
+        return fs.readFileSync(path.join(dir, folder, `${key}.json`), 'utf8');
+      } catch {
+        return null;
+      }
+    },
     adopt(copies) {
       if (!Array.isArray(copies)) return false;
       let all = true;
@@ -214,8 +228,8 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
       if (folder === undefined) return;
       if (remove(path.join(dir, folder, `${key}.json`))) index().delete(key);
     },
-    eraseAccount(address) {
-      const folder = folderOf(address);
+    eraseAccount(account) {
+      const folder = folderOf(account);
       if (folder === null || folder === 'none') return;
       erased.add(folder);
       for (const [key, f] of index()) if (f === folder) index().delete(key);
@@ -243,9 +257,9 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
         logError('An account’s copies could not be deleted:', error);
       }
     },
-    signedIn(addresses) {
-      if (!Array.isArray(addresses)) return;
-      for (const a of addresses) if (typeof a === 'string' && a) erased.delete(folderOf(a));
+    signedIn(accounts) {
+      if (!Array.isArray(accounts)) return;
+      for (const a of accounts) if (typeof a === 'string' && a) erased.delete(folderOf(a));
     },
   };
 }

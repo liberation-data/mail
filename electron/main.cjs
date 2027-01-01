@@ -862,8 +862,12 @@ const pageCopies = createPageCopies(path.join(app.getPath('userData'), 'page-cop
 ipcMain.on('mail:page-copies', event => {
   event.returnValue = fromPage(event) ? pageCopies.list() : [];
 });
-// Answered, kept or not, so the page can say of a message that isn't (preload.cjs onUnkept).
-ipcMain.handle('mail:page-copy-put', (event, kind, id, account, value) => fromPage(event) && pageCopies.put(kind, id, account, value));
+// Answered: true once kept, else what is kept of that copy instead (the one before, or none), which the preload then
+// holds, and the page can say of a message that isn't (preload.cjs onUnkept).
+ipcMain.handle('mail:page-copy-put', (event, kind, id, account, value) => {
+  if (!fromPage(event)) return false;
+  return pageCopies.put(kind, id, account, value) || { value: pageCopies.get(kind, id) };
+});
 ipcMain.on('mail:page-copy-remove', (event, kind, id) => fromPage(event) && pageCopies.remove(kind, id));
 // Copies the page kept in its localStorage before: answered once each is in a file, so the page removes them only then.
 ipcMain.on('mail:page-copies-adopt', (event, copies) => {
@@ -897,15 +901,17 @@ ipcMain.on('mail:clear-page-storage', event => {
     },
   ).finally(() => clearTimeout(late));
 });
-// The accounts signed in to, as the page knows them: one signed out of and signed in to again has its copies kept again.
+// The accounts signed in to, as the page knows them (ids and addresses): one signed out of and signed in to again has its
+// copies kept again.
 ipcMain.on('mail:signed-in', (event, addresses) => fromPage(event) && pageCopies.signedIn(addresses));
 // An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. Its copies'
 // files go, and Chromium's cache, which keeps the pictures of mail shown with its pictures loaded, with the cookies those
 // set (Mail's own page keeps none). The page then has its localStorage cleared and written again ('mail:clear-page-storage').
-ipcMain.on('mail:signed-out', (event, address) => {
+ipcMain.on('mail:signed-out', (event, accounts) => {
   if (!fromPage(event)) return;
-  // None of its copies kept again until it is signed in to again ('mail:signed-in'), or Mail starts again.
-  if (typeof address === 'string') pageCopies.eraseAccount(address);
+  // The copies kept under its id, and under its address when no other account has that (the page tells): none kept
+  // under them again until it is signed in to again ('mail:signed-in'), or Mail starts again.
+  for (const account of Array.isArray(accounts) ? accounts : []) if (typeof account === 'string') pageCopies.eraseAccount(account);
   const ses = session.defaultSession;
   void ses.clearCache().catch(() => {});
   void ses.clearStorageData({ storages: ['cookies'] }).catch(() => {});

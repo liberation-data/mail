@@ -102,7 +102,8 @@ describe('signing out drops what the page keeps of the account', () => {
     let files: Map<string, { account: string | null; value: string }>
     /** What localStorage held each time the app cleared it. */
     let cleared: string[][]
-    let told: string[]
+    /** The accounts (ids, and addresses) whose copies the app was told to delete, each time. */
+    let told: string[][]
     /** The accounts signed in to, each time the app was told. */
     let signedIn: string[][]
     let adopts: boolean
@@ -141,7 +142,7 @@ describe('signing out drops what the page keeps of the account', () => {
           localStorage.clear()
           return true
         },
-        signedOut: (address: string) => told.push(address),
+        signedOut: (accounts: string[]) => told.push(accounts),
         signedIn: (addresses: string[]) => signedIn.push(addresses),
       }
     })
@@ -178,7 +179,8 @@ describe('signing out drops what the page keeps of the account', () => {
 
     it('signing out deletes the account’s files, then has the storage written anew without what named it', async () => {
       await signOutOfAda()
-      await waitFor(() => expect(told).toEqual([ADA]))
+      // Its id, and its address, as no other account has it: drafts' copies name only that.
+      await waitFor(() => expect(told).toEqual([[`gmail:${ADA}`, ADA]]))
       expect(fileKeys()).toEqual(['draft:d-00000000000000b1', 'outbox:send-0000000000b1'])
       await waitFor(() => expect(cleared).toHaveLength(2))
       // What it held as it was cleared: the account's fold and where Mail was left removed already, so not written back.
@@ -189,15 +191,15 @@ describe('signing out drops what the page keeps of the account', () => {
 
     it('the app is told which accounts are signed in to as that changes, so it keeps copies of one signed in to again', async () => {
       await signOutOfAda()
-      await waitFor(() => expect(signedIn.at(-1)).toEqual([BOB]))
-      expect(signedIn[0]).toEqual([ADA, BOB])
+      await waitFor(() => expect(signedIn.at(-1)).toEqual([BOB, `gmail:${BOB}`]))
+      expect(signedIn[0]).toEqual([ADA, BOB, `gmail:${ADA}`, `gmail:${BOB}`])
       const { refreshAccounts } = await import('./accounts')
       const before = signedIn.length
       await refreshAccounts()
       expect(signedIn).toHaveLength(before)
       accounts = [BOB, 'Ada@Example.org']
       await refreshAccounts()
-      expect(signedIn.at(-1)).toEqual([ADA, BOB])
+      expect(signedIn.at(-1)).toEqual([ADA, BOB, `gmail:${ADA}`, `gmail:${BOB}`])
     })
 
     it('tells the app again which accounts are signed in to after a sign-out, as another account of that address stays signed in', async () => {
@@ -215,13 +217,13 @@ describe('signing out drops what the page keeps of the account', () => {
       }))
       const order: string[] = []
       const native = (globalThis as unknown as { mailNative: Record<string, unknown> }).mailNative
-      native.signedOut = (a: string) => order.push(`out ${a}`)
+      native.signedOut = (as: string[]) => order.push(`out ${as.join(' ')}`)
       native.signedIn = (as: string[]) => order.push(`in ${as.join(' ')}`)
       const { refreshAccounts, signOut } = await import('./accounts')
       await refreshAccounts()
       expect((await signOut(`imap:${ADA}`)).error).toBe(null)
-      // The app refuses Ada's copies from the sign-out on: the Microsoft account's too, until it is told it is signed in.
-      expect(order.slice(order.indexOf(`out ${ADA}`))).toEqual([`out ${ADA}`, `in ${ADA} ${BOB}`])
+      // Only the IMAP account's: the Microsoft one has the address too, so copies naming only that stay.
+      expect(order.slice(order.indexOf(`out imap:${ADA}`))).toEqual([`out imap:${ADA}`, `in ${ADA} ${BOB} gmail:${BOB} microsoft:${ADA}`])
     })
 
     it('a message in the Outbox the app couldn’t write isn’t called kept, as Mail tells of one before quitting', async () => {
@@ -254,6 +256,44 @@ describe('signing out drops what the page keeps of the account', () => {
       await signOutOfAda()
       await waitFor(() => expect(cleared).toHaveLength(2))
       expect(Object.keys(localStorage).sort()).toEqual([FOLD('ada@example.org.au'), FOLD(BOB), FOLD('nada@example.org'), 'mail.newestFirst'])
+    })
+
+    it('signing out of one of two accounts of one address keeps the other’s draft and Outbox message', async () => {
+      // Made-up: an IMAP and a Microsoft account of Ada's address, and Bob's.
+      let listed = [`imap:${ADA}`, `microsoft:${ADA}`, `gmail:${BOB}`]
+      const others = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+        const url = decodeURIComponent(input)
+        if (url === '/api/accounts') return Response.json({ accounts: listed.map(id => ({ id, email: id.slice(id.indexOf(':') + 1), name: null, state: 'signed-in', provider: id.slice(0, id.indexOf(':')), contacts: null })), canSignIn: true, signIn: null })
+        if (init?.method === 'DELETE' && url.startsWith('/api/accounts/')) {
+          listed = listed.filter(id => `/api/accounts/${id}` !== url)
+          return Response.json({ revoked: true })
+        }
+        return others(input, init)
+      }))
+      // A cancellation of an event each account organised: its id names the account.
+      const cancelling = (sendId: string, account: string) => ({ message: { to: 'kai@example.org', subject: 'Cancelled: Planning', text: '', html: '', sendId, cancel: { event: `${account}:o:0123456789abcdef0123456789abcdef`, sequence: 0 } }, route: 'invite', toShown: 'Kai Lund', tries: 0 })
+      localStorage.setItem('mail.outbox:send-00000000imap', JSON.stringify(cancelling('send-00000000imap', `imap:${ADA}`)))
+      localStorage.setItem('mail.outbox:send-000000000msa', JSON.stringify(cancelling('send-000000000msa', `microsoft:${ADA}`)))
+      const { drafts } = await import('./drafts')
+      await import('./outbox')
+      const { refreshAccounts, signOut } = await import('./accounts')
+      await refreshAccounts()
+      expect((await signOut(`imap:${ADA}`)).error).toBe(null)
+      expect(told).toEqual([[`imap:${ADA}`]])
+      // The IMAP account's cancellation goes. Ada's draft and new invitation name only the address, which the Microsoft
+      // account has too: kept, as whose they are can't be told.
+      expect(fileKeys()).toEqual(['draft:d-00000000000000a1', 'draft:d-00000000000000b1', 'outbox:send-0000000000a1', 'outbox:send-0000000000b1', 'outbox:send-000000000msa'])
+      expect(files.get('outbox:send-000000000msa')!.account).toBe(`microsoft:${ADA}`)
+      // And a draft of the address whose save fails after is kept.
+      saves = () => Response.json({ error: 'away' }, { status: 503 })
+      drafts.change('d-00000000000000a3', () => ({ ...draft('d-00000000000000a3', ADA), open: true }))
+      await drafts.flush('d-00000000000000a3')
+      expect(fileKeys()).toContain('draft:d-00000000000000a3')
+      // Signed out of the Microsoft one too, nothing of the address stays.
+      expect((await signOut(`microsoft:${ADA}`)).error).toBe(null)
+      expect(told.at(-1)).toEqual([`microsoft:${ADA}`, ADA])
+      expect(fileKeys()).toEqual(['draft:d-00000000000000b1', 'outbox:send-0000000000b1'])
     })
 
     it('a draft of the other account whose save fails after is kept in the app’s files, none of the account signed out of', async () => {

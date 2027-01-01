@@ -35,7 +35,8 @@ import { COPY_PREFIXES, copyStorage } from './pageStorage'
 import { useSyncExternalStore } from 'react'
 import { answerRoute, newMessageRoute } from './compose'
 import type { ComposeMode } from './compose'
-import { isSignedOutOf, refreshAccounts, whenSignedOut } from './accounts'
+import { isCopyOf, isSignedOutOf, refreshAccounts, whenSignedOut } from './accounts'
+import type { SignedOut } from './accounts'
 import { SOURCE } from './source'
 import { ME } from './data'
 import type { Message, Thread } from './data'
@@ -792,10 +793,12 @@ export function createDrafts({
       pending.set(id, () => ({ ...kept, open: false }))
       await save(id)
     },
-    /** The account at [address] signed out of: the copies kept here of its drafts go now, not at the next start. */
-    forgetAccount(address: string) {
-      const its = (a: string | null) => a?.toLowerCase() === address.toLowerCase()
-      for (const c of copies?.list() ?? []) if (its(c.account)) uncopy(c.id)
+    /**
+     * The account [out] signed out of: the copies kept here of its drafts go now, not at the next start. A draft names
+     * only its address: while another account has that, whose it is can't be told, and it stays.
+     */
+    forgetAccount(out: SignedOut) {
+      for (const c of copies?.list() ?? []) if (isCopyOf(out, c.account)) uncopy(c.id)
     },
     /** Whether a change waits to be saved. */
     get dirty(): boolean {
@@ -1042,4 +1045,4 @@ export const drafts = createDrafts(
     ? { backend: serviceBackend(), copies: pageCopies(), accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
     : { backend: memoryBackend() },
 )
-whenSignedOut(address => drafts.forgetAccount(address))
+whenSignedOut(out => drafts.forgetAccount(out))

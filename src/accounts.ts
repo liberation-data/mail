@@ -118,13 +118,13 @@ interface Native {
   readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
   readonly accountsChanged?: () => void
   /**
-   * The account [address] was signed out of, and the page has dropped what it kept of it: the desktop app deletes its
-   * copies' files (electron/page-copies.cjs) and drops its cache, and keeps none of it until it is told it is signed in
-   * to again ([signedIn]).
+   * An account was signed out of, and the page has dropped what it kept of it: the desktop app deletes the copies' files
+   * (electron/page-copies.cjs) kept under each of [accounts] (its id, and its address when no other account has that,
+   * [SignedOut]) and drops its cache, and keeps none of them until it is told they are signed in to again ([signedIn]).
    */
-  readonly signedOut?: (address: string) => void
-  /** The addresses of the accounts signed in to, lowercased, as that changes: the app keeps their copies again. */
-  readonly signedIn?: (addresses: readonly string[]) => void
+  readonly signedOut?: (accounts: readonly string[]) => void
+  /** The ids and addresses of the accounts signed in to, lowercased, as that changes: the app keeps their copies again. */
+  readonly signedIn?: (accounts: readonly string[]) => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
 
@@ -137,8 +137,8 @@ const keyringListeners = new Set<() => void>()
 const set = (next: AccountsJson) => {
   const opens = known !== null && keyringOpen(next) && !keyringOpen(known)
   known = next
-  for (const a of next.accounts) if (hasSignIn(a)) signedOutOf.delete(a.email.toLowerCase())
-  const signedInTo = next.accounts.filter(hasSignIn).map(a => a.email.toLowerCase()).sort()
+  for (const a of next.accounts) if (hasSignIn(a)) signedOutOf.delete(a.id.toLowerCase())
+  const signedInTo = [...new Set(next.accounts.filter(hasSignIn).flatMap(a => [a.id.toLowerCase(), a.email.toLowerCase()]))].sort()
   if (signedInTo.join('\n') !== toldSignedIn) {
     toldSignedIn = signedInTo.join('\n')
     native()?.signedIn?.(signedInTo)
@@ -148,19 +148,44 @@ const set = (next: AccountsJson) => {
   if (opens) keyringListeners.forEach(l => l())
 }
 
-/** The addresses of the accounts signed out of from this page, lowercased, until one is signed in to again. */
+/** The ids of the accounts signed out of from this page, lowercased, until one is signed in to again. */
 const signedOutOf = new Set<string>()
-const signOutListeners = new Set<(address: string) => void>()
+const signOutListeners = new Set<(out: SignedOut) => void>()
 
 /**
- * Whether [address] is an account signed out of since the page started, and not signed in to again: nothing of it is
- * kept in the page's storage (a draft's copy, a message of the Outbox), as signing out erases the account's data from
- * disk, not only from Mail's view.
+ * An account signed out of: its id and address, lowercased, and whether no other account Mail lists has that address
+ * (`wholeAddress`). A copy naming its id is of it; one naming only its address (a draft, a new invitation) is only when
+ * no other account has the address: an IMAP and a Microsoft account may share one, and a copy that can't be told apart
+ * is kept, never erased on doubt.
  */
-export const isSignedOutOf = (address: string | null | undefined): boolean => !!address && signedOutOf.has(address.toLowerCase())
+export interface SignedOut {
+  readonly id: string
+  readonly address: string
+  readonly wholeAddress: boolean
+}
 
-/** Told the address of each account signed out of, once it is: to drop what is kept of it in the page's storage at once. */
-export function whenSignedOut(listener: (address: string) => void): () => void {
+/** Whether a copy naming the account [id] (its id: null when it names only [address]) is of [out]. */
+export const isCopyOf = (out: SignedOut, address: string | null | undefined, id: string | null = null): boolean =>
+  id ? id.toLowerCase() === out.id : out.wholeAddress && address?.toLowerCase() === out.address
+
+/** Whether an account other than those signed out of here is listed at [address] (lowercased). */
+const listedAt = (address: string, but: string | null = null): boolean =>
+  (known?.accounts ?? []).some(a => a.email.toLowerCase() === address && a.id.toLowerCase() !== but && !signedOutOf.has(a.id.toLowerCase()))
+
+/**
+ * Whether what names the account [id] (null: only [address]) is of an account signed out of since the page started, and
+ * not signed in to again: nothing of it is kept in the page's storage (a draft's copy, a message of the Outbox), as
+ * signing out erases the account's data from disk, not only from Mail's view. Named only by its address, it is when no
+ * other account has that address.
+ */
+export const isSignedOutOf = (address: string | null | undefined, id: string | null = null): boolean => {
+  if (id) return signedOutOf.has(id.toLowerCase())
+  const at = address?.toLowerCase()
+  return !!at && [...signedOutOf].some(s => s.slice(s.indexOf(':') + 1) === at) && !listedAt(at)
+}
+
+/** Told each account signed out of, once it is: to drop what is kept of it in the page's storage at once. */
+export function whenSignedOut(listener: (out: SignedOut) => void): () => void {
   signOutListeners.add(listener)
   return () => void signOutListeners.delete(listener)
 }
@@ -510,19 +535,23 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
   forgetWhereLeft(id)
   forgetFold(id)
-  // What the page keeps of it in its own storage goes now, and none is kept again ([isSignedOutOf]).
+  // What the page keeps of it in its own storage goes now, and none is kept again ([isSignedOutOf]): by its id, and by
+  // its address only when no other account has that (an IMAP and a Microsoft one may), as a copy naming only the
+  // address can't be told apart then, and is kept.
+  const account = id.toLowerCase()
   const address = id.slice(id.indexOf(':') + 1).toLowerCase()
-  signedOutOf.add(address)
+  const out: SignedOut = { id: account, address, wholeAddress: !listedAt(address, account) }
+  signedOutOf.add(account)
   for (const l of signOutListeners) {
     try {
-      l(address)
+      l(out)
     } catch {
       // Storage refused: what is left is dropped at the next start, as its account is gone.
     }
   }
-  native()?.signedOut?.(address)
-  // Told again at the next answer, changed or not: the app refuses the address's copies from now on, and another
-  // account of it (an IMAP and a Microsoft one) may stay signed in, or a refresh have told the list without it already.
+  native()?.signedOut?.(out.wholeAddress ? [account, address] : [account])
+  // Told again at the next answer, changed or not: the app refuses the account's copies from now on, and a refresh may
+  // have told the list without it already.
   toldSignedIn = null
   // Then the page's localStorage is written anew, without the bytes of what was removed of it (where Mail was left, the
   // account's fold), which Chromium's files would keep until they next compact (#814). Nothing else there names it.
