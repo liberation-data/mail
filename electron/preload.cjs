@@ -83,7 +83,7 @@ contextBridge.exposeInMainWorld('mailNative', {
   startMicrosoftSignIn: again => ipcRenderer.invoke('mail:start-microsoft-sign-in', again == null ? null : String(again)),
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
   // An account was signed out of, and the page has dropped what it kept of it: the app writes that and drops its cache.
-  signedOut: () => ipcRenderer.send('mail:signed-out'),
+  signedOut: account => ipcRenderer.send('mail:signed-out', String(account)),
   onSignIn: listener => hear('mail:sign-in', listener),
   onOpenAccounts: listener => hear('mail:open-accounts', listener),
   menus: {
@@ -99,6 +99,10 @@ contextBridge.exposeInMainWorld('mailNative', {
   showLog: () => ipcRenderer.send('mail:show-log'),
   tryAgain: () => ipcRenderer.send('mail:try-again'),
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
+  // The names of files opened that way and changed all the same, which Mail kept in Downloads: given once.
+  keptFiles: () => ipcRenderer.invoke('mail:kept-files'),
+  // There may be some now, as an account was signed out of.
+  onFilesKept: listener => hear('mail:files-kept', listener),
   addToCalendar: event => ipcRenderer.invoke('mail:add-to-calendar', String(event)),
   updates: updates && {
     state: () => updates,

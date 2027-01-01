@@ -242,7 +242,7 @@ fun main(args: Array<String>) {
             val ai = Ai(models, messagesOf = { id ->
                 val shown = accounts.ids().toSet()
                 store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }?.let { summaries.ownMessages(it, shown, mine(shown)) }
-            }, log = ::say, openPassages = { Passages(dataDir.resolve(Passages.FILE)) }, accounts = accounts::ids).also(aiMade::set).start { firstPages.await() }
+            }, log = ::say, openPassages = { Passages(dataDir.resolve(Passages.FILE)) }, accounts = accounts::kept).also(aiMade::set).start { firstPages.await() }
             // New mail wakes each account's content fetch, so a body is there by the time it is opened.
             store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
             // Snippets kept from before they were made without markup (#27): made again once, in the background.

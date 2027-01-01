@@ -496,7 +496,7 @@ class SignOutErasesTest {
             Mail().use { next ->
                 // As Mail starts again: the erase left is done, and the AI's passages finish theirs as they are opened.
                 next.accounts.eraseLeft()
-                next.passages.keepAccounts(next.accounts.ids())
+                next.passages.keepAccounts(next.accounts.kept())
                 assertEquals(emptyList(), found(ada))
             }
         } finally {
@@ -757,7 +757,7 @@ class SignOutErasesTest {
             assertTrue(Files.exists(data.resolve(Accounts.ERASING)), "erasing went with the erase not over")
             Mail().use { next ->
                 next.accounts.eraseLeft()
-                next.passages.keepAccounts(next.accounts.ids())
+                next.passages.keepAccounts(next.accounts.kept())
                 assertFalse(Files.exists(data.resolve(Accounts.ERASING)))
                 assertEquals(emptyList(), found(ada))
             }
