@@ -53,7 +53,7 @@
 //                   account is called that)
 //   signingOut()    the accounts asked to be signed out of in this run that no page said were (signedOut): one may have
 //                   loaded again before the answer
-//   signedIn(accounts, at)  a sign-in completed: [the account's id, its address]. The app keeps copies under them again, the
+//   signedIn(accounts, at)  a sign-in completed: [the account's id, what it is called]. The app keeps copies under them again, the
 //                   only thing that does after signedOut (src/accounts.ts signedInTo). With a time, an account listed as
 //                   signed in to then: only when that is later than its signedOut (#844)
 //   packaged        true in a packaged app, false run from source: whether Mail says its version or its commit

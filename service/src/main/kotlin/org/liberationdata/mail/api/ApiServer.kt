@@ -258,6 +258,10 @@ import java.util.concurrent.TimeUnit
  *                                       known, or no limit said; an SMTP server is asked, which can take some seconds), and
  *                                       the most one file may be here
  *
+ * An account in a query, a body or an answer above is what GET /api/accounts calls it, its `handle`: its address, or
+ * `<address>/<provider>` where another had the address first (#840). One that no account is called names
+ * none, never another at its address.
+ *
  * A request whose Host is not this machine is refused, so a web page can't reach the API by DNS rebinding. Every
  * write (a send, a change to threads, an account change) also needs the secret the Mail app made for this run, in X-Mail-Secret, and a JSON body (a file's own bytes, for one to send): a
  * web page can send neither to another origin without a CORS preflight, which this server never allows, and it
@@ -803,7 +807,7 @@ class ApiServer(
     /**
      * GET /api/accounts: each account, whether Mail can sign in from the app (to Google: canSignIn; to Microsoft:
      * canSignInMicrosoft), and the latest sign-in's progress. `now` is when they were listed ([RunTime]), and each one's
-     * `signedInAt` when it was last signed in to; `leaving`, those left out as they are being signed out of ([Accounts.Listed]).
+     * `signedInAt` when it was last signed in to, and its `handle`, what every other call names it by ([Accounts.handleOf]); `leaving`, those left out as they are being signed out of ([Accounts.Listed]).
      */
     private fun accountsJson(): Map<String, Any?> {
         // First: one signed in to as they are listed is later than this, or among them.

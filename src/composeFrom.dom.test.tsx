@@ -99,17 +99,44 @@ describe('From, with aliases', () => {
   it('one written to go from an account signed out of since asks for another in From, though only one is left, and goes from that (#840)', async () => {
     accounts = [{ id: `microsoft:${ADA}`, email: ADA, handle: `${ADA}/microsoft`, name: 'Ada', state: 'signed-in', provider: 'microsoft' }]
     kept = [{ id: 'd-gone', rev: 1, account: ADA, fromAddress: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.com', cc: '', bcc: '', subject: 'Order', html: '<p>Yes</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 }]
+    // The service keeps no draft of an account it doesn't have.
+    const others = globalThis.fetch
+    const saves: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      if (init?.method !== 'PUT' || !input.startsWith('/api/drafts/')) return others(input, init)
+      const { account } = JSON.parse(init.body as string)
+      saves.push(account)
+      return account === ADA ? Response.json({ error: 'Not signed in.' }, { status: 422 }) : others(input, init)
+    }))
     const { drafts, draftRoute } = await import('./drafts')
     await drafts.load()
     const { outbox, from } = await compose(draftRoute('d-gone'))
     await waitFor(() => expect(from().textContent).not.toContain(ADA))
+    await waitFor(() => expect(drafts.get('d-gone')).toBeUndefined(), { timeout: 3000 })
+    expect(saves).toEqual([ADA])
     fireEvent.click(from())
     fireEvent.click(document.querySelector('.desk-popup-list [role=option]')!)
     // It stays, with the keyboard in it, once one is chosen.
     await waitFor(() => expect(from().textContent).toContain(`Ada <${ADA}>`))
+    // Kept again, whole, now that it goes from one the service has.
+    await waitFor(() => expect(drafts.get('d-gone')).toMatchObject({ account: `${ADA}/microsoft`, subject: 'Order', html: '<p>Yes</p>' }), { timeout: 3000 })
+    await waitFor(() => expect(saves).toEqual([ADA, `${ADA}/microsoft`]), { timeout: 3000 })
     await send()
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ account: `${ADA}/microsoft`, to: 'tess@example.com' })
+  })
+
+  it('with one account, From isn’t shown before the accounts are known, nor after, nor as its sign-in ends (#840)', async () => {
+    accounts = null
+    const { form } = await compose('new')
+    const none = () => expect(form.queryByRole('button', { name: /^From/ }) ?? form.queryByRole('group', { name: 'From' })).toBeNull()
+    none()
+    const { refreshAccounts } = await import('./accounts')
+    for (const state of ['signed-in', 'signed-out', 'signed-in']) {
+      accounts = [{ id: `gmail:${ADA}`, email: ADA, name: null, state, provider: 'gmail' }]
+      await act(async () => void (await refreshAccounts()))
+      none()
+    }
   })
 
   it('a new reply isn’t sent before the accounts are known, as it would go from another address than its message was sent to', async () => {

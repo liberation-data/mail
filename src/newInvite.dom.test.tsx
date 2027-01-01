@@ -650,6 +650,15 @@ describe('New Invitation, in its window', () => {
     expect(screen.getByText('Times are in UTC-10:00.')).toBeTruthy()
   })
 
+  it('Change… of the made-up mail’s, whose event names no account, is from its organiser', async () => {
+    act(() => changeInvite({ ...sentInvite, organised: 'roadmap-2026' }))
+    const form = [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    type(form, 'Where', 'Room 5')
+    press(form, 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.account).toBe('ada.lovelace@example.org')
+  })
+
   it('Change… (#241): filled in as it is, in its own zone, one window; unchanged isn’t sent; a try that may have gone is named', async () => {
     act(() => changeInvite(sentInvite))
     act(() => changeInvite(sentInvite))
