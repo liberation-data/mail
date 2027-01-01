@@ -316,11 +316,12 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     it('discarded as it opened, saves nothing and asks for nothing to be deleted there: it stays in Drafts', async () => {
       const { form } = await openDraft(true)
       await settle(1300)
+      const before = asked.length
       fireEvent.click(within(form()).getByRole('button', { name: 'Discard' }))
       await settle()
       expect(saved).toEqual([])
-      // Of the one it would have been here, which the service never had; the one made elsewhere isn't named.
-      expect(asked.filter(a => a.startsWith('DELETE ') && a.includes(DRAFT))).toEqual([])
+      // All that is asked to change: forgetting the one it would have been here, which the service never had.
+      expect(asked.slice(before).filter(a => !a.startsWith('GET '))).toEqual([expect.stringMatching(/^DELETE \/api\/drafts\/[^/?]+\?rev=0$/)])
     })
 
     it('sent as it opened, is saved first as the one made elsewhere, so the service takes that over and sends it', async () => {
