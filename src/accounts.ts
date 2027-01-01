@@ -14,6 +14,8 @@ import { rewritePageStorage } from './pageStorage'
 
 export interface AccountJson {
   readonly id: string
+  /** When a sign-in to it last completed (#844); none while it is signed out, or can't be told to be signed in to (its keyring locked), or from a service from before. */
+  readonly signedInAt?: RunTime | null
   readonly email: string
   readonly name: string | null
   /**
@@ -104,6 +106,10 @@ export type KeyringState = 'open' | 'opening' | 'locked' | 'missing'
 
 export interface AccountsJson {
   readonly accounts: readonly AccountJson[]
+  /** When they were listed: a sign-in to one not among them is later. A service from before gives none. */
+  readonly now?: RunTime | null
+  /** The ids of those left out as they are being signed out of (#252): that may still fail, and they are listed again then. */
+  readonly leaving?: readonly string[]
   readonly keyring?: KeyringState
   /** The entries of accounts signed out of that the keyring, open, didn't let go of (#843); a service from before gives none. */
   readonly left?: readonly string[]
@@ -125,13 +131,15 @@ interface Native {
    * files (electron/page-copies.cjs) kept under each of [copies] (its id, and its address when no other account has that,
    * [SignedOut]), and keeps none of them until a sign-in to it completes ([signedIn]).
    */
-  readonly signedOut?: (id: string, copies: readonly string[]) => void
+  readonly signedOut?: (id: string, copies: readonly string[], at: RunTime | null) => void
+  /** The ids, as the service has them, of the accounts asked to be signed out of in this run of the app that no page said were ([signedOut]). */
+  readonly signingOut?: () => readonly string[]
   /**
    * A sign-in completed ([signedInTo]): the account's id and address, lowercased. The app keeps copies under them again.
-   * Only this lifts what [signedOut] refuses: never an answer listing the accounts, which may have been asked before the
-   * sign-out.
+   * With [at], an account the service lists as signed in to then: it lifts what [signedOut] refuses only when that is later
+   * than the sign-out, as the list may have been asked for before it ([heardOf]).
    */
-  readonly signedIn?: (accounts: readonly string[]) => void
+  readonly signedIn?: (accounts: readonly string[], at?: RunTime) => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
 
@@ -148,11 +156,54 @@ const set = (next: AccountsJson) => {
 }
 
 /**
- * The ids of the accounts signed out of from this page, lowercased, until a sign-in to one completes here
- * ([signedInTo]). An answer listing the accounts never takes one out, whenever it was asked: one asked before the
- * sign-out may list it still. Mail starting again starts with none.
+ * When something happened, as the service says it (its RunTime.kt): the [n]th thing of its run [run], started at
+ * [started].
  */
-const signedOutOf = new Set<string>()
+export interface RunTime {
+  readonly started: number
+  readonly run: string
+  readonly n: number
+}
+
+/**
+ * Whether [a] is later than [b] (electron/page-copies.cjs has the same). Not when either isn't known, nor of two runs that
+ * started at once: then a sign-out goes on refusing.
+ */
+const later = (a: RunTime | null | undefined, b: RunTime | null | undefined): boolean =>
+  !!a && !!b && (a.run === b.run ? a.n > b.n : a.started > b.started)
+
+/**
+ * The ids of the accounts signed out of from this page, lowercased, each with when (null: not known), until a sign-in to
+ * one completes here ([signedInTo]), or the service lists it as signed in to later than that ([heardOf], #844): one
+ * finished in the browser after Cancel was pressed here. An answer asked for before the sign-out lists it with an earlier
+ * time, and never takes it out. Mail starting again starts with none.
+ */
+const signedOutOf = new Map<string, RunTime | null>()
+/**
+ * Those whose sign-out gave no answer, or failed, by id lowercased, each as the service has it: signed out of once it lists
+ * them no more, and they aren't on their way out, which may fail yet ([refreshAccounts]). With those an earlier page asked
+ * for, as it may have loaded again before the answer: the desktop app remembers them. A sign-in since leaves it here, as it
+ * may be one from before, heard of late; a list from before the latest heard of says nothing ([signedInHeard]).
+ */
+const unanswered = new Map<string, string>((native()?.signingOut?.() ?? []).map(id => [id.toLowerCase(), id]))
+/** The latest sign-in to each account this page heard of, and told the desktop app. */
+const signedInHeard = new Map<string, RunTime>()
+
+/**
+ * What the accounts listed in [now] say of sign-ins and sign-outs this page didn't see finish. The app is told of each
+ * time once: it may hold a sign-out from before the page loaded again, and goes by its own.
+ */
+function heardOf(now: AccountsJson): void {
+  for (const { id: as, email, signedInAt: at } of now.accounts) {
+    if (!at) continue
+    const id = as.toLowerCase()
+    if (later(at, signedOutOf.get(id))) signedOutOf.delete(id)
+    const heard = signedInHeard.get(id)
+    if (heard?.run === at.run && heard.n >= at.n) continue
+    signedInHeard.set(id, at)
+    native()?.signedIn?.([id, email.toLowerCase()], at)
+  }
+}
 
 /**
  * A sign-in to [a] completed (Google's, Microsoft's, an IMAP account's, one of GNOME's): what is kept of it is kept
@@ -160,9 +211,14 @@ const signedOutOf = new Set<string>()
  * now, so a copy naming only the address is kept, as [isSignedOutOf] has it). Another account of that address signed out
  * of stays so, by its id.
  */
-function signedInTo(a: Pick<AccountJson, 'id' | 'email'>): void {
+function signedInTo(a: Pick<AccountJson, 'id' | 'email' | 'signedInAt'>): void {
   const id = a.id.toLowerCase()
+  // Signed out of again since: the answer that says so came late (#844).
+  if (later(signedOutOf.get(id), a.signedInAt)) return
   signedOutOf.delete(id)
+  // Without a time, there is none to tell a list from before it by.
+  if (!a.signedInAt) unanswered.delete(id)
+  else if (!later(signedInHeard.get(id), a.signedInAt)) signedInHeard.set(id, a.signedInAt)
   native()?.signedIn?.([id, a.email.toLowerCase()])
 }
 const signOutListeners = new Set<(out: SignedOut) => void>()
@@ -183,9 +239,11 @@ export interface SignedOut {
 export const isCopyOf = (out: SignedOut, address: string | null | undefined, id: string | null = null): boolean =>
   id ? id.toLowerCase() === out.id : out.wholeAddress && address?.toLowerCase() === out.address
 
-/** Whether an account other than those signed out of here is listed at [address] (lowercased). */
+/** Whether an account other than those signed out of here is listed at [address] (lowercased), or on its way out, as that may fail yet. */
 const listedAt = (address: string, but: string | null = null): boolean =>
-  (known?.accounts ?? []).some(a => a.email.toLowerCase() === address && a.id.toLowerCase() !== but && !signedOutOf.has(a.id.toLowerCase()))
+  [...(known?.accounts ?? []), ...(known?.leaving ?? []).map(id => ({ id, email: addressIn(id) }))].some(a => a.email.toLowerCase() === address && a.id.toLowerCase() !== but && !signedOutOf.has(a.id.toLowerCase()))
+/** The address in an account's id (`imap:ada@example.org`). */
+const addressIn = (id: string): string => id.slice(id.indexOf(':') + 1)
 
 /**
  * Whether what names the account [id] (null: only [address]) is of an account signed out of since the page started, and
@@ -196,7 +254,7 @@ const listedAt = (address: string, but: string | null = null): boolean =>
 export const isSignedOutOf = (address: string | null | undefined, id: string | null = null): boolean => {
   if (id) return signedOutOf.has(id.toLowerCase())
   const at = address?.toLowerCase()
-  return !!at && [...signedOutOf].some(s => s.slice(s.indexOf(':') + 1) === at) && !listedAt(at)
+  return !!at && [...signedOutOf.keys()].some(s => s.slice(s.indexOf(':') + 1) === at) && !listedAt(at)
 }
 
 /** Told each account signed out of, once it is: to drop what is kept of it in the page's storage at once. */
@@ -293,13 +351,29 @@ export async function refreshAccounts(fetcher: typeof fetch = fetch): Promise<Ac
     const next = (await res.json()) as AccountsJson
     if (at > knownFrom) {
       knownFrom = at
+      // Before anyone hears of the accounts: what they keep then is kept.
+      heardOf(next)
       set(next)
+      for (const [key, id] of [...unanswered]) {
+        if (!next.accounts.some(a => a.id === id) && !next.leaving?.includes(id) && !later(signedInHeard.get(key), next.now)) dropKept(id, next.now ?? null)
+      }
     }
     return known
   } catch {
     // The service is starting: asked again later.
     return null
   }
+}
+
+/**
+ * The addresses whose copies kept here stay as the page starts: of the accounts listed, and of those on their way out, as
+ * that may fail yet (once it is done, theirs are dropped: `unanswered`). Null: not known.
+ */
+export async function addressesKept(): Promise<readonly string[] | null> {
+  const now = await refreshAccounts()
+  // Also one the desktop app didn't name as the page loaded: else its copies would stay until the next start.
+  for (const id of now?.leaving ?? []) unanswered.set(id.toLowerCase(), id)
+  return now && [...now.accounts.map(a => a.email), ...(now.leaving ?? []).map(addressIn)]
 }
 
 export function useAccounts(): AccountsJson | null {
@@ -575,17 +649,11 @@ export const copiesLost = (left: CopiesLeft | null): string => {
   return (n === 1 ? '1 message you sent isn’t in the account’s Sent yet. It was sent, but its copy will be lost. ' : `${n} messages you sent aren’t in the account’s Sent yet. They were sent, but their copies will be lost. `) + going
 }
 
-/** Signs out of an account: its sign-in and its mail on this computer go, and Mail's access at Google ends. Gives an error in words, or a notice when that access couldn't be ended. */
-export async function signOut(id: string, fetcher: typeof fetch = fetch): Promise<{ readonly error: string | null; readonly notice: string | null }> {
-  const res = await write(fetcher, 'DELETE', accountPath(id))
-  if (typeof res === 'string') {
-    // Left out of the list while on its way out (#252), it is listed again, signed out, once that failed.
-    await refreshAccounts(fetcher)
-    return { error: res, notice: null }
-  }
-  // `revoked` false: Mail couldn't withdraw its access at Google, so the user can remove it there. `left`: the keyring
-  // entry that may still be there.
-  const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
+/** Drops what the page and the desktop app keep of the account [id], signed out of [at] then (null: not known). */
+function dropKept(id: string, at: RunTime | null): void {
+  unanswered.delete(id.toLowerCase())
+  // A sign-in since, heard of already, is to be told again after this.
+  signedInHeard.delete(id.toLowerCase())
   forgetWhereLeft(id)
   forgetFold(id)
   // What the page keeps of it in its own storage goes now, and none is kept again ([isSignedOutOf]): by its id, and by
@@ -594,7 +662,7 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   const account = id.toLowerCase()
   const address = id.slice(id.indexOf(':') + 1).toLowerCase()
   const out: SignedOut = { id: account, address, wholeAddress: !listedAt(address, account) }
-  signedOutOf.add(account)
+  signedOutOf.set(account, at)
   for (const l of signOutListeners) {
     try {
       l(out)
@@ -602,7 +670,7 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
       // Storage refused: what is left is dropped at the next start, as its account is gone.
     }
   }
-  native()?.signedOut?.(id, out.wholeAddress ? [account, address] : [account])
+  native()?.signedOut?.(id, out.wholeAddress ? [account, address] : [account], at)
   // Then the page's localStorage is written anew, without the bytes of what was removed of it (where Mail was left, the
   // account's fold), which Chromium's files would keep until they next compact (#814). Nothing else there names it.
   // Its fold's key, exactly: another account's address may hold this one's (nada@…, ada@….au).
@@ -610,6 +678,22 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   rewritePageStorage(undefined, key => key.toLowerCase() === fold)
   forgetSavedPeople()
   dropPhotos()
+}
+
+/** Signs out of an account: its sign-in and its mail on this computer go, and Mail's access at Google ends. Gives an error in words, or a notice when that access couldn't be ended. */
+export async function signOut(id: string, fetcher: typeof fetch = fetch): Promise<{ readonly error: string | null; readonly notice: string | null }> {
+  const res = await write(fetcher, 'DELETE', accountPath(id))
+  if (typeof res === 'string') {
+    // It may have been signed out of all the same, the service gone before it could say so: known once it is listed no more.
+    unanswered.set(id.toLowerCase(), id)
+    // Left out of the list while on its way out (#252), it is listed again, signed out, once that failed.
+    await refreshAccounts(fetcher)
+    return { error: res, notice: null }
+  }
+  // `revoked` false: Mail couldn't withdraw its access at Google, so the user can remove it there. `left`: the keyring
+  // entry that may still be there.
+  const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string; at?: RunTime } | null
+  dropKept(id, done?.at ?? null)
   await changed(fetcher)
   // The last account: whichever signs in next starts at its Inbox.
   if (known && !known.accounts.some(hasSignIn)) forgetWhereLeft()

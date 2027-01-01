@@ -48,11 +48,14 @@
 //   clearPageStorage()  clears the page's whole localStorage, for the page to write again what it keeps: Chromium then
 //                   writes its files anew, without the values removed (src/pageStorage.ts). The page waits (sendSync),
 //                   so nothing of it reads or writes the storage in between: true once cleared
-//   signedOut(id, copies)  an account was signed out of: the app drops its cache and the files opened from [id]'s mail
+//   signedOut(id, copies, at)  an account was signed out of, at that time of the service's (null: not known): the app drops its cache and the files opened from [id]'s mail
 //                   (#819), and deletes the copies kept under each of [copies] (its id, and its address when no other
 //                   account has that)
-//   signedIn(accounts)  a sign-in completed: [the account's id, its address]. The app keeps copies under them again, the
-//                   only thing that does after signedOut (src/accounts.ts signedInTo)
+//   signingOut()    the accounts asked to be signed out of in this run that no page said were (signedOut): one may have
+//                   loaded again before the answer
+//   signedIn(accounts, at)  a sign-in completed: [the account's id, its address]. The app keeps copies under them again, the
+//                   only thing that does after signedOut (src/accounts.ts signedInTo). With a time, an account listed as
+//                   signed in to then: only when that is later than its signedOut (#844)
 //   packaged        true in a packaged app, false run from source: whether Mail says its version or its commit
 //                   (src/version.ts)
 //   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
@@ -113,6 +116,8 @@ function heldCopies() {
   return copies;
 }
 const accountOf = account => (typeof account === 'string' && account ? account.toLowerCase() : null);
+// A time of the service's (its RunTime), or null for anything else.
+const timeOf = at => (Number.isFinite(at?.started) && typeof at.run === 'string' && Number.isFinite(at.n) ? { started: at.started, run: at.run, n: at.n } : null);
 const accountsOf = accounts => (Array.isArray(accounts) ? accounts : []).map(accountOf).filter(a => a !== null);
 // A put the app doesn't keep (the disk refused it, it was too large, or its account was signed out of) is answered with
 // what the app holds of that copy instead, the one before or none, which is held here then, and the page is told, unless
@@ -162,8 +167,8 @@ contextBridge.exposeInMainWorld('mailNative', {
   // opened from the account's mail ([id], as the service has it), and deletes the copies' files of each of [copies] (its
   // id, and its address when no other account has that). The copies are read from the app again at the next use, as it
   // has them after (those read from its files name no account here).
-  signedOut: (id, copies) => {
-    ipcRenderer.send('mail:signed-out', String(id), accountsOf(copies));
+  signedOut: (id, copies, at) => {
+    ipcRenderer.send('mail:signed-out', String(id), accountsOf(copies), timeOf(at));
     readAgain();
   },
   pageCopies: {
@@ -192,7 +197,12 @@ contextBridge.exposeInMainWorld('mailNative', {
     },
   },
   clearPageStorage: () => ipcRenderer.sendSync('mail:clear-page-storage') === true,
-  signedIn: accounts => ipcRenderer.send('mail:signed-in', accountsOf(accounts)),
+  signingOut: () => ipcRenderer.sendSync('mail:signing-out') ?? [],
+  signedIn: (accounts, at) => {
+    const time = timeOf(at);
+    // One that can't be read is none, which would say that a sign-in completed.
+    if (time || at == null) ipcRenderer.send('mail:signed-in', accountsOf(accounts), time);
+  },
   onSignIn: listener => hear('mail:sign-in', listener),
   onOpenAccounts: listener => hear('mail:open-accounts', listener),
   menus: {

@@ -16,7 +16,7 @@
  * the next start, not sent, for the person to send again or not (#512).
  */
 import { useSyncExternalStore } from 'react'
-import { isCopyOf, isSignedOutOf, keyringOpen, knownAccounts, refreshAccounts, whenKeyringOpens, whenSignedOut } from './accounts'
+import { addressesKept, isCopyOf, isSignedOutOf, keyringOpen, knownAccounts, refreshAccounts, whenKeyringOpens, whenSignedOut } from './accounts'
 import { accountLabel, duration, filesWords, kindOf, logRef, seconds, toAppLog } from './outboxLog'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
@@ -480,7 +480,7 @@ const pretend: Send = async () => ({ sent: true, id: 'prototype' })
 /** The app's Outbox: every window of the app shares the page, so this one queue. */
 export const outbox = createOutbox(
   SOURCE === 'service'
-    ? { send: sendMessage, kept: pageMessages(), log: toAppLog, accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
+    ? { send: sendMessage, kept: pageMessages(), log: toAppLog, accounts: addressesKept }
     : { send: pretend },
 )
 whenKeyringOpens(() => outbox.release())

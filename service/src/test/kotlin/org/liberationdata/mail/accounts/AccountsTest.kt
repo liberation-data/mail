@@ -9,6 +9,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
@@ -231,7 +232,7 @@ class AccountsTest {
             accounts.migrate(dir.resolve("no-token.json"))
             val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("expiry", "2999-01-01T00:00:00Z").put("token_uri", "http://127.0.0.1:1/none"))).id
             val told = mutableListOf<Set<String>>()
-            store.changes.listen { kind, ids -> if (kind == org.liberationdata.mail.store.Changes.Kind.ACCOUNTS) told += ids }
+            store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids }
             // Mail waiting to be fetched goes first.
             accounts.run(ada)!!.afterSync!!.invoke { true }
             assertEquals(0, asked)
@@ -302,7 +303,7 @@ class AccountsTest {
         accounts.migrate(file)
         assertEquals("rt-Me@Example.com", json.readTree(secrets.get("me@example.com")).path("refresh_token").asText())
         assertTrue(Files.exists(file))
-        assertEquals(listOf(AccountView(Ids.account("me@example.com"), "me@example.com", null, "signed-in")), accounts.all())
+        assertEquals(listOf(AccountView(Ids.account("me@example.com"), "me@example.com", null, "signed-in")), accounts.all().map { it.copy(signedInAt = null) })
         // Once: a later run with a different file changes nothing.
         Files.writeString(file, json.writeValueAsString(token("other@example.com")))
         accounts.migrate(file)
@@ -579,7 +580,7 @@ class AccountsTest {
         val accounts = accounts()
         accounts.migrate(dir.resolve("no-token.json"))
         val view = accounts.add(SignedIn("Ada@Example.org", token("ada@example.org")))
-        assertEquals(AccountView(Ids.account("ada@example.org"), "ada@example.org", null, "signed-in"), view)
+        assertEquals(AccountView(Ids.account("ada@example.org"), "ada@example.org", null, "signed-in"), view.copy(signedInAt = null))
         assertNotNull(secrets.get("ada@example.org"))
         assertNotNull(store.account(Ids.account("ada@example.org")))
         assertNotNull(accounts.run(Ids.account("ada@example.org"))?.outbox)
@@ -662,6 +663,57 @@ class AccountsTest {
         assertNull(prefs.get().name)
         assertEquals(listOf(null, null), accounts.all().map { it.name })
         assertTrue(prefs.get().oneNameAdopted)
+    }
+
+    /** What the app tells a sign-in after a sign-out from one before it by, however late it hears of either (#844). */
+    @Test
+    fun `a sign-out is later than every list with the account before it, and a sign-in to it after is later again`() {
+        fun later(a: RunTime?, b: RunTime?) = a!!.run == b!!.run && a.n > b.n
+        fun at(a: Accounts) = a.all().single().signedInAt
+        val ada = Ids.account("ada@example.org")
+        val accounts = accounts()
+        val told = mutableListOf<Pair<Set<String>, Boolean>>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids to (accounts.run(ada) != null) }
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        val first = at(accounts)
+        assertEquals(listOf(setOf(ada) to true), told, "a window that gave up waiting for it asks again, and is told how its new work is")
+        told.clear()
+        val out = accounts.signOut(ada)!!.at
+        assertEquals(listOf(setOf(ada) to false), told, "a window that had no answer, or is a new one, asks who is listed once it is done")
+        assertTrue(later(out, first))
+        assertEquals(out, accounts.now(), "a list without it is no earlier than its sign-out")
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        assertTrue(later(at(accounts), out))
+        // Mail started again: signed in to since that run's start, which is another.
+        val next = accounts().also { it.startAll() }
+        assertEquals(0, at(next)!!.n)
+        assertTrue(at(next)!!.run != out!!.run && at(next)!!.started >= out.started)
+        // Signed out, as its sign-in is gone: none.
+        secrets.delete("ada@example.org")
+        assertEquals(null, at(next))
+    }
+
+    /** Listed again signed out (#839), say, in a run after its sign-out: a locked keyring is no word of a sign-in since. */
+    @Test
+    fun `an account whose sign-in can't be read says no time it was signed in to, but that of a sign-in in this run (#844)`() {
+        val locked = object : Secrets by secrets {
+            @Volatile var on = true
+            override fun get(name: String) = if (on) throw KeyringNotOpenException(KeyringState.LOCKED) else secrets.get(name)
+            override fun peek(name: String) = get(name)
+        }
+        AccountList(dir.resolve("accounts.json")).save(listOf(AccountEntry("ada@example.org")))
+        val accounts = Accounts(
+            store, keyringOf(locked), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        fun ada() = accounts.all().single().let { it.state to it.signedInAt?.n }
+        assertEquals("signed-in" to null, ada())
+        locked.on = false
+        assertEquals("signed-out" to null, ada())
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        assertEquals("signed-in" to 1L, ada())
+        locked.on = true
+        assertEquals("signed-in" to 1L, ada())
     }
 
     @Test
@@ -792,7 +844,10 @@ class AccountsTest {
         accounts.migrate(dir.resolve("no-token.json"))
         val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
         val adas = bodiesOf(ada, 3)
+        val told = mutableListOf<Set<String>>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids }
         assertTrue(runCatching { accounts.remove(ada) }.isFailure)
+        assertEquals(listOf(setOf(ada)), told, "a window told it was on its way out asks again (#844)")
         assertTrue(adas.none(Files::exists))
         // Its words may be in the index still: it stays in the list, to sign out of again.
         assertEquals(listOf(ada), accounts.ids())
@@ -810,16 +865,20 @@ class AccountsTest {
         var asked = false
         var listed: List<String>? = null
         var between: List<Pair<String, String>>? = null
+        var leaving: Set<String>? = null
         store.arriving = {
             if (!asked && secrets.get("ada@example.org") == null) {
                 asked = true
                 listed = accounts.ids()
                 between = accounts.all().map { it.id to it.state }
+                leaving = accounts.listed().leaving
             }
         }
         assertTrue(accounts.remove(ada))
         assertEquals(listOf(ada, bob), listed)
         assertEquals(listOf(bob to "signed-in"), between)
+        assertEquals(setOf(ada), leaving, "the app is told it may still be listed again (#844)")
+        assertEquals(emptySet(), accounts.listed().leaving)
         assertEquals(listOf(bob to "signed-in"), accounts.all().map { it.id to it.state })
     }
 
@@ -1134,7 +1193,7 @@ class AccountsTest {
         held.go.countDown()
         out.join(5000)
         again.join(5000)
-        assertEquals(listOf(AccountView(ada, "ada@example.org", null, "signed-in")), accounts.all())
+        assertEquals(listOf(AccountView(ada, "ada@example.org", null, "signed-in")), accounts.all().map { it.copy(signedInAt = null) })
         assertNotNull(store.account(ada))
         assertNotNull(accounts.run(ada))
     }

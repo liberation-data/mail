@@ -461,6 +461,20 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `the accounts say when each was signed in to and when they were listed, and a sign-out when it was (#844)`() {
+        fun n(time: Any?) = ((time as Map<*, *>)["n"] as Number).toLong()
+        @Suppress("UNCHECKED_CAST") fun listed() = call("GET", "/api/accounts").second.let { b -> b["now"] to (b["accounts"] as List<Map<String, Any?>>).associate { it["id"] to it["signedInAt"] } }
+        val (before, each) = listed()
+        assertTrue(each.values.all { n(it) <= n(before) }, "$each")
+        val out = call("DELETE", "/api/accounts/$ada").second["at"]
+        assertTrue(n(out) > n(each[ada]) && n(out) > n(before))
+        val (after, left) = listed()
+        assertEquals(setOf<Any?>(bob), left.keys)
+        assertEquals(out, after)
+        assertEquals(setOf("started", "run", "n"), (out as Map<*, *>).keys)
+    }
+
+    @Test
     fun `a sign-in the keyring kept of an account signed out of is given, and removed as the app asks (#843)`() {
         assertEquals(emptyList<String>(), call("GET", "/api/accounts").second["left"])
         secrets.put("imap:bo@example.net", "a password")
@@ -517,7 +531,7 @@ class ApiAccountsTest {
         assertEquals(404, call("PUT", "/api/accounts/gmail:nobody@example.org", """{"name":"X"}""").first)
 
         // No revoke in tests: the answer says Mail's access at Google wasn't withdrawn, and gives nothing of the sign-in.
-        assertEquals(200 to mapOf("removed" to ada, "revoked" to false), call("DELETE", "/api/accounts/$ada"))
+        assertEquals(200 to mapOf("removed" to ada, "revoked" to false), call("DELETE", "/api/accounts/$ada").let { (s, b) -> s to b - "at" })
         assertEquals(404, call("DELETE", "/api/accounts/$ada").first)
         @Suppress("UNCHECKED_CAST") val threads = call("GET", "/api/threads?place=inbox").second["threads"] as List<Map<String, Any?>>
         assertEquals(listOf("bob@example.org"), threads.map { it["account"] })
