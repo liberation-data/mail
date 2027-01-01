@@ -192,6 +192,10 @@ class KeyringTest {
             assertEquals(emptyList(), list.all())
             assertEquals("signed-in", signIn("bo@example.org").state)
             assertNotNull(FileSecrets(file).get("bo@example.org"))
+            // What is left is in the keyring that isn't here: not offered to be removed, and not forgotten either (#843).
+            assertEquals(emptyList(), accounts.leftSignIns())
+            assertEquals(emptyList(), accounts.removeLeftNow())
+            assertEquals(listOf(ada), Files.readAllLines(dir.resolve(Accounts.LEFT_IN_KEYRING)))
         } finally {
             accounts.runs().forEach { it.stop() }
             store.close()
@@ -377,6 +381,7 @@ class KeyringTest {
             val before = fake.asked.get()
             assertEquals(left, accounts.removeLeftNow())
             assertEquals(before + 1, fake.asked.get())
+            assertEquals(emptyList(), accounts.leftSignIns(), "not offered while it is locked: tried again as it opens")
             fake.answer = true
             told.clear()
             assertEquals(emptyList(), accounts.removeLeftNow())
