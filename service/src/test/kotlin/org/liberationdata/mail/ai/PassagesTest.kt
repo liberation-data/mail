@@ -5,6 +5,7 @@ import org.drivine.query.QueryLanguage
 import org.drivine.query.QuerySpecification
 import org.drivine.query.Statement
 import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.AccountEntry
 import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.aside
@@ -139,7 +140,7 @@ class PassagesTest {
     @Test
     fun `the passages of an account in the store stay, though the list of accounts was lost`() {
         val imap = Ids.account("bob@example.org", "imap")
-        val listed = Ids.account("bob@example.org")
+        val listed = Ids.account("cy@example.org")
         val list = dir.resolve("accounts.json")
         MailStore(dir.resolve("mail.db")).use { store ->
             store.saveAccount(AccountNode(imap, "imap", "bob@example.org"))
@@ -158,17 +159,18 @@ class PassagesTest {
                 p.keep("$imap:t:2", picnic)
                 p.keep("$listed:t:3", picnic)
             }
-            // Made again from the store, which names an IMAP account's address as a Gmail one's.
-            accounts.migrate(dir.resolve("none.json"))
+            // On the list alone, as a sign-out cut off after the store leaves one: its passages go once it is signed out of again.
+            AccountList(list).save(listOf(AccountEntry("cy@example.org")))
             opened()
             assertEquals(setOf("$imap:t:2", "$listed:t:3"), kept(), "only Ada's, in neither, went")
-            // On the list alone, as a sign-out cut off after the store leaves one: its passages go once it is signed out of again.
             assertTrue(accounts.remove(listed))
             assertEquals("[ ]", Files.readString(list))
             opened()
             assertEquals(setOf("$imap:t:2"), kept())
-            // Signed out of: in neither.
-            store.removeAccount(imap)
+            // The list made again from the store: signed out of there, it is in neither (#837).
+            Files.delete(list)
+            accounts.migrate(dir.resolve("none.json"))
+            assertTrue(accounts.remove(imap))
             opened()
             assertEquals(emptySet(), kept())
         }

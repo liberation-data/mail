@@ -402,6 +402,8 @@ describe('an IMAP account whose password was refused', () => {
     expect(signInProblem({ ...refused, service: 'other' })).toContain('with a new password.')
     expect(signInProblem({ ...refused, state: 'signed-out' })).toBe('Mail isn’t signed in to this account, so no new mail comes in.')
     expect(signInProblem({ ...refused, state: 'signed-in' })).toBeNull()
+    // Its servers went with the list of accounts.
+    expect(signInProblem({ ...refused, service: null, state: 'signed-out' })).toBe('Mail no longer has this account’s server settings, so no new mail comes in. Sign in again.')
   })
 
   it('a Gmail account whose sign-in Google no longer takes has no password to ask for', async () => {
