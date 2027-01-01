@@ -151,8 +151,8 @@ export const onChangeFailed = (l: (message: string) => void) => {
  * the last is answered.
  */
 const inFlight = new Map<string, Promise<void>>()
-/** The steps said not to have been made, each by its id and a thread's: one the service doesn't know was never asked of it. */
-const neverMade = new Set<string>()
+/** The steps said not to have been made, each by its id and a thread's: one the service doesn't know was never asked of it. Whether that was as the conversation was gone. */
+const neverMade = new Map<string, boolean>()
 /** Steps' ids, no two alike, of this window or another. */
 const stepIds = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`
 let steps = 0
@@ -206,6 +206,7 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
   // Undos not made for conversations gone from the window, over every group: said once, as the last is answered.
   let unanswered = groups.size
   const notUndone: Failed[] = []
+  const told = new Set<string>()
   for (const { change, from, to } of groups.values()) {
     const ids = from.map(t => t.id)
     // Undo pressed once its step was said to have failed, not while that was still being asked.
@@ -224,9 +225,13 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
       .then(answered => {
         // A step that never reached the service is unknown to it, and there is nothing to take back: said only where the
         // window showed it made all the same (the service restarted as it made it), and not only as the step was on its way.
-        const failed = answered.filter(f => !(f.forgotten && step && neverMade.has(`${step.id} ${f.id}`) && (Object.keys(change).length === 0 || !failedBefore.has(f.id))))
+        // Nor of one gone as the step was asked: the service noted nothing, restarted or not (#859).
+        const failed = answered.filter(f => {
+          const wasGone = step && neverMade.get(`${step.id} ${f.id}`)
+          return !(f.forgotten && wasGone !== undefined && (wasGone || Object.keys(change).length === 0 || !failedBefore.has(f.id)))
+        })
         if (failed.length > 0) {
-          if (step && !step.undo) for (const f of failed) neverMade.add(`${step.id} ${f.id}`)
+          if (step && !step.undo) for (const f of failed) neverMade.set(`${step.id} ${f.id}`, f.gone === true)
           const back = new Map(from.filter(t => failed.some(f => f.id === t.id)).map(t => [t.id, t]))
           const restore = (t: Thread): Thread => {
             const b = back.get(t.id)
@@ -246,7 +251,10 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
           const shown = failed.filter(f => here.has(f.id) && !f.left)
           // Not "back as it was": the rest was taken back (#353). Once, however many conversations.
           const left = failed.find(f => here.has(f.id) && f.left)
-          if (left) tellFailed(left.error)
+          if (left) {
+            told.add(left.error)
+            tellFailed(left.error)
+          }
           // An Undo not made is said all the same, unless the mail was loaded afresh since (that sign-out).
           if (step?.undo && loaded === afresh) notUndone.push(...failed.filter(f => !here.has(f.id)))
           const n = shown.length
@@ -254,9 +262,13 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
           const places = new Set(shown.map(f => changePlace(from.find(t => t.id === f.id)?.account)))
           const where = places.size === 1 ? [...places][0] : null
           const said = `${n === 1 ? 'A conversation' : `${n} conversations`} couldn’t be changed${where ? ` ${where}` : ''}, so ${n === 1 ? 'it is' : 'they are'} back as ${n === 1 ? 'it was' : 'they were'}: ${shown[0]?.error}`
-          if (n > 0) for (const l of failureListeners) l(shown.every(f => f.forgotten) ? shown[0]!.error : said)
+          if (n > 0) {
+            const words = shown.every(f => f.forgotten) ? shown[0]!.error : said
+            told.add(words)
+            tellFailed(words)
+          }
         }
-        if (--unanswered === 0) tellNotUndone(notUndone)
+        if (--unanswered === 0) tellNotUndone(notUndone, told)
         const settled = ids.filter(id => inFlight.get(id) === done)
         for (const id of settled) {
           inFlight.delete(id)
@@ -432,15 +444,18 @@ const tellFailed = (message: string) => {
 /**
  * Tells that an Undo couldn't be made for conversations gone from the window since its step ([failed]; nothing for none),
  * in one message: those the service says were moved or deleted since as that, and the rest with its reason (#859). One
- * that is about the step, not the conversation (Mail restarted since; a message left where it was moved), is said as it is.
+ * that is about the step, not the conversation (Mail restarted since; a message left where it was moved), is said as it is,
+ * unless [told] already of one still listed.
  */
-const tellNotUndone = (failed: readonly Failed[]) => {
+const tellNotUndone = (failed: readonly Failed[], told: ReadonlySet<string>) => {
   const some = (n: number) => (n === 1 ? 'a conversation' : `${n} conversations`)
   const gone = failed.filter(f => f.gone).length
-  const why = failed.filter(f => !f.gone)
+  const why = failed.filter(f => !f.gone && !f.forgotten && !f.left)
+  const ofStep = new Set(failed.filter(f => f.forgotten || f.left).map(f => f.error))
   const said = [
     ...(gone > 0 ? [`Can’t undo this for ${some(gone)} moved or deleted since.`] : []),
-    ...(why.length === 0 ? [] : why.every(f => f.forgotten || f.left) ? [why[0]!.error] : [`Can’t undo this for ${some(why.length)} no longer listed: ${why.find(f => !f.forgotten && !f.left)!.error}`]),
+    ...(why.length > 0 ? [`Can’t undo this for ${some(why.length)} no longer listed: ${why[0]!.error}`] : []),
+    ...[...ofStep].filter(words => !told.has(words)),
   ]
   if (said.length > 0) tellFailed(said.join(' '))
 }

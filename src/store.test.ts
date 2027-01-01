@@ -807,6 +807,8 @@ describe('saving changes to Gmail', () => {
       [gone, offline, 'Can’t undo this for a conversation moved or deleted since. Can’t undo this for a conversation no longer listed: Mail couldn’t reach Gmail. Try again in a moment.'],
       [restarted, restarted, restarted.error],
       [left, null, left.error],
+      // The one left was taken back otherwise: not counted with the one that wasn't.
+      [left, offline, `Can’t undo this for a conversation no longer listed: ${offline.error} ${left.error}`],
     ] as const) {
       store.replaceThreads(THREADS)
       const said: string[] = []
@@ -820,6 +822,40 @@ describe('saving changes to Gmail', () => {
       expect(said).toEqual([words])
       off()
     }
+  })
+
+  it('Undo not made for the same reason for a conversation listed and one that isn’t says it once (#859)', async () => {
+    for (const why of [
+      { error: 'Can’t undo this now: Mail restarted since.', forgotten: true },
+      { error: 'A message was moved since, so Undo left it where it is.', left: true },
+    ]) {
+      store.replaceThreads(THREADS)
+      const said: string[] = []
+      const off = store.onChangeFailed(m => said.push(m))
+      store.setChangeSink(async (ids, _, step) => (step?.undo ? ids.map(id => ({ id, ...why })) : []))
+      store.moveTo(['t-falls', 't-ride'], 'archive')
+      await settle()
+      store.mergeThreads([], ['t-falls'])
+      store.undo()
+      await settle()
+      expect(said).toEqual([why.error])
+      off()
+    }
+  })
+
+  // Gone before the service could note the step, so it doesn't know it, though it hasn't restarted.
+  it('Undo of a step said to have failed as the conversation was gone says nothing more once it has left the list (#859)', async () => {
+    const said: string[] = []
+    const off = store.onChangeFailed(m => said.push(m))
+    sink(s => s.ids.map(id => (s.undo ? { id, error: 'Can’t undo this now: Mail restarted since.', forgotten: true } : { id, error: 'That conversation is gone.', gone: true })))
+    store.moveTo(['t-falls'], 'archive')
+    await settle()
+    expect(said).toEqual([expect.stringContaining('That conversation is gone.')])
+    store.mergeThreads([], ['t-falls'])
+    store.undo()
+    await settle()
+    expect(said.length).toBe(1)
+    off()
   })
 
   // The service answers for several threads at once: a sync can take one from the window before that.

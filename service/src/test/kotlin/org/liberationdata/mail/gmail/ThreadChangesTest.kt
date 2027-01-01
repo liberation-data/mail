@@ -467,12 +467,13 @@ class ThreadChangesTest {
         refuse["POST /threads/gt1/modify"] = 400
         val e = assertFailsWith<ChangeFailedException> { changes().apply(thread, ThreadChange(mailbox = "archive")) }
         assertTrue("HTTP 400" in e.message!!)
+        assertFalse(e.gone)
         // The sign-in withdrawn: left to the API, which says to sign in again.
         refuse["POST /threads/gt1/modify"] = 401
         assertEquals(401, assertFailsWith<GmailException> { changes().apply(thread, ThreadChange(mailbox = "archive")) }.status)
         assertEquals("inbox", shown().mailbox)
         refuse["POST /threads/gt1/trash"] = 404
-        assertEquals("That conversation is gone from Gmail.", assertFailsWith<ChangeFailedException> { changes().apply(thread, ThreadChange(mailbox = "trash")) }.message)
+        assertEquals("That conversation is gone from Gmail.", assertFailsWith<ChangeFailedException> { changes().apply(thread, ThreadChange(mailbox = "trash")) }.also { assertTrue(it.gone) }.message)
     }
 
     @Test
