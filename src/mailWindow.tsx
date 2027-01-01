@@ -603,14 +603,16 @@ export function MailWindow({
   // so rows arrowed past before the reader drew them stay unread (#520).
   // One that was unread is still opened as such until the selection moves (`kept`).
   const selectedRow = listed.find(t => t.id === selected)
+  // Part of what is chosen: one in Junk may have the id of a conversation elsewhere, which it began (#850).
+  const inJunk = selectedRow?.mailbox === 'spam'
   // Not the one Mail opened on: that is read when it is chosen (`open`).
   const broughtBack = Boolean(selectedRow && rowKept(selectedRow, back))
   const read = () => {
     if (!selected || showGrid) return
     const row = selectedRow
-    if (row?.unread || conversationById(selected)?.unread) {
+    if (row?.unread || conversationById(selected, null, undefined, inJunk)?.unread) {
       setKept(new Set(row ? rowThreads(row) : [selected]))
-      markRead(selected)
+      markRead(selected, inJunk)
     } else if (!(row ? rowKept(row, kept) : kept.has(selected))) setKept(new Set())
   }
   // The selection read once the reader shows it: not one kept unread as it came (`unreadAsCame`), nor one whose read state
@@ -628,11 +630,11 @@ export function MailWindow({
     unreadAsCame.current = returned || broughtBack ? selected : null
     if (!returned && !broughtBack && selected) setBack(NONE)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, showGrid])
+  }, [selected, inJunk, showGrid])
   useEffect(() => {
     if (shownId === selected && unreadAsCame.current !== selected) read()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, shownId, showGrid])
+  }, [selected, inJunk, shownId, showGrid])
 
   // A place gone to with a message further down than its pages go (chosen in a search, then left): its rows down to it.
   useEffect(() => {
@@ -856,9 +858,9 @@ export function MailWindow({
     menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => markAs(t, !t.unread), { shortcut: 'mod+shift+m' }),
     menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t, row), { shortcut: 'mod+shift+l' }),
     menuSeparator(),
-    menuAction('Reply', () => onCompose(answerRoute('reply', t.id, answering))),
-    menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
-    menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
+    menuAction('Reply', () => answerWith('reply', t)),
+    menuAction('Reply all', () => answerWith('replyAll', t), { shortcut: 'mod+shift+r' }),
+    menuAction('Forward', () => answerWith('forward', t), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
     // Those that can take any of the row's mail (#803, #806), as the Message menu has them (HIG §6 Lists).
     ...(rowThreadsThat(t, canBackIn).length ? [menuAction(toInboxLabel(rowThreadsThat(t, canBackIn)), () => toInbox(t, row), { shortcut: TO_INBOX_KEY })] : []),
@@ -1016,7 +1018,7 @@ export function MailWindow({
   // From one account's own mailbox (not a search), a reply answers what that mailbox shows: the menu's or the reader's.
   const answering = accountShown && !hits ? account : null
   // The menu's answers the list's selection; the reader's buttons, what the reader shows (not yet that, just after a click: #520).
-  const answerWith = (mode: 'reply' | 'replyAll' | 'forward', t = thread) => t && onCompose(answerRoute(mode, t.id, answering))
+  const answerWith = (mode: 'reply' | 'replyAll' | 'forward', t = thread) => t && onCompose(answerRoute(mode, t.id, answering, t.mailbox === 'spam'))
   // Move to a new conversation: the reader stays on the conversation it shows, which the message leaves; Undo is in the toast.
   const splitMessage = (id: string) =>
     void splitOff(id).then(done => ('error' in done ? toast.show({ message: done.error, tone: 'bad' }) : announce(done.label)))
@@ -1503,6 +1505,8 @@ export function MailWindow({
     // of them, where it is of several threads, each time one of those is read or flagged (`asOne`).
     <Drawn failed="Mail can’t show this conversation." of={inReader?.messages ?? []}>
       <Reader
+        // Another's, though it has the same id (`inJunk`): opened as any other chosen is.
+        key={inReader?.mailbox === 'spam' ? 'junk' : 'mail'}
         thread={inReader}
         account={hits ? null : account}
         leaving={inReader?.id !== thread?.id}

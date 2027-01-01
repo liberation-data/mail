@@ -133,6 +133,8 @@ export function peopleIn(threads: readonly Thread[], typed: string, not: readonl
     return k
   }
   for (const t of threads) {
+    // A sender in Junk is no one to write to.
+    if (t.mailbox === 'spam') continue
     for (const m of t.messages) {
       const at = Date.parse(m.at)
       if (m.from === ME) {

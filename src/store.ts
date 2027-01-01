@@ -522,9 +522,9 @@ export const setFlagged = (ids: readonly string[], flagged: boolean) => change(f
 export const setUnread = (ids: readonly string[], unread: boolean) =>
   change(unread ? 'Mark as unread' : 'Mark as read', ids, t => ({ ...t, unread }))
 
-/** Reading a message marks it read, quietly: not a step anyone would undo. */
-export const markRead = (id: string) => {
-  const reached = new Set(withConversations([id]))
+/** Reading a message marks it read, quietly: not a step anyone would undo. [junk]: the row read is in Junk ([namedBy]). */
+export const markRead = (id: string, junk = false) => {
+  const reached = new Set(namedBy(id, null, state.threads, junk).map(t => t.id))
   const unread = state.threads.filter(t => t.unread && reached.has(t.id))
   if (unread.length === 0) return
   for (const t of unread) touched.add(t.id)
@@ -613,7 +613,7 @@ export const conversationOf = (t: Thread): string => t.conversation ?? t.id
  */
 const shownWith = (t: Thread): string => `${t.mailbox === 'spam' ? 'junk ' : ''}${conversationOf(t)}`
 
-/** The id of the row [t] is in: its conversation's; in Junk, its own, as the conversation's is the row's elsewhere. */
+/** The id of the row [t] is in, or one that finds it: its conversation's; in Junk, its own, as the conversation's is the row's elsewhere. */
 export const rowOf = (t: Thread): string => (t.mailbox === 'spam' ? t.id : conversationOf(t))
 
 /**
@@ -652,8 +652,12 @@ export function asOne(members: readonly Thread[]): Thread {
   return (at.row ??= joined(members))
 }
 
+/** Whether [a] began before [b]; of one time, by id. */
+const startsBefore = (a: Thread, b: Thread): boolean => (a.messages[0]!.at.localeCompare(b.messages[0]!.at) || (a.id < b.id ? -1 : 1)) < 0
+
 /**
- * Those threads joined: its id is the row's ([rowOf]), its subject, place and account the newest
+ * Those threads joined: its id is the conversation's, or in Junk its first thread's, so one arriving there doesn't make
+ * the row being read another; its subject, place and account the newest
  * thread's; unread or flagged when any is; its messages every thread's, oldest first, each message once (copies in two
  * accounts share a Message-ID; the copy in the newest thread is kept).
  */
@@ -669,7 +673,7 @@ function joined(members: readonly Thread[]): Thread {
   }).sort((a, b) => a.at.localeCompare(b.at))
   return {
     ...newest,
-    id: rowOf(newest),
+    id: newest.mailbox === 'spam' ? members.reduce((a, b) => (startsBefore(b, a) ? b : a)).id : conversationOf(newest),
     unread: members.some(t => t.unread),
     flagged: members.some(t => t.flagged),
     messages,
@@ -692,17 +696,24 @@ export function asConversations(threads: readonly Thread[]): Thread[] {
 }
 
 /**
- * The row [id] names (a thread's id, or a conversation's) as one thread: every loaded thread of its conversation, in
- * [account] only when one is given (an account's own mailboxes). What the reader shows and a reply answers. It keeps
- * [id], so it is the row selected even where a list shows threads (a search's hits). Where [id] names both a thread in
- * Junk and the conversation it began, which is elsewhere, [junk] says which is meant.
+ * The loaded threads [id] names, in [account] only when one is given. Where it names both a thread in Junk and the
+ * conversation that began, which is elsewhere (a reply of yours to it, in Sent), [junk] says which is meant.
  */
-export function conversationById(id: string | null, account: string | null = null, threads: readonly Thread[] = state.threads, junk = false): Thread | undefined {
-  if (!id) return undefined
+function namedBy(id: string, account: string | null, threads: readonly Thread[], junk: boolean): readonly Thread[] {
   const reached = new Set(withConversations([id], threads))
   const all = threads.filter(t => reached.has(t.id) && (!account || t.account === account))
   const meant = all.filter(t => (t.mailbox === 'spam') === junk)
-  const members = meant.length ? meant : all
+  return meant.length ? meant : all
+}
+
+/**
+ * The row [id] names (a thread's id, or a conversation's) as one thread: every loaded thread of its conversation, in
+ * [account] only when one is given (an account's own mailboxes). What the reader shows and a reply answers. It keeps
+ * [id], so it is the row selected even where a list shows threads (a search's hits). [junk]: the row is in Junk ([namedBy]).
+ */
+export function conversationById(id: string | null, account: string | null = null, threads: readonly Thread[] = state.threads, junk = false): Thread | undefined {
+  if (!id) return undefined
+  const members = namedBy(id, account, threads, junk)
   return members.length ? { ...asOne(members), id } : undefined
 }
 

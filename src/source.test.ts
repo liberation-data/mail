@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { addPeople, ME } from './data'
+import { addPeople, knownPeople, ME, person } from './data'
 import { replyRecipients } from './compose'
 import { draftFromElsewhere } from './drafts'
 import { isDomainIcon, SOURCE, toThreads } from './source'
@@ -53,6 +53,26 @@ describe('the Mail service as a source', () => {
     // Your own sent message, from your other address: its To and its Cc as they were; one in both stays in To.
     const own = asked([{ id: 'm1', from: alias, to: [ada, bo], cc: [bo, cy, { email: 'me@example.com', name: null }], at, snippet: 'Ride?', subject: 'Ride', hasAttachments: false }])
     expect(replyRecipients('replyAll', own)).toEqual({ to: 'ada@example.org, bo@example.net', cc: 'cy@example.net' })
+  })
+
+  it('whom only Junk names is shown by that name and no more, and a name given there never takes another’s place (#850)', () => {
+    const from = (id: string, mailbox: string, email: string, name: string) =>
+      thread({ id, mailbox, messages: [{ ...thread({}).messages[1]!, id: `${id}-m`, from: { email, name } }] })
+    const take = (...threads: ThreadJson[]) => {
+      const { people, junkPeople } = toThreads([{ me: 'me@example.com', threads, next: null }])
+      addPeople(people)
+      addPeople(junkPeople, true)
+    }
+    const known = (email: string) => knownPeople().some(p => p.email === email)
+    take(from('a', 'inbox', 'gus@bank.example', 'Gus Hale'))
+    take(from('b', 'spam', 'gus@bank.example', 'Prize Office'), from('c', 'spam', 'win@prizes.example', 'Prizes'))
+    expect(person('gus@bank.example').name).toBe('Gus Hale')
+    expect(person('win@prizes.example').name).toBe('Prizes')
+    expect([known('gus@bank.example'), known('win@prizes.example')]).toEqual([true, false])
+    // In one answer too, whichever comes first; and out of Junk, they are someone as any other.
+    take(from('d', 'spam', 'ivy@bank.example', 'Prize Office'), from('e', 'inbox', 'ivy@bank.example', 'Ivy Lunn'), from('c', 'inbox', 'win@prizes.example', 'Prizes'))
+    expect(person('ivy@bank.example').name).toBe('Ivy Lunn')
+    expect(known('win@prizes.example')).toBe(true)
   })
 
   it("gives the UI's threads: the account is ME, people by address, bodies are snippets", () => {

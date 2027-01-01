@@ -374,17 +374,17 @@ export function Compose() {
   })
   // The route it was first opened with ("reply:<thread>"): a draft saves it, to open again as the same reply.
   const [firstRoute] = useState(() => restored?.route ?? kept?.route ?? elsewhere?.route ?? originalRoute(route))
-  const { mode, threadId: named, account: startFrom, to: writeTo, message: forwards, without } = composeRoute(firstRoute)
+  const { mode, threadId: named, account: startFrom, to: writeTo, message: forwards, without, junk } = composeRoute(firstRoute)
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
   // The thread a forward's draft names may have gone, its message filed on another device: the conversation it was begun
   // in may hold it still, under another id. The one holding it, when only one does, as [loadForwarded] looks in both.
   const isForwarded = (m: Message) => m.id === forwards || m.messageId === forwards
-  const begunIn = forwards && kept?.threadId ? conversationById(kept.threadId, startFrom) : undefined
-  const namedIn = begunIn && conversationById(named, startFrom)
+  const begunIn = forwards && kept?.threadId ? conversationById(kept.threadId, startFrom, undefined, junk) : undefined
+  const namedIn = begunIn && conversationById(named, startFrom, undefined, junk)
   const threadId = begunIn && (!namedIn || (!namedIn.messages.some(isForwarded) && begunIn.messages.some(isForwarded))) ? kept!.threadId : named
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
-  const whole = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
+  const whole = conversationById(threadId ?? null, mode === 'new' ? null : startFrom, undefined, junk)
   const thread = whole && withoutDrafts(whole)
   // Who a reply goes to (Reply all fills Cc too, #272): worked out once, as the window opens.
   const [answerTo] = useState(() => replyRecipients(mode, thread))
@@ -493,7 +493,7 @@ export function Compose() {
 
   // Replying before the original's body has loaded (real mail): load it, and quote it below what is there once it comes.
   // Again as its threads come: a Compose window restored at launch opens before the mail has loaded.
-  const toLoad = threadId ? (conversationById(threadId, mode === 'new' ? null : startFrom)?.members ?? [threadId]).join('\n') : ''
+  const toLoad = threadId ? (conversationById(threadId, mode === 'new' ? null : startFrom, undefined, junk)?.members ?? [threadId]).join('\n') : ''
   useEffect(() => {
     if (toLoad && SOURCE === 'service') for (const id of toLoad.split('\n')) void loadBodies(id)
   }, [toLoad])
@@ -576,7 +576,7 @@ export function Compose() {
     quoted.current = false
     setNoText(null)
     setFetching(true)
-    void (forwardedIn.length ? loadForwarded(forwardedIn, startFrom, forwarded) : Promise.resolve('gone' as const)).then(why => {
+    void (forwardedIn.length ? loadForwarded(forwardedIn, startFrom, forwarded, fetch, junk) : Promise.resolve('gone' as const)).then(why => {
       setFetching(false)
       // Come meanwhile another way (the service said it had it): it is in the message.
       if (!quoted.current) setNoText(why)
@@ -611,7 +611,7 @@ export function Compose() {
     if (theirs || SOURCE !== 'service') return addTheirs(theirs ?? [])
     setUnknown(false)
     setLooking(true)
-    void (forwardedIn.length ? loadForwardedFiles(forwardedIn, startFrom, forwarded) : Promise.resolve(null)).then(found => {
+    void (forwardedIn.length ? loadForwardedFiles(forwardedIn, startFrom, forwarded, fetch, junk) : Promise.resolve(null)).then(found => {
       setLooking(false)
       // Sent, discarded or closed meanwhile (its draft looks again when it is opened), or left out.
       if (finished.current || !files.forwards) return

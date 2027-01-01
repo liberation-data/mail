@@ -1,14 +1,17 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { addressInput, addressValue } from './addressTesting'
 import { App, desk } from './app'
 import { THREADS } from './data'
 import type { Message, Thread } from './data'
+import { draftFromElsewhere } from './drafts'
 import { asksOf, linkAt } from './junk'
 import { JUNK_SANDBOX, SANDBOX } from './mailHtml'
 import { outbox } from './outbox'
 import { setLoadImages } from './readingPrefs'
 import { filesIn } from './others'
+import { loadForwarded } from './source'
 import { allThreads, diff, replaceThreads, threadById, toInboxLabel, undo } from './store'
 
 /** Junk (#850): each account's junk as a mailbox, the way in and out of it, and what is held back while reading it. */
@@ -285,6 +288,71 @@ describe('Junk (#850)', () => {
     expect(document.querySelector('[data-message]')!.getAttribute('data-message')).toBe('inboxCopy:1')
     expect(frame().getAttribute('sandbox')).toBe(SANDBOX)
     expect(screen.getByRole('button', { name: 'Load images' })).toBeTruthy()
+  })
+
+  describe('a message there that began a conversation elsewhere, whose id it has', () => {
+    const began = thread('began', { mailbox: 'spam', unread: true, messages: [message('began', { from: 'lookalike', at: '2026-12-15T01:00:00.000Z' })] })
+    const answer = thread('answer', { mailbox: 'archive', unread: true, conversation: 'began', messages: [message('answer', { from: 'noah', at: '2026-12-15T02:00:00.000Z' })] })
+    beforeEach(() => act(() => replaceThreads([...MAIL, began, answer])))
+
+    it('is read apart from it, either way', () => {
+      mailbox(/^Junk/)
+      fireEvent.click(option('began'))
+      expect([threadById('began')!.unread, threadById('answer')!.unread]).toEqual([false, true])
+      expect(document.querySelector('.message-body')!.textContent).toContain('About the began')
+      // Gone to next, it is opened and read though the one before has its id.
+      act(() => replaceThreads([...MAIL, began, answer]))
+      mailbox(/^Archive/)
+      expect(option('began').getAttribute('aria-selected')).toBe('true')
+      expect([threadById('began')!.unread, threadById('answer')!.unread]).toEqual([true, false])
+      expect(document.querySelector('.message-body')!.textContent).toContain('About the answer')
+    })
+
+    it('is what Reply answers from Junk, and the conversation from elsewhere', async () => {
+      const answered = async (place: RegExp, how: RegExp, what: (form: HTMLElement) => string) => {
+        mailbox(place)
+        fireEvent.click(option('began'))
+        rowMenu('began').choose(how)
+        const form = await waitFor(() => {
+          const shown = document.querySelector<HTMLElement>('form.compose')
+          expect(shown).toBeTruthy()
+          return shown!
+        })
+        const said = what(form)
+        await act(async () => void desk.close(form.closest('[data-desk-window]')!.getAttribute('data-desk-window')!))
+        act(() => desk.focus('mail'))
+        return said
+      }
+      const to = (form: HTMLElement) => addressValue(addressInput(form, 'To'))
+      const text = (form: HTMLElement) => form.querySelector('[contenteditable]')!.textContent!
+      expect(await answered(/^Junk/, /^Reply(?! all)/, to)).toContain('security@harbourbank-alerts.example')
+      expect(await answered(/^Junk/, /^Forward/, text)).toContain('About the began')
+      expect(await answered(/^Archive/, /^Reply(?! all)/, to)).toContain('noah@northwind.example')
+      // Its text asked for after, as real mail's is: looked for where it is too.
+      const which = (t: Thread) => t.messages.find(m => m.id === 'began:1')
+      const none = vi.fn(async () => Response.json({ me: null, threads: [], next: null })) as unknown as typeof fetch
+      expect(await loadForwarded(['began'], null, which, none, true)).toBeNull()
+      expect(none).not.toHaveBeenCalled()
+    })
+
+    it('is what a draft made elsewhere that answers it opens as a reply to', () => {
+      const m = message('mine', { from: 'me', draft: true, written: { subject: 'Re', to: '', cc: '', answers: { id: 'began:1', thread: 'began' } } })
+      const mine = thread('mine', { mailbox: 'drafts', account: 'a@example.net', conversation: 'began', messages: [m] })
+      expect(draftFromElsewhere(m.id, { thread: mine, message: m })!.route).toBe('reply@a@example.net;junk:began')
+    })
+  })
+
+  it('more junk of the same conversation arriving leaves the one being read as it was', () => {
+    const first = thread('first', { mailbox: 'spam', conversation: 'c', messages: [message('first'), message('first', { id: 'first:2', at: '2026-12-14T03:00:00.000Z' })] })
+    act(() => replaceThreads([...MAIL, first]))
+    mailbox(/^Junk/)
+    fireEvent.click(option('first'))
+    fireEvent.click(screen.getAllByRole('link', { name: LINK })[0]!)
+    expect(alert()).toBeTruthy()
+    act(() => replaceThreads([...allThreads(), thread('second', { mailbox: 'spam', unread: true, conversation: 'c', messages: [message('second', { at: '2026-12-15T03:00:00.000Z' })] })]))
+    expect(option('first').getAttribute('aria-selected')).toBe('true')
+    expect(rows()).not.toContain('second')
+    expect(alert()).toBeTruthy()
   })
 
   it('the menu bar says what the window in front would do, and the main one’s again once that is closed', async () => {

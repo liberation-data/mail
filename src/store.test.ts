@@ -950,11 +950,13 @@ describe('conversations', () => {
     expect(shown(store.conversationById('h')).length).toBeGreaterThan(1)
     // A list of both (a search's) has a row for each.
     const rows = store.asConversations(threads)
-    expect(rows.map(r => r.id).sort()).toEqual(['h', 'j', 'o'])
-    const inJunk = rows.find(r => r.id === 'j')!
+    expect(rows.map(r => r.id).sort()).toEqual(['h', 'k', 'o'])
+    const inJunk = rows.find(r => r.id === 'k')!
     expect(inJunk).toMatchObject({ mailbox: 'spam', members: ['j', 'k'] })
     expect(shown(store.readerThread(inJunk, null))).toEqual(['k1', 'j1'])
-    expect(store.rowHolding(rows, 'k')).toBe('j')
+    expect(store.rowHolding(rows, 'j')).toBe('k')
+    // Named by its first thread, not its newest: one arriving there leaves the row being read as it was.
+    expect(store.asConversations([more])[0]!.id).toBe('k')
     store.markRead('h')
     expect([get('w').unread, get('j').unread, get('k').unread]).toEqual([false, true, true])
     store.markRead('j')
@@ -973,8 +975,17 @@ describe('conversations', () => {
     const from = (t: Thread | undefined) => [...store.threadsShowing(t!)].sort()
     expect(from(store.readerThread(inJunk, null))).toEqual(['h'])
     expect(from(store.readerThread(elsewhere, null))).not.toContain('h')
-    // Named by the id alone (a reply), what isn't junk.
+    // Named by the id alone, what isn't junk, unless it is said to be.
     expect(from(store.conversationById('h'))).not.toContain('h')
+    expect(from(store.conversationById('h', null, undefined, true))).toEqual(['h'])
+    // Read in one place, it isn't in the other.
+    const both = [{ ...began, unread: true }, work, reply]
+    store.replaceThreads(both)
+    store.markRead('h', true)
+    expect([get('h').unread, get('w').unread]).toEqual([false, true])
+    store.replaceThreads(both)
+    store.markRead('h')
+    expect([get('h').unread, get('w').unread]).toEqual([true, false])
   })
 
   it('finds the row holding a thread, or a conversation a row stood for before more threads joined it', () => {

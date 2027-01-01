@@ -81,9 +81,10 @@ export const appendOriginal = (state: EditorState, original: string): Transactio
  * whose mailbox was showing. A reply's or forward's may name that account too, "<mode>@<address>:<thread id>"
  * ([answerRoute]); one without it (any saved before) reads the whole conversation. A forward's, once its conversation is
  * here, names the message it forwards (`message`, [forwardRoute]), and says whether its text isn't in it yet (`without`, [withoutText]).
- * A reply's says both only while the text it quotes isn't in it (#140).
+ * A reply's says both only while the text it quotes isn't in it (#140). One begun in Junk says so (`junk`): the id may be
+ * that of a conversation elsewhere too (#850).
  */
-export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string; message?: string; without?: boolean } {
+export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string; message?: string; without?: boolean; junk?: boolean } {
   const at = route.indexOf(':')
   let named = at < 0 ? route : route.slice(0, at)
   const rest = at < 0 ? null : route.slice(at + 1) || null
@@ -111,19 +112,24 @@ export function composeRoute(route: string): { mode: ComposeMode; threadId: stri
     message = decoded(without ? m.slice(0, -1) : m)
     named = `${naming[1]}${named.slice(end)}`
   }
+  const junk = named.endsWith(IN_JUNK)
+  if (junk) named = named.slice(0, -IN_JUNK.length)
   const by = named.indexOf('@')
   const kind = by < 0 ? named : named.slice(0, by)
   const scope = by < 0 ? null : named.slice(by + 1) || null
   const mode: ComposeMode = kind === 'reply' || kind === 'replyAll' || kind === 'forward' ? kind : 'new'
-  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope, ...(message ? { message } : {}), ...(without ? { without } : {}) }
+  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope, ...(message ? { message } : {}), ...(without ? { without } : {}), ...(junk ? { junk } : {}) }
 }
+
+/** Ends what comes after the @ in the route of an answer begun in Junk: no address ends so. */
+const IN_JUNK = ';junk'
 
 /**
  * A reply's or forward's route to the conversation [threadId], from [account]'s own mailbox when one is showing: there
- * the reply answers what that mailbox showed, that account's threads of the conversation only.
+ * the reply answers what that mailbox showed, that account's threads of the conversation only. [junk]: as Junk showed it.
  */
-export const answerRoute = (mode: Exclude<ComposeMode, 'new'>, threadId: string, account: string | null): string =>
-  account ? `${mode}@${account}:${threadId}` : `${mode}:${threadId}`
+export const answerRoute = (mode: Exclude<ComposeMode, 'new'>, threadId: string, account: string | null, junk = false): string =>
+  account || junk ? `${mode}@${account ?? ''}${junk ? IN_JUNK : ''}:${threadId}` : `${mode}:${threadId}`
 
 /**
  * A forward's [route], naming the message it forwards (or a reply's, the one it is still to quote): kept with its draft, so one opened again never takes the text of

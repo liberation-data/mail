@@ -38,6 +38,7 @@ import type { ComposeMode } from './compose'
 import { addressesKept, isCopyOf, isSignedOutOf, whenSignedOut } from './accounts'
 import type { SignedOut } from './accounts'
 import { SOURCE } from './source'
+import { threadById } from './store'
 import { ME } from './data'
 import type { Message, Thread } from './data'
 
@@ -970,7 +971,7 @@ export function editorLines(html: string): string {
  */
 export function elsewhereRoute({ thread, message }: { readonly thread: Thread; readonly message: Message }): string {
   const answers = message.written?.answers
-  return answers && thread.account ? answerRoute('reply', answers.thread, thread.account) : newMessageRoute(thread.account ?? null)
+  return answers && thread.account ? answerRoute('reply', answers.thread, thread.account, threadById(answers.thread)?.mailbox === 'spam') : newMessageRoute(thread.account ?? null)
 }
 
 /** How a draft names a received file it is to have (`received:<its id>`), until it is fetched (sendFiles.ts). */

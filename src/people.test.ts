@@ -94,6 +94,10 @@ describe('the made-up mailbox’s people', () => {
   it('the demo suggests its own', async () => {
     expect((await suggestPeople('te', []))[0]).toEqual({ name: 'Tess Calder', email: 'tess@harbourside.example' })
     expect(peopleIn(THREADS, 'a').length).toBeGreaterThan(0)
+    // Nor anyone only Junk has mail from (#850).
+    const junk = { ...THREADS.find(t => t.mailbox === 'spam')!, messages: [{ ...THREADS.find(t => t.mailbox === 'spam')!.messages[0]!, from: 'kai' }] }
+    expect(peopleIn([{ ...junk, mailbox: 'inbox' }], 'kai').map(p => p.email)).toEqual(['kai@trailclub.example'])
+    expect(peopleIn([junk], 'kai')).toEqual([])
     expect(peopleIn(THREADS, 'a').length).toBeLessThanOrEqual(6)
   })
 })
