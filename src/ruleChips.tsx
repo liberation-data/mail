@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chip, Popover, PopUpButton, TokenField } from '@liberation-data/desk/react'
 import type { PopUpOption } from '@liberation-data/desk/react'
-import { detailOf, personAt } from './addressField'
+import { detailOf } from './addressField'
 import { notAddress, readField } from './addresses'
-import { currentTime, ME, ownAddresses } from './data'
+import { currentTime, ME, ownAddresses, personAt } from './data'
 import { isFieldKey } from './mailHtml'
 import { suggestPeople } from './people'
 import type { Suggested } from './people'
@@ -194,8 +194,8 @@ function fromPerson({ name, email }: Suggested, saved: readonly SavedPerson[]): 
     return { part: 'from', phrases: PARTS.some(p => p !== 'from' && asksFor(asks, p)) ? [] : [phrase], is: f => Boolean(f.from) }
   }
   const address = email.toLowerCase()
-  // Them and no one else: another may have the name too. All their addresses, where the address books know them.
-  const theirs = new Set(ownAddresses().has(address) ? [ME] : [address, ...(holdersOf(saved).get(address)?.addresses ?? [])].map(personAt))
+  // Them and no one else: another may have the name too. All their addresses, where the address books know them, but for one of yours.
+  const theirs = new Set(ownAddresses().has(address) ? [ME] : [address, ...(holdersOf(saved).get(address)?.addresses ?? [])].filter(a => !ownAddresses().has(a)).map(personAt))
   return {
     part: 'from',
     phrases: [...(name ? [`from ${name}`] : []), `from:${email}`],
