@@ -908,7 +908,15 @@ ipcMain.on('mail:clear-page-storage', event => {
 // A sign-in the page saw complete (Google's, Microsoft's, IMAP's, GNOME's): the account's id and address, whose copies
 // are kept again. With a time, an account the service lists as signed in to then: kept again only when that is later
 // than its sign-out (#844), as the list may have been asked for before it (src/accounts.ts signedInTo, heardOf).
-ipcMain.on('mail:signed-in', (event, addresses, at) => fromPage(event) && pageCopies.signedIn(addresses, at ?? null));
+ipcMain.on('mail:signed-in', (event, addresses, at) => {
+  if (!fromPage(event)) return;
+  pageCopies.signedIn(addresses, at ?? null);
+  if (!at && Array.isArray(addresses)) clearer.signedIn(addresses);
+});
+// The accounts asked to be signed out of that no page said were, for a page loaded since (signed-out.cjs).
+ipcMain.on('mail:signing-out', event => {
+  event.returnValue = fromPage(event) ? clearer.unanswered() : [];
+});
 // An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. Its copies'
 // files go (page-copies.cjs), its files opened from Mail, and what Chromium keeps: its cache, which keeps the pictures of
 // mail shown with its pictures loaded, with the cookies those set (signed-out.cjs, #819; Mail's own page keeps none). The

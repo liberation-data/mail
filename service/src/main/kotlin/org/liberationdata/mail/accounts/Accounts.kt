@@ -486,7 +486,7 @@ data class AccountView(
     val sendsAs: List<String> = emptyList(),
     /** Added from GNOME's Online Accounts: signed-out then means removed, or its mail switched off, in GNOME's Settings. */
     val gnome: Boolean = false,
-    /** When a sign-in to it last completed: as the service started, when that was before; null while it is signed out (#844). */
+    /** When a sign-in to it last completed: as the service started, when that was before; null while it is signed out, or while its sign-in from before can't be read, as it may be (#844). */
     val signedInAt: RunTime? = null,
 )
 
@@ -1240,21 +1240,26 @@ class Accounts(
      * Every account in the list, but one being signed out of ([leaving]): its sign-in goes from the keyring a moment before
      * it leaves the list, and in between it would be said to be signed out, which means it needs signing in again (#252).
      */
-    fun all(): List<AccountView> {
+    fun all(): List<AccountView> = listed().accounts
+
+    /** [all], and the ids of those left out as they are being signed out of: that may still fail, and they are listed again then (#844). */
+    data class Listed(val accounts: List<AccountView>, val leaving: Set<String> = emptySet())
+
+    fun listed(): Listed {
         val inGnome = inGnome()
         val views = list.all().map {
             // One the keyring doesn't give now (it is locked, or not open yet) isn't gone, and takes neither the others nor the list with it.
             val asked = peek(it, inGnome)
             val signIn = asked.getOrNull()
             val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null, signedInAt = if (state == "signed-out") null else signedInAt[it.id] ?: clock.start)
+            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null, signedInAt = if (state == "signed-out") null else signedInAt[it.id] ?: clock.start.takeIf { signIn != null })
         }
-        if (views.none { it.state == "signed-out" }) return views
+        if (views.none { it.state == "signed-out" }) return Listed(views)
         // Looked at after the keyring, in this order: one not leaving now either was never signed out of, or its sign-out
         // has ended, and the list read again says how (gone; or still there after a sign-out that failed, signed out).
         val away = views.filter { it.state == "signed-out" && it.id in leaving }.mapTo(HashSet()) { it.id }
         val listed = list.all().mapTo(HashSet()) { it.id }
-        return views.filter { it.state != "signed-out" || (it.id !in away && it.id in listed) }
+        return Listed(views.filter { it.state != "signed-out" || (it.id !in away && it.id in listed) }, away)
     }
 
     /** The ids of the accounts whose mail is shown: every account in the list. */
@@ -1454,7 +1459,6 @@ class Accounts(
     /** The work of [entry], whose sign-in was just kept. The window is told, as it may have given up waiting for it, or be a new one (#844). */
     private fun startKept(entry: AccountEntry) = try {
         signedInAt[entry.id] = clock.next()
-        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(entry.id))
         // Until its work has it ([replaceWork]).
         outdated += entry.id
         start(entry)
@@ -1465,6 +1469,9 @@ class Accounts(
         // Kept and listed, so it starts once it is given back; any work with the sign-in before goes on until then. The person is told it failed, as before.
         keyring.later(::startUnstarted)
         throw e
+    } finally {
+        // Once its work is the new one: that before may say its sign-in was refused.
+        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(entry.id))
     }
 
     /**

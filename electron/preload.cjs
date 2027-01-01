@@ -51,6 +51,8 @@
 //   signedOut(id, copies, at)  an account was signed out of, at that time of the service's (null: not known): the app drops its cache and the files opened from [id]'s mail
 //                   (#819), and deletes the copies kept under each of [copies] (its id, and its address when no other
 //                   account has that)
+//   signingOut()    the accounts asked to be signed out of in this run that no page said were (signedOut): one may have
+//                   loaded again before the answer
 //   signedIn(accounts, at)  a sign-in completed: [the account's id, its address]. The app keeps copies under them again, the
 //                   only thing that does after signedOut (src/accounts.ts signedInTo). With a time, an account listed as
 //                   signed in to then: only when that is later than its signedOut (#844)
@@ -193,6 +195,7 @@ contextBridge.exposeInMainWorld('mailNative', {
     },
   },
   clearPageStorage: () => ipcRenderer.sendSync('mail:clear-page-storage') === true,
+  signingOut: () => ipcRenderer.sendSync('mail:signing-out') ?? [],
   signedIn: (accounts, at) => {
     const time = timeOf(at);
     // One that can't be read is none, which would say that a sign-in completed.

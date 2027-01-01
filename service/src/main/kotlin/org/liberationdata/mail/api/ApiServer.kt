@@ -787,13 +787,13 @@ class ApiServer(
     /**
      * GET /api/accounts: each account, whether Mail can sign in from the app (to Google: canSignIn; to Microsoft:
      * canSignInMicrosoft), and the latest sign-in's progress. `now` is when they were listed ([RunTime]), and each one's
-     * `signedInAt` when it was last signed in to.
+     * `signedInAt` when it was last signed in to; `leaving`, those left out as they are being signed out of ([Accounts.Listed]).
      */
     private fun accountsJson(): Map<String, Any?> {
         // First: one signed in to as they are listed is later than this, or among them.
         val now = accounts?.now()
-        val list = accounts?.all() ?: shown().map { AccountView(it, Ids.emailOf(it), null, "signed-in") }
-        return mapOf("accounts" to list, "now" to now, "keyring" to (accounts?.keyringState ?: KeyringState.OPEN).json, "left" to accounts?.leftSignIns().orEmpty(), "canSignIn" to (accounts?.canSignIn == true), "canSignInMicrosoft" to (accounts?.canSignInMicrosoft == true), "signIn" to accounts?.signInState)
+        val (list, leaving) = accounts?.listed() ?: Accounts.Listed(shown().map { AccountView(it, Ids.emailOf(it), null, "signed-in") })
+        return mapOf("accounts" to list, "leaving" to leaving, "now" to now, "keyring" to (accounts?.keyringState ?: KeyringState.OPEN).json, "left" to accounts?.leftSignIns().orEmpty(), "canSignIn" to (accounts?.canSignIn == true), "canSignInMicrosoft" to (accounts?.canSignInMicrosoft == true), "signIn" to accounts?.signInState)
     }
 
     /**

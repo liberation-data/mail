@@ -340,6 +340,11 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     expect(sent).toEqual([['mail:signed-in', ['gmail:ada@example.org', 'ada@example.org'], null], ['mail:signed-in', [], null]])
   })
 
+  it('asks the app for the sign-outs no page said were done (#844)', () => {
+    expect(load({ answers: { 'mail:signing-out': () => ['imap:Ada@Example.org'] } }).native.signingOut()).toEqual(['imap:Ada@Example.org'])
+    expect(load({ answers: { 'mail:signing-out': () => null } }).native.signingOut()).toEqual([])
+  })
+
   it('tells when an account was signed out of, or is listed as signed in to, and nothing of a sign-in at a time it can’t read (#844)', () => {
     const { native, sent } = load()
     const at = { started: 100, run: 'r', n: 3 }

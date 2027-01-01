@@ -671,12 +671,12 @@ class AccountsTest {
         fun later(a: RunTime?, b: RunTime?) = a!!.run == b!!.run && a.n > b.n
         fun at(a: Accounts) = a.all().single().signedInAt
         val ada = Ids.account("ada@example.org")
-        val told = mutableListOf<Set<String>>()
-        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids }
         val accounts = accounts()
+        val told = mutableListOf<Pair<Set<String>, Boolean>>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids to (accounts.run(ada) != null) }
         accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
         val first = at(accounts)
-        assertTrue(setOf(ada) in told, "a window that gave up waiting for it asks again")
+        assertEquals(listOf(setOf(ada) to true), told, "a window that gave up waiting for it asks again, and is told how its new work is")
         val out = accounts.signOut(ada)!!.at
         assertTrue(later(out, first))
         assertEquals(out, accounts.now(), "a list without it is no earlier than its sign-out")
@@ -689,6 +689,29 @@ class AccountsTest {
         // Signed out, as its sign-in is gone: none.
         secrets.delete("ada@example.org")
         assertEquals(null, at(next))
+    }
+
+    /** Listed again signed out (#839), say, in a run after its sign-out: a locked keyring is no word of a sign-in since. */
+    @Test
+    fun `an account whose sign-in can't be read says no time it was signed in to, but that of a sign-in in this run (#844)`() {
+        val locked = object : Secrets by secrets {
+            @Volatile var on = true
+            override fun get(name: String) = if (on) throw KeyringNotOpenException(KeyringState.LOCKED) else secrets.get(name)
+            override fun peek(name: String) = get(name)
+        }
+        AccountList(dir.resolve("accounts.json")).save(listOf(AccountEntry("ada@example.org")))
+        val accounts = Accounts(
+            store, keyringOf(locked), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        fun ada() = accounts.all().single().let { it.state to it.signedInAt?.n }
+        assertEquals("signed-in" to null, ada())
+        locked.on = false
+        assertEquals("signed-out" to null, ada())
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        assertEquals("signed-in" to 1L, ada())
+        locked.on = true
+        assertEquals("signed-in" to 1L, ada())
     }
 
     @Test
@@ -837,16 +860,20 @@ class AccountsTest {
         var asked = false
         var listed: List<String>? = null
         var between: List<Pair<String, String>>? = null
+        var leaving: Set<String>? = null
         store.arriving = {
             if (!asked && secrets.get("ada@example.org") == null) {
                 asked = true
                 listed = accounts.ids()
                 between = accounts.all().map { it.id to it.state }
+                leaving = accounts.listed().leaving
             }
         }
         assertTrue(accounts.remove(ada))
         assertEquals(listOf(ada, bob), listed)
         assertEquals(listOf(bob to "signed-in"), between)
+        assertEquals(setOf(ada), leaving, "the app is told it may still be listed again (#844)")
+        assertEquals(emptySet(), accounts.listed().leaving)
         assertEquals(listOf(bob to "signed-in"), accounts.all().map { it.id to it.state })
     }
 

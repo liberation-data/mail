@@ -14,7 +14,7 @@ import { rewritePageStorage } from './pageStorage'
 
 export interface AccountJson {
   readonly id: string
-  /** When a sign-in to it last completed (#844); none while it is signed out, or from a service from before. */
+  /** When a sign-in to it last completed (#844); none while it is signed out, or can't be told to be signed in to (its keyring locked), or from a service from before. */
   readonly signedInAt?: RunTime | null
   readonly email: string
   readonly name: string | null
@@ -108,6 +108,8 @@ export interface AccountsJson {
   readonly accounts: readonly AccountJson[]
   /** When they were listed: a sign-in to one not among them is later. A service from before gives none. */
   readonly now?: RunTime | null
+  /** The ids of those left out as they are being signed out of (#252): that may still fail, and they are listed again then. */
+  readonly leaving?: readonly string[]
   readonly keyring?: KeyringState
   /** The entries of accounts signed out of that the keyring, open, didn't let go of (#843); a service from before gives none. */
   readonly left?: readonly string[]
@@ -130,6 +132,8 @@ interface Native {
    * [SignedOut]), and keeps none of them until a sign-in to it completes ([signedIn]).
    */
   readonly signedOut?: (id: string, copies: readonly string[], at: RunTime | null) => void
+  /** The ids, as the service has them, of the accounts asked to be signed out of in this run of the app that no page said were ([signedOut]). */
+  readonly signingOut?: () => readonly string[]
   /**
    * A sign-in completed ([signedInTo]): the account's id and address, lowercased. The app keeps copies under them again.
    * With [at], an account the service lists as signed in to then: it lifts what [signedOut] refuses only when that is later
@@ -175,8 +179,12 @@ const later = (a: RunTime | null | undefined, b: RunTime | null | undefined): bo
  * time, and never takes it out. Mail starting again starts with none.
  */
 const signedOutOf = new Map<string, RunTime | null>()
-/** Those whose sign-out gave no answer, by id lowercased, each as the service has it: signed out of once it lists them no more ([refreshAccounts]). */
-const unanswered = new Map<string, string>()
+/**
+ * Those whose sign-out gave no answer, or failed, by id lowercased, each as the service has it: signed out of once it lists
+ * them no more, and they aren't on their way out, which may fail yet ([refreshAccounts]). With those an earlier page asked
+ * for, as it may have loaded again before the answer: the desktop app remembers them.
+ */
+const unanswered = new Map<string, string>((native()?.signingOut?.() ?? []).map(id => [id.toLowerCase(), id]))
 /** The time the desktop app was last told each account was signed in to at ([heardOf]). */
 const toldAt = new Map<string, string>()
 
@@ -339,7 +347,7 @@ export async function refreshAccounts(fetcher: typeof fetch = fetch): Promise<Ac
       // Before anyone hears of the accounts: what they keep then is kept.
       heardOf(next)
       set(next)
-      for (const id of [...unanswered.values()]) if (!next.accounts.some(a => a.id === id)) dropKept(id, next.now ?? null)
+      for (const id of [...unanswered.values()]) if (!next.accounts.some(a => a.id === id) && !next.leaving?.includes(id)) dropKept(id, next.now ?? null)
     }
     return known
   } catch {

@@ -15,17 +15,22 @@ describe('a sign-in the page didn’t see finish', () => {
   const at = (n: number, started = 100, run = 'run-b'): RunTime => ({ started, run, n })
   let listed: { id: string; signedInAt: RunTime | null }[]
   let now: RunTime
+  let leaving: string[]
+  /** The app's note of the sign-outs asked for and not said to be done, as electron/signed-out.cjs keeps it. */
+  let underWay: string[]
   let signOutAnswers: () => Response | Promise<Response>
   let signIn: object | null
   /** What the app holds back: the accounts refused, as electron/page-copies.cjs does. */
   let refused: () => boolean
-  const answer = () => Response.json({ accounts: listed.map(a => ({ ...a, email: ADA, name: null, state: a.signedInAt ? 'signed-in' : 'signed-out', provider: 'gmail', contacts: null })), now, canSignIn: true, signIn })
+  const answer = () => Response.json({ accounts: listed.map(a => ({ ...a, email: ADA, name: null, state: a.signedInAt ? 'signed-in' : 'signed-out', provider: 'gmail', contacts: null })), now, leaving, canSignIn: true, signIn })
 
   beforeEach(async () => {
     vi.resetModules()
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     listed = [{ id: ID, signedInAt: at(1) }]
     now = at(1)
+    leaving = []
+    underWay = []
     signIn = null
     signOutAnswers = () => {
       listed = []
@@ -34,7 +39,10 @@ describe('a sign-in the page didn’t see finish', () => {
     }
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/accounts') return answer()
-      if (init?.method === 'DELETE') return signOutAnswers()
+      if (init?.method === 'DELETE') {
+        underWay = [ID]
+        return signOutAnswers()
+      }
       if (url.startsWith('/api/threads')) return Response.json({ threads: [], next: null, me: null, mine: [] })
       return Response.json({})
     }))
@@ -46,7 +54,11 @@ describe('a sign-in the page didn’t see finish', () => {
     const copies = createPageCopies(mkdtempSync(join(tmpdir(), 'sign-in-times-')))
     refused = () => !copies.put('draft', 'd-1', ADA, '{}')
     vi.stubGlobal('mailNative', {
-      signedOut: (_id: string, accounts: string[], time: RunTime | null) => accounts.forEach(a => copies.eraseAccount(a, time)),
+      signedOut: (id: string, accounts: string[], time: RunTime | null) => {
+        underWay = underWay.filter(u => u !== id)
+        accounts.forEach(a => copies.eraseAccount(a, time))
+      },
+      signingOut: () => underWay,
       signedIn: (accounts: string[], time?: RunTime) => copies.signedIn(accounts, time ?? null),
       startSignIn: async () => ({ ok: true }),
     })
@@ -134,6 +146,55 @@ describe('a sign-in the page didn’t see finish', () => {
     listed = [{ id: ID, signedInAt: at(1, 200, 'run-c') }]
     await refreshAccounts()
     expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
+  })
+
+  it('a sign-out that failed isn’t taken to have happened while the service has the account on its way out (#252)', async () => {
+    const { signOut, refreshAccounts, isSignedOutOf } = await page()
+    const was = listed
+    signOutAnswers = () => {
+      // Its answer lost, and still under way.
+      listed = []
+      leaving = [ID]
+      return Response.json({ error: 'The Mail service did not answer (TimeoutError)' }, { status: 502 })
+    }
+    await signOut(ID)
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
+    // It failed: listed again. Then tried again, and done.
+    leaving = []
+    listed = was
+    await refreshAccounts()
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
+    listed = []
+    now = at(4)
+    await refreshAccounts()
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([true, true])
+  })
+
+  it('a sign-out asked for by a page that loaded again before its answer counts once the account is listed no more', async () => {
+    const first = await page()
+    let answered: (r: Response) => void = () => {}
+    signOutAnswers = () => new Promise<Response>(r => (answered = r))
+    void first.signOut(ID)
+    await vi.waitFor(() => expect(underWay).toEqual([ID]))
+    // The page since: the service still has it, then has it on its way out.
+    const { refreshAccounts, isSignedOutOf } = await page()
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
+    listed = []
+    leaving = [ID]
+    await refreshAccounts()
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
+    leaving = []
+    now = at(2)
+    await refreshAccounts()
+    expect([isSignedOutOf(ADA, ID), refused(), underWay]).toEqual([true, true, []])
+    // A sign-in since lifts it, and a list from before doesn't.
+    listed = [{ id: ID, signedInAt: at(1) }]
+    await refreshAccounts()
+    expect(refused()).toBe(true)
+    listed = [{ id: ID, signedInAt: at(3) }]
+    await refreshAccounts()
+    expect([isSignedOutOf(ADA, ID), refused()]).toEqual([false, false])
+    answered(Response.json({ revoked: true, at: at(2) }))
   })
 
   it('with no time from the service, is only one the page saw finish', async () => {
