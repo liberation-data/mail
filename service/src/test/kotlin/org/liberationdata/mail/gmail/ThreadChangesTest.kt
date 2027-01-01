@@ -130,7 +130,9 @@ class ThreadChangesTest {
         assertTrue("TRASH" in gmail.getValue("gm2"))
         assertEquals(listOf("gm2"), store.messagesOf(listOf(binned)).map { it.providerId })
         // To the Trash again, and each other thing that can be asked of the row.
-        for (change in listOf(ThreadChange(mailbox = "trash"), ThreadChange(unread = true), ThreadChange(flagged = true), ThreadChange(unread = false, flagged = false))) {
+        val inPlace = listOf(ThreadChange(mailbox = "trash"), ThreadChange(mailbox = "spam"), ThreadChange(unread = true), ThreadChange(flagged = true), ThreadChange(unread = false, flagged = false)) +
+            ThreadChange.QUIET.map { ThreadChange(quiet = it) }
+        for (change in inPlace) {
             changes().apply(binned, change)
             assertEquals("trash", store.thread(binned)!!.mailbox)
             assertTrue("TRASH" in gmail.getValue("gm2"), "$change")
@@ -145,10 +147,13 @@ class ThreadChangesTest {
 
     @Test
     fun `the one thing Mail deletes for good in Gmail is a draft's copy, never a message or a conversation`() {
-        val client = Files.readString(java.nio.file.Path.of("src/main/kotlin/org/liberationdata/mail/gmail/GmailClient.kt"))
+        val gmailCode = java.io.File("src/main/kotlin/org/liberationdata/mail/gmail")
+        val client = gmailCode.resolve("GmailClient.kt").readText()
+        val all = gmailCode.walk().filter { it.isFile }.joinToString("\n") { it.readText() }
         assertEquals(listOf("/drafts/"), Regex("\"DELETE\", \"(/[a-z]+/)").findAll(client).map { it.groupValues[1] }.toList())
-        assertEquals(1, Regex("\"DELETE\"").findAll(client).count())
-        assertEquals(false, "batchDelete" in client)
+        // The one DELETE in all of Mail's Gmail code, however it is built; batchDelete is a POST.
+        assertEquals(1, Regex("\"DELETE\"|\\.DELETE\\(").findAll(all).count())
+        assertEquals(false, "batchDelete" in all)
     }
 
     @Test
