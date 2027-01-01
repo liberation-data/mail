@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addPeople, knownPeople, ME, person } from './data'
 import { replyRecipients } from './compose'
 import { draftFromElsewhere } from './drafts'
-import { isDomainIcon, SOURCE, toThreads } from './source'
+import { isDomainIcon, refreshThreads, SOURCE, toThreads } from './source'
 import type { HitJson, MediaJson, ThreadJson, ThreadsJson } from './source'
 
 // A made-up page as the Mail service answers /api/threads.
@@ -55,22 +55,19 @@ describe('the Mail service as a source', () => {
     expect(replyRecipients('replyAll', own)).toEqual({ to: 'ada@example.org, bo@example.net', cc: 'cy@example.net' })
   })
 
-  it('whom only Junk names is shown by that name and no more, and a name given there never takes another’s place (#850)', () => {
+  it('whom only Junk names is shown by that name and no more, and a name given there never takes another’s place (#850)', async () => {
     const from = (id: string, mailbox: string, email: string, name: string) =>
       thread({ id, mailbox, messages: [{ ...thread({}).messages[1]!, id: `${id}-m`, from: { email, name } }] })
-    const take = (...threads: ThreadJson[]) => {
-      const { people, junkPeople } = toThreads([{ me: 'me@example.com', threads, next: null }])
-      addPeople(people)
-      addPeople(junkPeople, true)
-    }
+    const take = (...threads: ThreadJson[]) =>
+      refreshThreads(threads.map(t => t.id), vi.fn(async () => Response.json({ me: 'me@example.com', threads, next: null })) as unknown as typeof fetch)
     const known = (email: string) => knownPeople().some(p => p.email === email)
-    take(from('a', 'inbox', 'gus@bank.example', 'Gus Hale'))
-    take(from('b', 'spam', 'gus@bank.example', 'Prize Office'), from('c', 'spam', 'win@prizes.example', 'Prizes'))
+    await take(from('a', 'inbox', 'gus@bank.example', 'Gus Hale'))
+    await take(from('b', 'spam', 'gus@bank.example', 'Prize Office'), from('c', 'spam', 'win@prizes.example', 'Prizes'))
     expect(person('gus@bank.example').name).toBe('Gus Hale')
     expect(person('win@prizes.example').name).toBe('Prizes')
     expect([known('gus@bank.example'), known('win@prizes.example')]).toEqual([true, false])
     // In one answer too, whichever comes first; and out of Junk, they are someone as any other.
-    take(from('d', 'spam', 'ivy@bank.example', 'Prize Office'), from('e', 'inbox', 'ivy@bank.example', 'Ivy Lunn'), from('c', 'inbox', 'win@prizes.example', 'Prizes'))
+    await take(from('d', 'spam', 'ivy@bank.example', 'Prize Office'), from('e', 'inbox', 'ivy@bank.example', 'Ivy Lunn'), from('c', 'inbox', 'win@prizes.example', 'Prizes'))
     expect(person('ivy@bank.example').name).toBe('Ivy Lunn')
     expect(known('win@prizes.example')).toBe(true)
   })
