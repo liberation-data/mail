@@ -19,9 +19,8 @@ import { createDesk, isHostWindow } from '@liberation-data/desk'
 import { Button, DeskShell, Loading } from '@liberation-data/desk/react'
 import '@liberation-data/desk/desk.css'
 import './mail.css'
+import { RELEASE } from './version'
 import art from './assets/splash-art.webp'
-
-declare const __MAIL_VERSION__: string
 
 /** The website's tagline (liberation-data.com/mail). */
 export const TAGLINE = 'Your mail. A little more intelligent.'
@@ -57,7 +56,8 @@ interface Native {
 
 export function Splash({ failure, version, edge = 0, leaving = false, onShowLog, onQuit, onTryAgain }: {
   failure: StartFailure | null
-  version: string
+  /** Null: run from source, a development build (#845). */
+  version: string | null
   /** Drawn this far inside the window, with corners and a shadow of its own (Linux); 0 fills the window. */
   edge?: number
   /** Fading out, Mail's window having shown. */
@@ -91,7 +91,7 @@ export function Splash({ failure, version, edge = 0, leaving = false, onShowLog,
           ) : (
             <footer className="splash-footer">
               <Loading label="Starting Mail" slow="Opening your mailbox. A large one takes a few seconds." size="small" className="splash-loading" />
-              <span className="splash-version">Version {version}</span>
+              <span className="splash-version">{version === null ? 'Development build' : `Version ${version}`}</span>
               <span className="splash-progress" aria-hidden="true" />
             </footer>
           )}
@@ -125,7 +125,7 @@ export function SplashPage({ native }: { native: Native | undefined }) {
   return (
     <Splash
       failure={failure}
-      version={__MAIL_VERSION__}
+      version={RELEASE}
       edge={splashEdge(location.search)}
       leaving={leaving}
       {...(native?.showLog ? { onShowLog: () => native.showLog?.() } : {})}

@@ -40,13 +40,20 @@ function createClearer({ note, session, logError = () => {} }) {
       logError('Noting a sign-out:', error);
     }
   };
+  /**
+   * Those asked for in this run that the page hasn't said are done: it may have loaded again before the answer, and the next
+   * page is to know, as the account goes once the service lists it no more (#844, src/accounts.ts `unanswered`).
+   */
+  const unanswered = new Set();
   /** A sign-out of [account] is asked for. Signing out goes on whether or not this can be written. */
   function noted(account) {
+    unanswered.add(account);
     underWay.add(account);
     write();
   }
   /** Clears it now, as [accounts] have been signed out of. They stay noted when that fails, as does any other under way. */
   async function clear(...accounts) {
+    for (const account of accounts) unanswered.delete(account);
     const ses = session();
     try {
       // What the page dropped from its storage is written now, not when Chromium next gets to it.
@@ -69,7 +76,7 @@ function createClearer({ note, session, logError = () => {} }) {
    * say): one signed in failed to be, or was signed in to again since, and an editor may have its files open.
    */
   const signedOut = accounts => cutOff.filter(id => !Array.isArray(accounts) || !accounts.some(a => a?.id === id && a.state !== 'signed-out'));
-  return { noted, clear, signedOut, clearLeft };
+  return { noted, clear, signedOut, clearLeft, unanswered: () => [...unanswered] };
 }
 
 module.exports = { createClearer, signsOut };

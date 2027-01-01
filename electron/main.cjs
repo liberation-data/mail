@@ -129,6 +129,9 @@ let stoppedUnseen = null;
  */
 const timings = { splashShown: null, serviceAnswered: null, windowShown: null };
 
+// The preload's mailNative.packaged, for the windows: which version they say (src/version.ts, #845).
+const PACKAGED_ARG = app.isPackaged ? ['--mail-packaged'] : [];
+
 /** Where the service's files are: the app's resources when packaged, else this checkout (staged, then installDist). */
 const roots = () => (app.isPackaged ? [process.resourcesPath] : [__dirname, ROOT]);
 
@@ -439,7 +442,7 @@ function createSplash(url = splashUrl(null, { edge: splashEdge(process.platform)
     ...options,
     ...splashPosition(process.platform, options, screen.getPrimaryDisplay().workArea),
     icon: ICON,
-    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
+    webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.cjs'), additionalArguments: PACKAGED_ARG },
   });
   const watched = watchSplash(win, { quit: () => app.quit(), fade: fadeSplash, logError });
   splash = watched;
@@ -524,7 +527,7 @@ function createWindow(url) {
       sandbox: true,
       preload: path.join(__dirname, 'preload.cjs'),
       // The preload's mailNative.swipeLog: the page records its swipes (MAIL_SWIPE_LOG, below).
-      additionalArguments: SWIPE_LOG ? ['--mail-swipe-log'] : [],
+      additionalArguments: [...PACKAGED_ARG, ...(SWIPE_LOG ? ['--mail-swipe-log'] : [])],
       // The sounds for new and sent mail (src/sounds.ts) play with no click in the window first.
       autoplayPolicy: 'no-user-gesture-required',
     },
@@ -906,17 +909,22 @@ ipcMain.on('mail:clear-page-storage', event => {
   ).finally(() => clearTimeout(late));
 });
 // A sign-in the page saw complete (Google's, Microsoft's, IMAP's, GNOME's): the account's id and address, whose copies
-// are kept again. Only this lifts a sign-out's refusal, never the accounts the page lists (src/accounts.ts signedInTo).
-ipcMain.on('mail:signed-in', (event, addresses) => fromPage(event) && pageCopies.signedIn(addresses));
+// are kept again. With a time, an account the service lists as signed in to then: kept again only when that is later
+// than its sign-out (#844), as the list may have been asked for before it (src/accounts.ts signedInTo, heardOf).
+ipcMain.on('mail:signed-in', (event, addresses, at) => fromPage(event) && pageCopies.signedIn(addresses, at ?? null));
+// The accounts asked to be signed out of that no page said were, for a page loaded since (signed-out.cjs).
+ipcMain.on('mail:signing-out', event => {
+  event.returnValue = fromPage(event) ? clearer.unanswered() : [];
+});
 // An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. Its copies'
 // files go (page-copies.cjs), its files opened from Mail, and what Chromium keeps: its cache, which keeps the pictures of
 // mail shown with its pictures loaded, with the cookies those set (signed-out.cjs, #819; Mail's own page keeps none). The
 // page then has its localStorage cleared and written again ('mail:clear-page-storage').
-ipcMain.on('mail:signed-out', (event, account, copies) => {
+ipcMain.on('mail:signed-out', (event, account, copies, at) => {
   if (!fromPage(event)) return;
   // The copies kept under its id, and under its address when no other account has that (the page tells): none kept
   // under them again until a sign-in to it completes ('mail:signed-in'), or Mail starts again.
-  for (const c of Array.isArray(copies) ? copies : []) if (typeof c === 'string') pageCopies.eraseAccount(c);
+  for (const c of Array.isArray(copies) ? copies : []) if (typeof c === 'string') pageCopies.eraseAccount(c, at ?? null);
   // The account's id as the service has it: the note of sign-outs under way and the opened files name it so.
   if (typeof account !== 'string') return;
   void clearer.clear(account).catch(error => logError('Clearing the cache after a sign-out:', error));
@@ -988,7 +996,7 @@ async function runE2E(win) {
     const fromPageResult = await win.webContents.executeJavaScript(`(async () => {
       // The light status, as the app asks for it: the counts aren't shown anywhere.
       const res = await fetch('/api/sync/status?light=1');
-      return { status: res.status, body: await res.json(), title: document.title, native: typeof window.mailNative,
+      return { status: res.status, body: await res.json(), title: document.title, native: typeof window.mailNative, saysPackaged: window.mailNative?.packaged,
         signIn: await window.mailNative?.signIn(), service: await window.mailNative?.service(),
         menubar: !!document.querySelector('[role="menubar"]') };
     })()`);

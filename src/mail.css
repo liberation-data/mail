@@ -86,6 +86,12 @@ textarea {
   transform: translateX(-50%);
 }
 
+/* A Mail run from source: its commit where Desk's About has the version, set as that is (#845). */
+.about-build {
+  display: block;
+  margin-bottom: var(--desk-space-1);
+}
+
 .about-icon {
   /* The app's own icon, which draws its rounded square and margin. */
   inline-size: 96px;
@@ -2477,6 +2483,8 @@ button.attached-open:focus-visible {
 .fornax-restart-sheet :is(p, ul) { margin: 0; }
 .fornax-restart-activity { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
 .signin-status { margin: 0; color: var(--desk-muted); }
+/* Given the focus by Mail, as what had it goes: read out, and nothing to press. */
+.signin-status:focus { outline: none; }
 .signin-status.bad { color: var(--desk-bad); }
 .account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }
 /* Each account is a group; Add account and its note sit apart from them, and together. */
@@ -2759,6 +2767,20 @@ button.attached-open:focus-visible {
 
 .keyring-notice p {
   margin: 0;
+}
+
+/* The old sign-ins the keyring still has, and what came of removing them. */
+.keyring-left {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+  font-size: var(--desk-text-small);
+}
+
+/* A long address wraps, rather than push the button out of the window. */
+.keyring-left p {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* A meeting invitation over its message (inviteBanner.tsx): what, when, where, who, and the answers. */

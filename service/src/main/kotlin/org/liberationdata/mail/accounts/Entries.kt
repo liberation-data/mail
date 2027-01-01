@@ -9,12 +9,15 @@ internal interface Entries {
     fun get(name: String): String?
     /** Throws [PasswordAccessException] if it isn't kept. */
     fun set(name: String, value: String)
-    /** False where the keyring says there is none, or refuses: which, it doesn't say. Throws [PasswordAccessException] where it is seen to be there still. */
+    /** False where the keyring says there is none, or refuses and doesn't say which. Throws [PasswordAccessException] where it is seen to refuse, or to have it still. */
     fun delete(name: String): Boolean
 }
 
-/** java-keyring's, under [service]. */
-internal class LibraryEntries(private val keyring: Keyring, private val service: String) : Entries {
+/**
+ * java-keyring's, under [service]. It throws the same for an entry that isn't there and one it couldn't delete; on a [mac]
+ * its words differ, so one the Keychain refuses isn't taken for gone (#843). Words it doesn't know count as a refusal.
+ */
+internal class LibraryEntries(private val keyring: Keyring, private val service: String, private val mac: Boolean = System.getProperty("os.name").startsWith("Mac")) : Entries {
     override fun get(name: String): String? = try {
         keyring.getPassword(service, name)
     } catch (_: PasswordAccessException) {
@@ -26,8 +29,14 @@ internal class LibraryEntries(private val keyring: Keyring, private val service:
     override fun delete(name: String): Boolean = try {
         keyring.deletePassword(service, name)
         true
-    } catch (_: PasswordAccessException) {
+    } catch (e: PasswordAccessException) {
+        if (mac && NONE !in e.message.orEmpty()) throw e
         false
+    }
+
+    private companion object {
+        /** In what java-keyring (ModernOsxKeychainBackend) says where there is no entry. */
+        const val NONE = "No stored credentials match"
     }
 }
 

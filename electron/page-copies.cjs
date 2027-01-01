@@ -38,6 +38,12 @@ function folderOf(account) {
   return crypto.createHash('sha256').update(account.toLowerCase()).digest('hex').slice(0, 32);
 }
 
+/**
+ * Whether the service's time `a` is later than `b` (its RunTime: { started, run, n }; src/accounts.ts has the same). Not
+ * when either isn't known, nor of two runs that started at once: then a sign-out goes on refusing.
+ */
+const later = (a, b) => !!a && !!b && (a.run === b.run ? a.n > b.n : a.started > b.started);
+
 const valid = (kind, id) => KINDS.has(kind) && typeof id === 'string' && ID.test(id);
 
 /**
@@ -45,15 +51,16 @@ const valid = (kind, id) => KINDS.has(kind) && typeof id === 'string' && ID.test
  * true, or false when it couldn't be (logged); `adopt(copies)`: copies the page kept in localStorage before (#814),
  * each written unless one of its kind and id is kept already, true once all are (one of an account erased is dropped;
  * when one can't be, none written by it stays);
- * `get(kind, id)`: the value kept, or null; `remove(kind, id)`; `eraseAccount(account)`: every copy kept under that
- * account (an id or an address), and none kept under it again until `signedIn(accounts)`, a sign-in completed, names it.
+ * `get(kind, id)`: the value kept, or null; `remove(kind, id)`; `eraseAccount(account, when)`: every copy kept under that
+ * account (an id or an address), and none kept under it again until `signedIn(accounts, at)` names it: a sign-in
+ * completed, or, with `at`, one listed as signed in to then, which counts only when that is later than the sign-out.
  */
 function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {}) {
   /** Where each copy is, by `<kind>-<id>`: its account's folder. Read from the disk at the first use. */
   let where = null;
   let made = 0;
-  /** The folders of the accounts erased since Mail started, and not signed in to again. */
-  const erased = new Set();
+  /** The folders of the accounts erased since Mail started, and not signed in to again, each with when it was signed out of (null: not known). */
+  const erased = new Map();
 
   const syncFolder = folder => {
     try {
@@ -228,10 +235,10 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
       if (folder === undefined) return;
       if (remove(path.join(dir, folder, `${key}.json`))) index().delete(key);
     },
-    eraseAccount(account) {
+    eraseAccount(account, when = null) {
       const folder = folderOf(account);
       if (folder === null || folder === 'none') return;
-      erased.add(folder);
+      erased.set(folder, when);
       for (const [key, f] of index()) if (f === folder) index().delete(key);
       const at = path.join(dir, folder);
       // Renamed first, so a crash while it is deleted leaves a folder the next start deletes, not part of the account's.
@@ -257,9 +264,9 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
         logError('An account’s copies could not be deleted:', error);
       }
     },
-    signedIn(accounts) {
+    signedIn(accounts, at = null) {
       if (!Array.isArray(accounts)) return;
-      for (const a of accounts) if (typeof a === 'string' && a) erased.delete(folderOf(a));
+      for (const a of accounts) if (typeof a === 'string' && a && (at === null || later(at, erased.get(folderOf(a))))) erased.delete(folderOf(a));
     },
   };
 }

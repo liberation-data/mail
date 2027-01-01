@@ -52,6 +52,7 @@ import { ServiceAccountsSettings, Welcome } from './accountsView'
 import { saveFields } from './keptField'
 import { ServiceModelsSettings } from './modelsView'
 import { nativeUpdates } from './updates'
+import { developmentBuild, RELEASE } from './version'
 import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setNewestFirst, useNewestFirst } from './readingPrefs'
 import { playSound } from './sounds'
@@ -649,14 +650,17 @@ function AccountsSettings() {
   )
 }
 
-/** package.json's version, put in by vite.config.ts: a release build's is its tag's. */
-declare const __MAIL_VERSION__: string
-
 const APP: DeskApp = {
   name: 'Liberation Mail',
   icon: <img className="about-icon" src={appIcon} alt="" />,
-  version: __MAIL_VERSION__,
-  description: 'Mail that stays on your computer, with search that understands you.',
+  // A release's only (#845): a Mail run from source says its commit there instead.
+  ...(RELEASE === null ? {} : { version: RELEASE }),
+  description: (
+    <>
+      {RELEASE === null && <span className="about-build desk-text-muted">{developmentBuild()}</span>}
+      Mail that stays on your computer, with search that understands you.
+    </>
+  ),
   links: [
     { label: 'Website', url: 'https://liberation-data.com/mail/' },
     { label: 'Source code', url: 'https://github.com/liberation-data/mail' },

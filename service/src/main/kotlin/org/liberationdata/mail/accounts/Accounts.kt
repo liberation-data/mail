@@ -486,6 +486,8 @@ data class AccountView(
     val sendsAs: List<String> = emptyList(),
     /** Added from GNOME's Online Accounts: signed-out then means removed, or its mail switched off, in GNOME's Settings. */
     val gnome: Boolean = false,
+    /** When a sign-in to it last completed: as the service started, when that was before; null while it is signed out, or while its sign-in from before can't be read, as it may be (#844). */
+    val signedInAt: RunTime? = null,
 )
 
 /**
@@ -767,6 +769,13 @@ class Accounts(
     /** The accounts with a newer sign-in kept than their work has, as it couldn't be read back ([startKept]): started again though at work. */
     private val outdated = HashSet<String>()
 
+    private val clock = RunClock()
+    /** When a sign-in to each account last completed in this run ([AccountView.signedInAt]), until it is signed out of. */
+    private val signedInAt = ConcurrentHashMap<String, RunTime>()
+
+    /** Before the accounts are listed ([all]): a sign-in to one not among them is later than this. */
+    fun now(): RunTime = clock.now()
+
     init {
         // The window's mail names its sender's photo: told whose are new, as the address books are read (#828).
         for (books in listOfNotNull(addressBooks, computerContacts)) books.photosChanged { store.changes.publish(Changes.Kind.PHOTOS, it) }
@@ -778,18 +787,19 @@ class Accounts(
         }
     }
 
-    /** What [Keyring.later] does for the [unstarted]. The window is told if any starts. */
+    /** What [Keyring.later] does for the [unstarted]. The window is told if any starts, or what signing out left has gone. */
+    @Synchronized
     private fun startUnstarted() {
-        val before = runs.toMap()
+        val before = runs.toMap() to leftSignIns()
         opened()
-        if (runs.toMap() != before) store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
+        if (runs.toMap() to leftSignIns() != before) store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
     }
 
     /** The keyring can be read now, at the start or after it was locked: what waited for it. An account at work goes on by itself ([Keyring.await]). */
     @Synchronized
     private fun opened() {
         step("Moving the sign-in from before into the keyring") { moving?.invoke() }
-        step("Removing what signing out left in the keyring", ::removeLeft)
+        step("Removing what signing out left in the keyring") { removeLeft() }
         step("Listing the accounts that were only in the store", ::listAgain)
         step("Starting the accounts") { startAll(idle = true) }
     }
@@ -912,12 +922,15 @@ class Accounts(
      *
      * With the sign-ins in a file, a keyring that isn't here now may have it: one is listed only if the file had its sign-in,
      * and has another account's. With none in it, the next start would take them to be in a keyring ([elsewhere]), and refuse every sign-in.
+     *
+     * Where removing may ask the person, one that failed is noted as signing out does, and waits for [removeLeftNow]: not asked at every start (#843).
      */
     private fun listAgain() {
         if (!unlisted) return
         val listed = list.all()
         fun kept(e: AccountEntry) = signIns.peek(e.secretName) != null
-        val again = unlistedOf(listed).filter { !keyring.isFile || (kept(it) && listed.any(::kept)) }
+        val (waiting, others) = (if (keyring.asksToRemove) leftInKeyring() else emptySet()).let { noted -> unlistedOf(listed).partition { it.secretName in noted } }
+        val again = others.filter { !keyring.isFile || (kept(it) && listed.any(::kept)) }
         // Looked for after, as a Keychain or KWallet that refuses says the same as one without it ([Entries.delete]).
         val (gone, kept) = again.partition { e -> runCatching { signIns.delete(e.secretName, ask = false); !kept(e) }.getOrDefault(false) }
         if (gone.isNotEmpty()) {
@@ -925,7 +938,8 @@ class Accounts(
             log("Listed ${gone.size} account(s) again, signed out: their mail is here")
             store.changes.publish(Changes.Kind.ACCOUNTS, gone.mapTo(HashSet()) { it.id })
         }
-        unlisted = kept.isNotEmpty()
+        if (keyring.asksToRemove && kept.isNotEmpty()) saveLeft(leftInKeyring() + kept.map { it.secretName })
+        unlisted = (kept + waiting).isNotEmpty()
         if (unlisted && keyring.state == KeyringState.OPEN) keyring.later(::startUnstarted)
     }
 
@@ -942,7 +956,10 @@ class Accounts(
         // Watched for while an account is listed or to be ([listAgain]), or a sign-in signed out of is still to be removed from it ([removeLeft]).
         if (keyring.state == KeyringState.OPENING) return keyring.openSoon(watched = { list.all().isNotEmpty() || unlisted || leftInKeyring().isNotEmpty() }) { list.all().isNotEmpty() }
         // Open since before this, as off Linux, nothing tells of its opening ([opened]).
-        if (!idle) step("Listing the accounts that were only in the store", ::listAgain)
+        if (!idle) {
+            step("Removing what signing out left in the keyring") { removeLeft() }
+            step("Listing the accounts that were only in the store", ::listAgain)
+        }
         val before = unstarted.toSet()
         unstarted.clear()
         for (e in list.all()) if (!idle || !runs.containsKey(e.id) || e.id in outdated) try {
@@ -1223,21 +1240,26 @@ class Accounts(
      * Every account in the list, but one being signed out of ([leaving]): its sign-in goes from the keyring a moment before
      * it leaves the list, and in between it would be said to be signed out, which means it needs signing in again (#252).
      */
-    fun all(): List<AccountView> {
+    fun all(): List<AccountView> = listed().accounts
+
+    /** [all], and the ids of those left out as they are being signed out of: that may still fail, and they are listed again then (#844). */
+    data class Listed(val accounts: List<AccountView>, val leaving: Set<String> = emptySet())
+
+    fun listed(): Listed {
         val inGnome = inGnome()
         val views = list.all().map {
             // One the keyring doesn't give now (it is locked, or not open yet) isn't gone, and takes neither the others nor the list with it.
             val asked = peek(it, inGnome)
             val signIn = asked.getOrNull()
             val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null)
+            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null, signedInAt = if (state == "signed-out") null else signedInAt[it.id] ?: clock.start.takeIf { signIn != null })
         }
-        if (views.none { it.state == "signed-out" }) return views
+        if (views.none { it.state == "signed-out" }) return Listed(views)
         // Looked at after the keyring, in this order: one not leaving now either was never signed out of, or its sign-out
         // has ended, and the list read again says how (gone; or still there after a sign-out that failed, signed out).
         val away = views.filter { it.state == "signed-out" && it.id in leaving }.mapTo(HashSet()) { it.id }
         val listed = list.all().mapTo(HashSet()) { it.id }
-        return views.filter { it.state != "signed-out" || (it.id !in away && it.id in listed) }
+        return Listed(views.filter { it.state != "signed-out" || (it.id !in away && it.id in listed) }, away)
     }
 
     /** The ids of the accounts whose mail is shown: every account in the list. */
@@ -1434,8 +1456,9 @@ class Accounts(
         return all().first { it.id == entry.id }
     }
 
-    /** The work of [entry], whose sign-in was just kept. */
+    /** The work of [entry], whose sign-in was just kept. The window is told, as it may have given up waiting for it, or be a new one (#844). */
     private fun startKept(entry: AccountEntry) = try {
+        signedInAt[entry.id] = clock.next()
         // Until its work has it ([replaceWork]).
         outdated += entry.id
         start(entry)
@@ -1446,6 +1469,9 @@ class Accounts(
         // Kept and listed, so it starts once it is given back; any work with the sign-in before goes on until then. The person is told it failed, as before.
         keyring.later(::startUnstarted)
         throw e
+    } finally {
+        // Once its work is the new one: that before may say its sign-in was refused.
+        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(entry.id))
     }
 
     /**
@@ -1835,9 +1861,9 @@ class Accounts(
      * Always true for an IMAP account, which has none to withdraw. False for a Microsoft account: Microsoft has no way
      * for an app like Mail to withdraw one sign-in of its own, so its refresh token is only forgotten here (it lapses
      * after 90 days unused), and the person removes Mail's access in their account if they want it gone there too. [left]: the name of its keyring entry, when that may still be
-     * there (locked, say): Mail removes it once it can ([removeLeft]).
+     * there (locked, say): Mail removes it once it can ([removeLeft]). [at]: when; a sign-in to it after is later (#844).
      */
-    data class SignedOut(val revoked: Boolean, val left: String? = null)
+    data class SignedOut(val revoked: Boolean, val left: String? = null, val at: RunTime? = null)
 
     /** The drafts signing out would delete for good ([draftsNotCopied]): how many, and how many of them another device may have sent (#179). */
     data class DraftsLeft(val notCopied: Int, val maybeSent: Int)
@@ -1882,15 +1908,22 @@ class Accounts(
      * withdrawn with the sign-in it had. Last, so no sync still running sees its sign-in refused and asks to sign
      * in again; a failure (offline, say) still signs out. Null when there's no such account.
      */
-    fun signOut(id: String): SignedOut? {
+    fun signOut(id: String): SignedOut? = try {
+        signOutNow(id)
+    } finally {
+        // Done or failed: a window that gave up waiting for the answer, or a new one, asks who is listed now (#844).
+        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(id))
+    }
+
+    private fun signOutNow(id: String): SignedOut? {
         val entry = list.all().firstOrNull { it.id == id } ?: return null
         if (entry.gnome == null) keyring.ask()
         val provider = entry.provider
-        val (email, token, latch, gmail, left) = forgetAccount(id) ?: return null
+        val (email, token, latch, gmail, left, at) = forgetAccount(id) ?: return null
         sweepFiles()
         // An IMAP account's password is only forgotten: there is no access at the provider to withdraw, so nothing failed.
         // A Microsoft account's refresh token is only forgotten too, but its access stays at Microsoft until removed there.
-        if (!gmail) return SignedOut(revoked = provider != "microsoft", left)
+        if (!gmail) return SignedOut(revoked = provider != "microsoft", left, at)
         // Outside the lock: Google may take seconds to answer, and other accounts' changes needn't wait for it.
         val revoked = try {
             revoke != null && token != null && revoke.invoke(token)
@@ -1901,11 +1934,11 @@ class Accounts(
             }
         }
         if (revoke != null) log(if (revoked) "Withdrew Mail's access to $email at Google" else "Couldn't withdraw Mail's access to $email at Google")
-        return SignedOut(revoked, left)
+        return SignedOut(revoked, left, at)
     }
 
     /** What [forgetAccount] took away: the address, its sign-in, and the latch a sign-in to it waits on (see [withdrawing]); [left], as [SignedOut]'s. */
-    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?, val gmail: Boolean, val left: String?)
+    private data class Forgotten(val email: String, val token: String?, val latch: CountDownLatch?, val gmail: Boolean, val left: String?, val at: RunTime)
 
     /** [entry]'s sign-in removed from the keyring; when that still has it, or doesn't say, it is written down in [LEFT_IN_KEYRING]. Gives the entry's name then. */
     private fun removeSignIn(entry: AccountEntry): String? {
@@ -1913,6 +1946,8 @@ class Accounts(
         if (entry.gnome != null) return null
         val why = try {
             signIns.delete(entry.secretName)
+            // Nor is one left from a sign-out before, should this have been signed in to again since.
+            runCatching { leftInKeyring().let { if (entry.secretName in it) saveLeft(it - entry.secretName) } }
             return null
         } catch (e: SecretNotRemovedException) {
             e.cause
@@ -1924,14 +1959,41 @@ class Accounts(
         return "${KeyringSecrets.SERVICE}|${entry.secretName}"
     }
 
-    /** The sign-ins that signing out couldn't remove from the keyring, removed now it is open, asking nobody. Not those of an account signed in to again since. */
-    private fun removeLeft() {
+    /**
+     * The sign-ins that signing out couldn't remove from the keyring, removed now it is open. Without [ask], asking nobody:
+     * not tried where that may ask all the same ([Secrets.asksToRemove]), but left to [removeLeftNow].
+     */
+    private fun removeLeft(ask: Boolean = false) {
         val left = leftInKeyring()
         // Kept in a file now, the keyring with the others isn't here.
-        if (left.isEmpty() || keyring.isFile) return
-        // One added from GNOME since has none of its own there: what is left is from before.
-        val listed = list.all().filter { it.gnome == null }.mapTo(HashSet()) { it.secretName }
-        saveLeft((left - listed).filterTo(LinkedHashSet()) { runCatching { signIns.delete(it, ask = false) }.isFailure })
+        if (left.isEmpty() || keyring.isFile || (!ask && keyring.asksToRemove)) return
+        saveLeft(signedOutOf(left).filterTo(LinkedHashSet()) { runCatching { signIns.delete(it, ask) }.isFailure })
+    }
+
+    /** Those of [left] not of an account signed in to again since. One added from GNOME since has none of its own there: what is left is from before. */
+    private fun signedOutOf(left: Set<String>): Set<String> = left - list.all().filter { it.gnome == null }.mapTo(HashSet()) { it.secretName }
+
+    /** The entries of accounts signed out of that the keyring, open, still has, for Settings to offer to remove ([removeLeftNow]); none while it isn't open, as it is tried again then, nor while they can't be read: the accounts are given with them. */
+    fun leftSignIns(): List<String> = if (keyring.state != KeyringState.OPEN) emptyList() else runCatching(::leftEntries).getOrDefault(emptyList())
+
+    private fun leftEntries(): List<String> =
+        if (keyring.isFile) emptyList() else leftInKeyring().let { if (it.isEmpty()) it else signedOutOf(it) }.map { "${KeyringSecrets.SERVICE}|$it" }
+
+    /**
+     * Tries them again, as the person asked: the keyring may ask them, to unlock it first should it be locked since. Gives those
+     * still there, also while it isn't open. An account waiting for it is listed then ([listAgain]).
+     */
+    fun removeLeftNow(): List<String> {
+        keyring.ask()
+        return removeLeftAsked()
+    }
+
+    @Synchronized
+    private fun removeLeftAsked(): List<String> {
+        step("Removing what signing out left in the keyring") { removeLeft(ask = true) }
+        step("Listing the accounts that were only in the store", ::listAgain)
+        store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
+        return leftEntries()
     }
 
     private fun leftInKeyring(): Set<String> = files.root.resolve(LEFT_IN_KEYRING).let { if (Files.exists(it)) Files.readAllLines(it).filterTo(LinkedHashSet()) { n -> n.isNotBlank() } else emptySet() }
@@ -1985,7 +2047,9 @@ class Accounts(
         // Marked last, still in the lock: a sign-out that failed above leaves no mark for signOut to clear, and so no
         // sign-in to the address waiting on it.
         val latch = if (revoke != null && token != null) CountDownLatch(1).also { withdrawing[entry.email] = it } else null
-        return Forgotten(entry.email, token, latch, entry.provider == "gmail", left)
+        // In the lock, and off the list: a sign-in after is later, and no list asked for before says so of this one.
+        signedInAt.remove(id)
+        return Forgotten(entry.email, token, latch, entry.provider == "gmail", left, clock.next())
     }
 
     internal companion object {

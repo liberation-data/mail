@@ -528,7 +528,7 @@ export const REOPEN_AFTER = 3000
  * below the first pages is asked for again by id, so a thread deleted or changed meanwhile doesn't stay as it was; else
  * a place keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
  * NewMail decides) is [newMail]'s: the sound.
- * An account's sign-in that stopped working, or works again, or its aliases (`accounts`), is [setAccountsTold]'s, as is each time the
+ * An account's sign-in that stopped working, or works again, one signed in to or out of, or its aliases (`accounts`), is [setAccountsTold]'s, as is each time the
  * stream opens, for what changed while it wasn't; so too guests' answers counted (`answers`, #244), [setAnswersTold]'s,
  * and summaries written (`summaries`, #12), [onSummaries]'s. Photos in the address books that changed (`photos`, #828) have
  * the mail held from their addresses asked for again, and within RECOUNT_AFTER all held, as what was on its way came without them.
