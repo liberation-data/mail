@@ -414,6 +414,32 @@ it('a token turns your colour as an address of it is known to be yours, with not
   }
 })
 
+it('people read while you type or edit leave the text, the selection and the open list as they are (#704)', async () => {
+  const read = (n: number) => act(() => addPeople([{ id: `read${n}@example.org`, name: 'Read', email: `read${n}@example.org`, hue: n }]))
+  render(<Form start="ines@example.com" />)
+  act(() => field().focus())
+  await type('ad')
+  await waitFor(() => expect(options()).toHaveLength(3))
+  key('ArrowDown')
+  act(() => field().setSelectionRange(0, 1))
+  read(1)
+  expect([field().value, field().selectionStart, field().selectionEnd]).toEqual(['ad', 0, 1])
+  expect(options()).toHaveLength(3)
+  expect(highlighted()).toBe(options()[0])
+  key('Escape')
+  await type('')
+
+  act(() => void fireEvent.doubleClick(tokenNamed(field(), 'ines@example.com')))
+  const edit = document.querySelector<HTMLInputElement>('.desk-token-edit')!
+  fireEvent.change(edit, { target: { value: 'ines@example.co' } })
+  act(() => edit.setSelectionRange(1, 3))
+  read(2)
+  expect(document.querySelector('.desk-token-edit')).toBe(edit)
+  expect(document.activeElement).toBe(edit)
+  expect([edit.value, edit.selectionStart, edit.selectionEnd]).toEqual(['ines@example.co', 1, 3])
+  cleanup()
+})
+
 it('in Compose, someone taken is in the draft kept', async () => {
   render(<App />)
   act(() => desk.setRoute(desk.openInstance('compose', { route: 'new' }), 'new'))
