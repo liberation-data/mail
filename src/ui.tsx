@@ -217,6 +217,9 @@ export function avatarText(size: number): { readonly token: string; readonly px:
   return { token: `--desk-text-${token}`, px }
 }
 
+/** The colour of [id]'s circle, for what else is theirs (their token in To: #704): mail.css's `--avatar-hue`. */
+export const personTint = (id: string): string => `hsl(${person(id).hue} 55% 50%)`
+
 /**
  * A person's initials on their colour, or their picture in the same circle once it has loaded: their photo from your
  * contacts, else a sender's logo or one from the web (from the service; `picturesInOrder`). The initials stay until then, and if none

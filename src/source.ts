@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { Repeat } from './repeat'
 import { pictureFrom } from './pictureUrls'
-import { addPeople, knownPeople, ME, ownAddresses, setOwnAddresses } from './data'
+import { addPeople, hueOf, knownPeople, ME, ownAddresses, setOwnAddresses } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
 import { allThreads, asking, conversationById, dropThreadsBefore, mergeThreads, messageHolding, newestFirst, setBodies, setChangeSink, setSplitter, threadById, threadsBefore } from './store'
 import type { Change, Failed, StepOf, ViewId } from './store'
@@ -139,9 +139,6 @@ export interface HitJson {
 
 const UNKNOWN = 'unknown'
 const MAILBOXES: readonly MailboxId[] = ['inbox', 'drafts', 'sent', 'archive', 'trash']
-
-/** A hue for someone's initials, the same for an address every time. */
-const hueOf = (email: string): number => [...email].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)
 
 /** The account's own address, from the first page that named it. */
 let me: string | null = null

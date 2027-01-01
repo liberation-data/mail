@@ -5,8 +5,8 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import { addressText, shownAs, suggestPeople } from './people'
 import type { Suggested } from './people'
 import { enteredOf, entriesOf, entryParts, fieldOf, notAddress, open, whyNot } from './addresses'
-import { knownPeople } from './data'
-import { Avatar } from './ui'
+import { personAt } from './data'
+import { Avatar, personTint } from './ui'
 
 /*
  * A field of addresses (To, Cc, Bcc, an invitation's Guests) as tokens (#671), on Desk's TokenField: each address
@@ -195,6 +195,8 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
         suggest={suggestFor}
         suggestionDetail={entry => { const p = named.current.get(entry); return p ? detailOf(p) : undefined }}
         suggestionIcon={entry => { const p = named.current.get(entry); return p && <Avatar id={personAt(p.email)} size={24} name={p.name ?? p.email} photo={p.photo} /> }}
+        // The colour of their circle (#704), so someone looks the same here as in the list. Desk makes it pale, and leaves it off a bad entry.
+        tokenTint={entry => { const { email } = entryParts(entry); return email ? personTint(personAt(email)) : undefined }}
         markMatch
         tokenMenu={tokenMenu}
         placeholder={placeholder}
@@ -211,6 +213,3 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
  */
 export const detailOf = ({ name, email, foundBy }: Suggested): string =>
   !name ? '' : `${foundBy ? `(\u2068${foundBy}\u2069) ` : ''}\u2066${email}\u2069`
-
-/** Whose circle a suggestion has: the one the mail knows at the address (the made-up mail's people have ids of their own), else the address. */
-export const personAt = (email: string): string => knownPeople().find(p => p.email.toLowerCase() === email.toLowerCase())?.id ?? email

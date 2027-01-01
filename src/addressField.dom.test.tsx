@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AddressField, detailOf, NOT_AN_ADDRESS } from './addressField'
 import { tokenNamed, tokensOf } from './addressTesting'
 import { readField } from './addresses'
 import { App, desk } from './app'
 import { drafts } from './drafts'
+import { ME, setOwnAddresses } from './data'
 import type { Suggested } from './people'
+import { Avatar } from './ui'
 
 /** To as tokens (#671), driven as a person does: typed in, by key and by click. The safe rule is desk#461's. */
 
@@ -56,6 +59,34 @@ const key = (key: string, more: object = {}) => {
   act(() => void fireEvent(field(), e))
   return !e.defaultPrevented
 }
+
+describe("a token has its person's colour (#704)", () => {
+  afterEach(cleanup)
+
+  const tints = () => [...document.querySelectorAll<HTMLElement>('.desk-token[data-token-id]')].map(t => (t.hasAttribute('data-tint') ? t.style.getPropertyValue('--desk-tint') : null))
+  const circle = (id: string) => `hsl(${/--hue:(\d+)/.exec(renderToStaticMarkup(<Avatar id={id} />))![1]} 55% 50%)`
+
+  it('the one of their circle: someone in the mail, whatever case their address is in, and someone who isn’t yet', () => {
+    render(<Form start="Tess Calder <Tess@Harbourside.example>, new@example.net, New@Example.net" />)
+    expect(tints()).toEqual([circle('tess'), circle('new@example.net'), circle('new@example.net')])
+    expect(new Set(tints()).size).toBe(2)
+  })
+
+  it('yours at any address of yours', () => {
+    setOwnAddresses(['me.too@example.com'])
+    try {
+      render(<Form start="Me.Too@example.com" />)
+      expect(tints()).toEqual([circle(ME)])
+    } finally {
+      setOwnAddresses([])
+    }
+  })
+
+  it('never a bad entry’s, which keeps its own look', () => {
+    render(<Form start="ada@example.org, not an address" />)
+    expect(tints()).toEqual([circle('ada@example.org'), null])
+  })
+})
 
 describe('To, Cc and Bcc as tokens (#671)', () => {
   afterEach(() => {
