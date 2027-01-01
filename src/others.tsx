@@ -843,7 +843,8 @@ export function Compose() {
           if (drafts.get(draftId.current)) void drafts.remove(draftId.current)
           return sendFiles.drop(draftId.current)
         }
-        if (waits.current || asksVersion.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
+        // Not with its account signed out of (#864): it isn't kept, as the person was told before closing it.
+        if ((waits.current || asksVersion.current) && !noAccountNow.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
         const last = now()
         if (isBlank(last)) void drafts.remove(last.id)
         else {
@@ -917,11 +918,18 @@ export function Compose() {
   const closeAnyway = useRef(false)
   // Nor is one whose account is signed out of (#864): asked about too. Signed in to again, it is saved as it is then.
   const noAccountNow = useRef(noAccount)
+  // So is one no account was chosen for, which goes from another once its own is gone: what was saved of it went with that.
+  const wentFrom = useRef(from)
+  const unkept = useRef(false)
   useEffect(() => {
-    if (noAccountNow.current && !noAccount && changed.current && !finished.current) save()
     noAccountNow.current = noAccount
+    if (wentFrom.current && accounts && !accountNamed(wentFrom.current, accounts.accounts)) unkept.current = true
+    wentFrom.current = from
+    if (!unkept.current || !from || noAccount) return
+    unkept.current = false
+    if (changed.current && !finished.current) save()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [noAccount])
+  }, [noAccount, from])
   /** Why closing the window asks: what it was as it did, as the account may come back meanwhile. */
   const [closeWhy, setCloseWhy] = useState<'large' | 'account'>('large')
   useEffect(() => {

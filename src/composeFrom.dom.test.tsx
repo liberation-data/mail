@@ -213,11 +213,62 @@ describe('From, with aliases', () => {
       await waitFor(() => expect(drafts.items).toEqual([]), { timeout: 3000 })
     })
 
+    const saved = () => vi.mocked(globalThis.fetch).mock.calls.filter(([url, init]) => init?.method === 'PUT' && String(url).startsWith('/api/drafts/')).map(([, init]) => JSON.parse(init!.body as string).account)
+
+    it('one no account was chosen for goes from another, and is saved again as that one’s, with no more written', async () => {
+      await compose('new')
+      const { drafts } = await import('./drafts')
+      await write('From whichever.')
+      await waitFor(() => expect(saved()).toEqual([ADA]), { timeout: 3000 })
+      await now([gmail(KIT)])
+      expect(note()).toEqual([])
+      await waitFor(() => expect(saved()).toEqual([ADA, KIT]), { timeout: 3000 })
+      await waitFor(() => expect(drafts.items.map(d => [d.account, d.html.includes('From whichever.')])).toEqual([[KIT, true]]))
+    })
+
+    it('a reply left as it opened isn’t saved as its account comes back, and closes without asking', async () => {
+      await compose(`reply:${THREAD}`)
+      await now([gmail(KIT)])
+      await now([gmail(ADA), gmail(KIT)])
+      await act(() => new Promise(r => setTimeout(r, 1300)))
+      expect(saved()).toEqual([])
+      await now([gmail(KIT)])
+      expect(await close()).toBeNull()
+      await waitFor(() => expect(windows()).toBe(0))
+    })
+
+    it('one whose account is still listed, signed out or refused, is saved, and nothing is said', async () => {
+      await compose(`reply:${THREAD}`)
+      for (const state of ['signed-out', 'refused']) {
+        await now([{ ...gmail(ADA), state }, gmail(KIT)])
+        expect(note()).toEqual([])
+      }
+      await write('My answer.')
+      await waitFor(() => expect(saved()).toEqual([ADA]), { timeout: 3000 })
+      expect(await close()).toBeNull()
+    })
+
+    it('closed anyway while Send waits for a file, it isn’t said to be in Drafts', async () => {
+      const others = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => (input.startsWith('/api/outgoing?name=') ? new Promise(() => {}) : others(input, init))))
+      await compose(`reply:${THREAD}`)
+      await write('My answer.')
+      fireEvent.change(document.querySelector('form.compose input[type=file]')!, { target: { files: [new File(['abc'], 'plan.pdf')] } })
+      const send = within(document.querySelector<HTMLElement>('form.compose')!).getByRole<HTMLButtonElement>('button', { name: 'Send' })
+      fireEvent.click(send)
+      await waitFor(() => expect(send.disabled).toBe(true))
+      await now([gmail(KIT)])
+      fireEvent.click(within((await close())!).getByRole('button', { name: 'Close anyway' }))
+      await waitFor(() => expect(windows()).toBe(0))
+      await act(() => new Promise(r => setTimeout(r, 50)))
+      expect(document.body.textContent).not.toContain('The message is in Drafts')
+    })
+
     it('one with nothing written closes without asking', async () => {
       const { from } = await compose('new')
       await fromKit(from)
       await now([gmail(ADA)])
-      await close()
+      expect(await close()).toBeNull()
       await waitFor(() => expect(windows()).toBe(0))
     })
   })
